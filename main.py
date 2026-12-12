@@ -156,84 +156,65 @@ PREBUFFER_CUSHION_BYTES: int = 7200    # ~150 ms at 24 kHz / 16-bit mono for und
 PREBUFFER_MAX_WAIT_S: float = 0.12     # Maximum pre-buffer wait window (120 ms)
 AUDIO_OUTPUT_LATENCY: float = 0.08     # 80 ms PortAudio ring buffer cushion against GIL jitter
 
-_SLEEP_DIRECTIVE_PATTERN = re.compile(
-    r"^(?:alfred\s*[,.]?\s*)?"
-    r"(?:please\s+)?"
-    r"(?:"
-    r"go\s+to\s+sleep"
-    r"|take\s+a\s+nap"
-    r"|stand\s+down"
-    r"|stop\s+listening"
-    r"|enter\s+sleep\s+mode"
-    r"|put\s+yourself\s+to\s+sleep"
-    r"|sleep\s+now"
-    r"|sleep"
-    r")"
-    r"(?:\s+(?:alfred|now|for\s+now|sir))*"
-    r"[.!?]*$",
+# Self-interruption guards. The server treats any input that arrives while it is
+# generating as the user cutting in, and drops the rest of the reply.
+MODEL_TURN_STALE_S: float = 20.0       # a turn with no activity for this long is treated as finished
+REPLY_INCOMING_HOLD_S: float = 0.5     # keep the mic shut this long after reply audio last arrived
+MIC_BACKLOG_MAX_CHUNKS: int = 16       # ~1 s of unsent mic audio; older chunks are dropped, not sent late
+
+# Spoken "go idle" / "shut down" directives are recognised by reducing the
+# utterance to a bare command: drop the wake name and polite filler, reject
+# anything that negates or merely asks about the command, then match what is
+# left against a small set of accepted phrasings. Deliberately strict, because a
+# false positive here silences or closes the assistant.
+_CMD_NEGATION = re.compile(
+    r"\b(?:don'?t|do\s+not|never|not|why|how|what|when|if|before)\b",
+    re.IGNORECASE,
+)
+_CMD_LEAD = re.compile(
+    r"^(?:(?:hey\s+|ok(?:ay)?\s+)?alfred\b[\s,]*)?(?:please\s+)?",
+    re.IGNORECASE,
+)
+_CMD_TAIL = re.compile(
+    r"[\s,]*\b(?:alfred|now|for\s+now|completely|please|sir)\b[\s,]*$",
     re.IGNORECASE,
 )
 
-_SLEEP_PHRASE_PATTERN = re.compile(
-    r"\b(?:go\s+to\s+sleep|take\s+a\s+nap|stand\s+down|stop\s+listening|enter\s+sleep\s+mode|put\s+yourself\s+to\s+sleep)\b",
-    re.IGNORECASE,
-)
+_SLEEP_FORMS = frozenset({
+    "go to sleep", "sleep", "take a nap", "stand down",
+    "stop listening", "enter sleep mode", "put yourself to sleep",
+})
+_SHUTDOWN_FORMS = frozenset({
+    "shut down", "shutdown", "quit", "exit", "exit assistant",
+    "power down", "power off", "turn off",
+})
 
-_SLEEP_NEGATION_PATTERN = re.compile(
-    r"\b(?:don'?t|do\s+not|never|not|why|before|if|how|what|when)\b",
-    re.IGNORECASE,
-)
+
+def _reduce_command(text: str):
+    """Reduce an utterance to its bare command, or None if it is not a directive.
+
+    Trims the wake name, politeness and trailing filler; returns None when the
+    text negates the command or only asks a question about it.
+    """
+    core = (text or "").strip().lower()
+    if not core or _CMD_NEGATION.search(core):
+        return None
+    core = _CMD_LEAD.sub("", core.rstrip(".!?").strip()).strip()
+    # Peel trailing filler one token at a time ("go to sleep now, sir").
+    while True:
+        peeled = _CMD_TAIL.sub("", core).strip().strip(",").strip()
+        if peeled == core:
+            return core
+        core = peeled
+
 
 def is_sleep_command(text: str) -> bool:
-    """Returns True if the user text is an unambiguous verbal directive to put ALFRED to sleep."""
-    if not text:
-        return False
-    clean = text.strip().lower()
-    # Reject queries, negations, or conditionals
-    if _SLEEP_NEGATION_PATTERN.search(clean):
-        return False
-    # Check exact directive patterns
-    if _SLEEP_DIRECTIVE_PATTERN.match(clean):
-        return True
-    # Check explicit sleep phrases within short command utterances
-    if _SLEEP_PHRASE_PATTERN.search(clean):
-        words = clean.split()
-        if len(words) <= 8:
-            return True
-    return False
-
-_SHUTDOWN_PHRASE_PATTERN = re.compile(
-    r"\b(?:shut\s*down|power\s+down|exit\s+assistant|turn\s+off\s+alfred|quit\s+alfred|exit\s+alfred)\b",
-    re.IGNORECASE,
-)
-
-_SHUTDOWN_DIRECTIVE_PATTERN = re.compile(
-    r"^(?:(?:hey\s+|ok\s+|okay\s+)?alfred[,]?\s*)?(?:please\s+)?(?:shut\s*down|power\s+down|turn\s+off|quit|exit)(?:\s+(?:now|alfred|the\s+assistant|the\s+app|completely|please))?[.!]?$",
-    re.IGNORECASE,
-)
-
-_SHUTDOWN_NEGATION_PATTERN = re.compile(
-    r"\b(?:don'?t|do\s+not|never|not|why|before|if|how|what|when)\b",
-    re.IGNORECASE,
-)
+    """True when the utterance is an unambiguous spoken directive to go to sleep (standby)."""
+    return _reduce_command(text) in _SLEEP_FORMS
 
 def is_shutdown_command(text: str) -> bool:
-    """Returns True if the user text is an unambiguous verbal directive to shut down ALFRED."""
-    if not text:
-        return False
-    clean = text.strip().lower()
-    # Reject queries, negations, or conditionals
-    if _SHUTDOWN_NEGATION_PATTERN.search(clean):
-        return False
-    # Check exact directive patterns
-    if _SHUTDOWN_DIRECTIVE_PATTERN.match(clean):
-        return True
-    # Check explicit shutdown phrases within short command utterances
-    if _SHUTDOWN_PHRASE_PATTERN.search(clean):
-        words = clean.split()
-        if len(words) <= 8:
-            return True
-    return False
+    """True when the utterance is an unambiguous spoken directive to shut the assistant down."""
+    return _reduce_command(text) in _SHUTDOWN_FORMS
 
 def resolve_shutdown_username() -> str:
     """Resolve user name for shutdown greeting with fallbacks."""
@@ -324,18 +305,17 @@ def _is_heavenly_restricted(val) -> bool:
 
 
 def _pcm_level(samples) -> float:
-    """Map a block of int16 PCM samples to a 0.0â€“1.0 loudness level for the HUD
-    waveform. Returns 0.0 on empty/invalid input so it can never raise."""
+    """Loudness of a PCM block as a 0.0-1.0 value for the HUD waveform; 0.0 on bad input."""
     try:
         x = np.asarray(samples, dtype=np.float32)
         if x.size == 0:
             return 0.0
-        rms = float(np.sqrt(np.mean(x * x)))
+        rms = float(np.sqrt(np.mean(np.square(x))))
     except Exception:
         return 0.0
     if rms <= _LEVEL_FLOOR:
         return 0.0
-    return min(1.0, (rms - _LEVEL_FLOOR) / (_LEVEL_FULL - _LEVEL_FLOOR))
+    return max(0.0, min(1.0, (rms - _LEVEL_FLOOR) / (_LEVEL_FULL - _LEVEL_FLOOR)))
 
 
 # â”€â”€ Viseme extraction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -430,21 +410,17 @@ def _pcm_visemes(samples, sr: int = 24000):
 
 
 def _describe_tools(declarations) -> str:
-    """One line per capability, straight from the live tool declarations.
+    """Render one 'name: description' line per tool declaration for the system prompt.
 
-    Derived rather than written down: the action and plugin registries are
-    discovered at startup, so whatever the user has installed is what the model
-    is told it can do. Adding a plugin extends this by itself, and removing one
-    stops the model from claiming an ability it no longer has.
+    Built from the live registries discovered at startup, so the model's stated
+    abilities track exactly which actions and plugins are actually installed.
     """
     lines = []
     for d in declarations or ():
-        try:
-            name = d.get("name") if isinstance(d, dict) else getattr(d, "name", None)
-            desc = (d.get("description") if isinstance(d, dict)
-                    else getattr(d, "description", "")) or ""
-        except Exception:
-            continue
+        if isinstance(d, dict):
+            name, desc = d.get("name"), d.get("description") or ""
+        else:
+            name, desc = getattr(d, "name", None), getattr(d, "description", "") or ""
         if not name:
             continue
         desc = " ".join(str(desc).split())
@@ -484,21 +460,19 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
 
 
 def _render_prompt(template: str, values: dict) -> str:
-    """Fill {tokens} in the prompt template.
+    """Substitute {token} placeholders in the prompt template and drop '#' editor notes.
 
-    A plain replace rather than str.format: the file is meant to be edited by
-    hand, and a stray brace in someone's own wording must never take the app
-    down at startup.
+    Plain string replacement, not str.format, so a stray brace in a hand-edited
+    prompt cannot raise at startup. Lines that are editor comments are removed so
+    they are never sent to the model.
     """
-    # Editor notes ("# ..." lines) are for whoever edits prompt.txt; strip them
-    # so they are not sent, and paid for, on every session.
-    out = "\n".join(
-        line for line in (template or "").splitlines()
-        if not (line.startswith("# ") or line == "#")
+    body = "\n".join(
+        ln for ln in (template or "").splitlines()
+        if ln != "#" and not ln.startswith("# ")
     )
-    for key, val in values.items():
-        out = out.replace("{" + key + "}", str(val))
-    return out
+    for key, val in (values or {}).items():
+        body = body.replace("{" + key + "}", str(val))
+    return body
 
 
 def _get_api_key() -> str:
@@ -512,14 +486,14 @@ def _get_api_key() -> str:
 
 
 def _load_system_prompt() -> str:
-    """Return the system prompt from core/prompt.txt, or a built-in default if unreadable."""
+    """Read the system prompt from core/prompt.txt, or a short built-in default."""
     try:
         return PROMPT_PATH.read_text(encoding="utf-8")
     except Exception:
         return (
-            "You are ALFRED, Bruce Wayne's AI assistant. "
-            "Be concise, direct, and always use the provided tools to complete tasks. "
-            "Never simulate or guess results â€” always call the appropriate tool."
+            "You are ALFRED, a tactical voice assistant. Keep replies short and "
+            "direct, and act through the available tools — never invent or guess a "
+            "result you did not obtain from a tool."
         )
 
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
@@ -530,19 +504,19 @@ _REPEAT_MIN = 12
 
 
 def _is_repeat_chunk(txt: str, buf: list) -> bool:
-    """True if this transcript chunk has already been seen this turn.
+    """True if this transcript chunk was already seen this turn (dedupes resent tails).
 
-    Guards against the API re-sending the tail of a response across the several
-    turn_completes a tool-using turn produces.
+    A tool-using turn produces several turn_completes and the API can resend the
+    end of a reply; short chunks may legitimately repeat, so only longer ones are
+    matched against the whole buffer.
     """
     if len(txt) < _REPEAT_MIN:
         return bool(buf) and txt == buf[-1]
-    joined = " ".join(buf)
-    return txt in joined
+    return txt in " ".join(buf)
 
-def _clean_transcript(text: str) -> str:    
-    """Strip <ctrlN> tokens and control characters from a transcript and trim it."""
-    text = _CTRL_RE.sub("", text)
+def _clean_transcript(text: str) -> str:
+    """Remove <ctrlN> markers and control characters from a transcript, then trim it."""
+    text = _CTRL_RE.sub("", text or "")
     text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
     return text.strip()
 
@@ -986,6 +960,11 @@ class AlfredLive:
         self._deliver_news_task    = None    # Task handle for Phase 2 news delivery
         self._proactive_lock       = asyncio.Lock()
         self._tool_calls_active    = 0
+        self._model_turn_active    = False   # the model is part-way through a turn (tool call, text or audio)
+        self._model_turn_touched   = 0.0     # monotonic time of that turn's last activity
+        self._tts_last_data        = 0.0     # monotonic time reply audio last arrived from the server
+        self._last_mic_send        = 0.0     # monotonic time a mic chunk was last queued for the server
+        self._last_app_prompt      = 0.0     # monotonic time the app last injected a prompt of its own
         # Local audio pipeline
         self._local_pipeline       = None
         self._local_mode_config    = {}
@@ -1022,7 +1001,7 @@ class AlfredLive:
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
-        self.ui.on_interrupt      = self.interrupt
+        self.ui.on_interrupt      = lambda: self.interrupt("Stop button or Esc key")
         self.ui.on_voice_change   = self._on_voice_change     # voice picker â†’ rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self.ui.on_clear_chat     = self._on_gui_clear_chat
@@ -1355,7 +1334,7 @@ class AlfredLive:
     def _ui_wake_manual(self) -> None:
         """Manual sleep/wake button in the UI."""
         if self._awake:
-            self.interrupt()
+            self.interrupt("manual sleep")
             self.sleep(reason="you tapped sleep")
         else:
             self.wake(reason="you tapped wake")
@@ -1785,8 +1764,63 @@ class AlfredLive:
         except Exception:
             pass
 
-    def interrupt(self) -> None:
+    def _note_model_turn(self, active: bool) -> None:
+        """Record that the model's turn is in flight (or has completed)."""
+        self._model_turn_active = active
+        self._model_turn_touched = time.monotonic()
+
+    def _model_turn_in_flight(self) -> bool:
+        """True while the model is part-way through a turn.
+
+        Goes stale after MODEL_TURN_STALE_S without activity, so a turn_complete
+        lost to a dropped connection cannot hold back the app's own prompts forever.
+        """
+        return (getattr(self, "_model_turn_active", False)
+                and (time.monotonic() - getattr(self, "_model_turn_touched", 0.0)) < MODEL_TURN_STALE_S)
+
+    def _flush_stale_mic(self) -> int:
+        """Drop mic audio that was captured but not yet sent. Call from the event loop.
+
+        Once a reply starts playing, anything still queued predates it; sending it
+        late makes the server hear the user 'speaking' in the middle of the reply.
+        """
+        q = getattr(self, "out_queue", None)
+        if q is None or getattr(self, "_phone_active", False):
+            return 0
+        dropped = 0
+        while True:
+            try:
+                q.get_nowait()
+                dropped += 1
+            except Exception:
+                break
+        return dropped
+
+    def _interrupt_context(self) -> str:
+        """One-line snapshot of the audio state, logged with every interruption."""
+        now = time.monotonic()
+
+        def _ago(t: float) -> str:
+            return f"{now - t:.1f}s ago" if t else "never"
+
+        q = getattr(self, "out_queue", None)
+        try:
+            backlog = q.qsize() if q is not None else 0
+        except Exception:
+            backlog = 0
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        return (f"speaking={speaking}, model turn in flight={self._model_turn_in_flight()}, "
+                f"mic backlog={backlog} chunks, last mic audio queued {_ago(self._last_mic_send)}, "
+                f"last app prompt {_ago(self._last_app_prompt)}")
+
+    def interrupt(self, source: str = "unspecified") -> None:
         """Stop ALFRED mid-speech: drain queued audio and open mic immediately."""
+        try:
+            _tlog("ALFRED", "halt", f"Interrupt source: {source} ({self._interrupt_context()})",
+                  getattr(self, "_dashboard", None))
+        except Exception:
+            pass
         self._interrupted = True
         self._briefing_cancelled = True
         if hasattr(self, "_deliver_news_task") and self._deliver_news_task and not self._deliver_news_task.done():
@@ -1851,7 +1885,9 @@ class AlfredLive:
             with self._speaking_lock:
                 speaking = self._is_speaking
             recently_spoke = (time.monotonic() - self._last_user_speech) < 0.25
-            if not speaking and not recently_spoke and getattr(self, "_tool_calls_active", 0) == 0:
+            if (not speaking and not recently_spoke
+                    and getattr(self, "_tool_calls_active", 0) == 0
+                    and not self._model_turn_in_flight()):
                 return True
             await asyncio.sleep(0.1)
         return False
@@ -1867,6 +1903,10 @@ class AlfredLive:
                 return False
             if self._turn_done_event:
                 self._turn_done_event.clear()
+            self._last_app_prompt = time.monotonic()
+            self._note_model_turn(True)   # the model now owes us a turn
+            _tlog("ALFRED", "prompt", f"App prompt sent: {' '.join(text.split())[:60]!r}",
+                  getattr(self, "_dashboard", None))
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
                 turn_complete=True,
@@ -2229,19 +2269,30 @@ class AlfredLive:
         # over. This â€” not the size of the prompt â€” is what most of the delay
         # before a reply actually is, and the default has to suit everybody, so
         # it is necessarily cautious.
-        turn = get_turn_tuning()
-        if turn.get("enabled", True):
+        # Read every field defensively: a partial or empty turn_tuning must never
+        # stop the session from connecting. Missing "enabled" means off, which is
+        # the documented default.
+        turn = get_turn_tuning() or {}
+        if turn.get("enabled", False):
+            def _ms(key: str, default: int) -> int:
+                try:
+                    return int(turn.get(key, default))
+                except (TypeError, ValueError):
+                    return default
+
+            end_sens = str(turn.get("end_sensitivity", "high")).lower()
+            start_sens = str(turn.get("start_sensitivity", "default")).lower()
             detect = types.AutomaticActivityDetection(
-                silence_duration_ms=turn["silence_ms"],
-                prefix_padding_ms=turn["prefix_ms"],
+                silence_duration_ms=_ms("silence_ms", 550),
+                prefix_padding_ms=_ms("prefix_ms", 150),
             )
-            if turn["end_sensitivity"] == "high":
+            if end_sens == "high":
                 detect.end_of_speech_sensitivity = types.EndSensitivity.END_SENSITIVITY_HIGH
-            elif turn["end_sensitivity"] == "low":
+            elif end_sens == "low":
                 detect.end_of_speech_sensitivity = types.EndSensitivity.END_SENSITIVITY_LOW
-            if turn["start_sensitivity"] == "high":
+            if start_sens == "high":
                 detect.start_of_speech_sensitivity = types.StartSensitivity.START_SENSITIVITY_HIGH
-            elif turn["start_sensitivity"] == "low":
+            elif start_sens == "low":
                 detect.start_of_speech_sensitivity = types.StartSensitivity.START_SENSITIVITY_LOW
             out["realtime_input_config"] = types.RealtimeInputConfig(
                 automatic_activity_detection=detect)
@@ -2610,6 +2661,13 @@ class AlfredLive:
             if alfred_speaking:
                 return
 
+            # Reply audio has started arriving but playback has not begun yet
+            # (pre-buffer), or is between bursts. Anything the mic sends now is
+            # heard by the server as the user cutting in on that reply.
+            if (getattr(self, "_tts_stream_active", False)
+                    and (time.monotonic() - getattr(self, "_tts_last_data", 0.0)) < REPLY_INCOMING_HOLD_S):
+                return
+
             if self._tail_active():
                 try:
                     if not self._echo.is_user_speech(
@@ -2646,9 +2704,15 @@ class AlfredLive:
                 def _push_mic():
                     """Put the captured PCM chunk on the outgoing audio queue, ignoring a full queue."""
                     try:
+                        # Realtime audio is only useful on time. If the loop has
+                        # fallen behind, drop the oldest chunks rather than deliver
+                        # them seconds late, in the middle of the next reply.
+                        while self.out_queue.qsize() >= MIC_BACKLOG_MAX_CHUNKS:
+                            self.out_queue.get_nowait()
                         self.out_queue.put_nowait({"data": data, "mime_type": "audio/pcm"})
                     except Exception:
                         pass
+                self._last_mic_send = time.monotonic()
                 loop.call_soon_threadsafe(_push_mic)
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
@@ -2769,6 +2833,8 @@ class AlfredLive:
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
+                        self._note_model_turn(True)
+                        self._tts_last_data = time.monotonic()
                         if self._interrupted:
                             pass  # discard: interrupted
                         else:
@@ -2793,7 +2859,7 @@ class AlfredLive:
                         # Server-side interruption detection (Gemini VAD detected user speech)
                         if getattr(sc, "interrupted", False):
                             _tlog("ALFRED", "halt", "Server-side interruption signal received", self._dashboard)
-                            self.interrupt()
+                            self.interrupt("server voice-activity detection")
                             in_buf = []
                             out_buf = []
                             self._visemes.reset()
@@ -2833,6 +2899,7 @@ class AlfredLive:
                                 self._last_user_speech = time.monotonic()
 
                         if sc.turn_complete:
+                            self._note_model_turn(False)
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
@@ -2931,6 +2998,7 @@ class AlfredLive:
                                 asyncio.create_task(_cam_close())
 
                     if response.tool_call:
+                        self._note_model_turn(True)
                         fcs = response.tool_call.function_calls or []
                         # Concurrency-controlled worker pool (max 5 workers to avoid socket/resource exhaustion)
                         _MAX_WORKERS = 5
@@ -2958,6 +3026,9 @@ class AlfredLive:
                         await self.session.send_tool_response(
                             function_responses=list(fn_responses)
                         )
+                        # The model carries on from the tool results: its turn is
+                        # still in flight until the next turn_complete.
+                        self._note_model_turn(True)
                         await self._flush_pending_vision()
         except Exception as e:
             if getattr(self, "_is_shutting_down", False):
@@ -3061,7 +3132,11 @@ class AlfredLive:
                             await asyncio.sleep(0.010)
                     if not self._interrupted:
                         self.set_speaking(True)
-                        _tlog("TTS", "playback", f"Audio playback started ({len(batch)} bytes buffered)", self._dashboard)
+                        _stale = self._flush_stale_mic()
+                        _tlog("TTS", "playback",
+                              f"Audio playback started ({len(batch)} bytes buffered"
+                              + (f", {_stale} stale mic chunks dropped" if _stale else "") + ")",
+                              self._dashboard)
                     else:
                         continue
 
@@ -3662,7 +3737,7 @@ class AlfredLive:
                 return {"ok": True, "status": st}
 
             elif action == "interrupt":
-                self.interrupt()
+                self.interrupt("mobile dashboard")
                 if self._dashboard:
                     asyncio.create_task(self._dashboard.broadcast({
                         "type": "sys",
@@ -4068,6 +4143,7 @@ class AlfredLive:
                     self._vision_busy          = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
+                    self._model_turn_active    = False
 
                     _tlog("ALFRED", "online", "Connected.", self._dashboard)
                     if _resumed_with:

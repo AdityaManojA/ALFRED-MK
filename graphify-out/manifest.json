@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "readme.md": {
-    "mtime": 1791266944.5902715,
-    "seen": 1791266978.6084323,
-    "ast_hash": "f1a06facb4658b8e559472585266c88d",
+    "mtime": 1791538619.2192106,
+    "seen": 1793651033.4172366,
+    "ast_hash": "0dc42d963b9bb5e5c68c30725a0e9d52",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -426,8 +426,8 @@
     "semantic_hash": ""
   },
   "config/music_playlist.json": {
-    "mtime": 1791307952.0439508,
-    "seen": 1791308951.6624963,
+    "mtime": 1793650515.5194242,
+    "seen": 1793651033.4135013,
     "ast_hash": "5e902c918db6e9ea5e750fa4d66dec82",
     "semantic_hash": ""
   },
@@ -645,12 +645,6 @@
     "mtime": 1790508810.9817917,
     "seen": 1790530515.9747248,
     "ast_hash": "c06525399e6e190a3a16e0b5064a414e",
-    "semantic_hash": ""
-  },
-  "LockIN.jpg": {
-    "mtime": 1791264653.3445494,
-    "seen": 1791265440.716172,
-    "ast_hash": "ad99f1c2cb0f1a2f34adf30fdaa61a8f",
     "semantic_hash": ""
   },
   "actions/screen_monitor.py": {
@@ -2358,9 +2352,9 @@
     "semantic_hash": ""
   },
   "core/ui/setup_api_modal.py": {
-    "mtime": 1791315520.4400215,
-    "seen": 1791316485.2283983,
-    "ast_hash": "4212161da4b64ca49b3634f2db3e7d15",
+    "mtime": 1791347347.5169463,
+    "seen": 1793651033.4145925,
+    "ast_hash": "bc374fda1876e87da262a8b96684542f",
     "semantic_hash": ""
   },
   "tests/test_api_registry.py": {
@@ -4572,9 +4566,9 @@
     "semantic_hash": ""
   },
   "data/ui_state.json": {
-    "mtime": 1791313777.0238137,
-    "seen": 1791313881.2589076,
-    "ast_hash": "0f9a91af94789fa91610197bd7463a54",
+    "mtime": 1793650530.0502775,
+    "seen": 1793651033.4146795,
+    "ast_hash": "dad8f47fd5f493baad64731c0f4ccfb4",
     "semantic_hash": ""
   },
   "tests/test_linux_hud_drag.py": {
@@ -4674,9 +4668,9 @@
     "semantic_hash": ""
   },
   "core/ui/alexa_permissions_dialog.py": {
-    "mtime": 1791315365.6503594,
-    "seen": 1791316485.228395,
-    "ast_hash": "c62bd345a6c756e8dfcbd72e925cdcb2",
+    "mtime": 1791346475.7851844,
+    "seen": 1793651033.4145792,
+    "ast_hash": "56dc26eaed3710f46c0f080e2c89f89b",
     "semantic_hash": ""
   },
   "server/alexa/__init__.py": {
@@ -4701,12 +4695,6 @@
     "mtime": 1791315809.4602616,
     "seen": 1791316485.2284513,
     "ast_hash": "9b8f713826b99c77162ab3eb605b29f2",
-    "semantic_hash": ""
-  },
-  "tests/render_alexa_tab_screenshot.py": {
-    "mtime": 1791315614.8283713,
-    "seen": 1791316485.2285295,
-    "ast_hash": "54236f5d73c9e3eb8c3dc663e7ec3ae2",
     "semantic_hash": ""
   },
   "tests/test_alexa_account_linking.py": {
@@ -4863,6 +4851,18 @@
     "mtime": 1791316365.9967835,
     "seen": 1791316485.2288067,
     "ast_hash": "4ac764e5639034ab95e3d8df04343662",
+    "semantic_hash": ""
+  },
+  "Readme files/DuneTrailer.gif": {
+    "mtime": 1791539338.0038655,
+    "seen": 1793651033.4173057,
+    "ast_hash": "d5cbb9633f1ee3e48325e50cbed85f3a",
+    "semantic_hash": ""
+  },
+  "Readme files/EmailSummary.gif": {
+    "mtime": 1791539338.385178,
+    "seen": 1793651033.417311,
+    "ast_hash": "bc716c7c6529ccf6dee65f9781fd3342",
     "semantic_hash": ""
   }
 }

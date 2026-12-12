@@ -1,27 +1,13 @@
-"""
-Action discovery, validation, and dispatch — the built-in twin of plugin_loader.
+"""Discovery and dispatch for the assistant's action modules.
 
-Every actions/*.py that exposes a module-level ``TOOL`` dict is auto-discovered
-here, exactly like a drop-in plugin, so main.py never has to hardcode a tool
-declaration or a dispatch branch for it. Adding a new bundled action is then the
-same one-file operation as writing a plugin: define ``TOOL`` and a handler.
-
-``TOOL`` shape (see actions/open_app.py for a live example):
-
-    TOOL = {
-        "name":        "open_app",              # unique, ^[a-zA-Z_][a-zA-Z0-9_]{0,63}$
-        "description":  "...",                   # what Gemini reads to route the call
-        "parameters":  {"type": "OBJECT", ...}, # Gemini function-declaration schema
-        "handler":      open_app,                # the callable to run
-    }
-
-The handler is invoked through signature introspection: it receives ``parameters``
-plus whichever of ``player`` / ``speak`` / ``response`` / ``session_memory`` it
-actually declares — so existing action signatures work unchanged.
-
-Discovery runs once at startup; import errors, validation errors, and name
-collisions are logged and the offending file is skipped — they NEVER raise out
-of discover_actions() and never abort the scan of the remaining files.
+Every file in ``actions/`` that is not prefixed with ``_`` may declare a single
+``TOOL`` dict — ``name``, ``description``, ``parameters`` and a ``handler``
+callable, plus optional ``behavior`` and ``scheduling`` hints. :func:`discover_actions`
+imports each one, validates its declaration and returns an :class:`ActionRegistry`
+that exposes the tool declarations to the model and runs a handler by name.
+A handler receives the call ``parameters`` plus only the context keyword
+arguments it actually declares, and every call passes the path-safety guard
+before the handler runs.
 """
 from __future__ import annotations
 
@@ -34,69 +20,67 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
-_DEFAULT_PARAMS = {"type": "OBJECT", "properties": {}}
+from core.path_guard import is_heavenly_restricted, check_action_params
+
 _CTX_KEYS = ("player", "speak", "response", "session_memory")
 
 
-# A tool may declare that the model should NOT be held up waiting for it.
-# `behavior` goes to the API with the declaration; `scheduling` decides when the
-# eventual result is allowed back into the conversation:
-#   WHEN_IDLE  — wait for a gap in the speech (the sane default)
-#   SILENT     — record it, do not prompt a reply (the tool already announced)
-#   INTERRUPT  — cut in immediately (only when the answer cannot wait)
-_BEHAVIORS = ("BLOCKING", "NON_BLOCKING")
-_SCHEDULING = ("WHEN_IDLE", "SILENT", "INTERRUPT")
-
-
-def _opt_upper(value, allowed: tuple[str, ...]) -> Optional[str]:
+def _opt_upper(value, allowed) -> Optional[str]:
     """Return the upper-cased value if it is in ``allowed``, else None."""
-    v = str(value or "").strip().upper()
-    return v if v in allowed else None
+    if not isinstance(value, str):
+        return None
+    up = value.strip().upper()
+    return up if up in allowed else None
 
 
 @dataclass
 class ActionRecord:
     """Metadata, handler and validation state for one discovered action module."""
-    name: str
+    name: str = ""
     description: str = ""
-    parameters: dict = field(default_factory=lambda: dict(_DEFAULT_PARAMS))
+    parameters: dict = field(default_factory=dict)
     handler: Optional[Callable] = None
-    file: str = ""
+    behavior: Optional[str] = None
+    scheduling: Optional[str] = None
+    filename: str = ""
     valid: bool = False
     error: str = ""
-    behavior: Optional[str] = None     # None = the API's default (blocking)
-    scheduling: Optional[str] = None   # None = the API's default (WHEN_IDLE)
-
-
-from core.path_guard import is_heavenly_restricted, check_action_params
 
 
 def _is_heavenly_restricted_params(val) -> bool:
     """Return whether ``val`` is a restricted parameter schema (delegates to is_heavenly_restricted)."""
-    return is_heavenly_restricted(val)
+    return bool(is_heavenly_restricted(val))
 
+
+def _call_handler(fn: Callable, parameters: dict, ctx: dict):
+    """Invoke the handler passing only the context kwargs it actually declares."""
+    try:
+        sig = inspect.signature(fn)
+        accepts = set(sig.parameters)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    except (TypeError, ValueError):
+        accepts, has_var_kw = set(), False
+    kwargs = {k: ctx.get(k) for k in _CTX_KEYS if has_var_kw or k in accepts}
+    return fn(parameters, **kwargs)
 
 
 class ActionRegistry:
-    """Registry of valid discovered actions: exposes tool declarations and dispatches calls by name."""
-    def __init__(self, actions: dict[str, ActionRecord], logger: Callable[[str], None]):
-        """Store the valid actions mapping and the logger callback."""
-        self._actions = actions          # name -> ActionRecord, VALID entries only
-        self._all_records: list[ActionRecord] = []
-        self._logger = logger
+    """Registry of valid discovered actions: exposes tool declarations and dispatches calls."""
 
-    # -- called by main.py at LiveConnectConfig build time --
+    def __init__(self, actions: dict[str, ActionRecord], logger: Optional[Callable[[str], None]] = None):
+        """Store the valid actions mapping and the logger callback."""
+        self._actions = actions
+        self._log = logger or (lambda msg: None)
+
     def get_tool_declarations(self) -> list[dict]:
-        """Return a tool declaration dict (name, description, parameters, optional behavior) per valid action."""
-        out = []
+        """Return a tool declaration dict (name, description, parameters, optional behavior) per action."""
+        decls = []
         for rec in self._actions.values():
-            decl = {"name": rec.name, "description": rec.description,
-                    "parameters": rec.parameters}
+            decl = {"name": rec.name, "description": rec.description, "parameters": rec.parameters}
             if rec.behavior:
                 decl["behavior"] = rec.behavior
-            out.append(decl)
-        return out
+            decls.append(decl)
+        return decls
 
     def has(self, name: str) -> bool:
         """Return True if an action with this name is registered."""
@@ -109,168 +93,111 @@ class ActionRegistry:
 
     def names(self) -> set[str]:
         """Return the set of registered action names."""
-        return set(self._actions.keys())
+        return set(self._actions)
 
-    # -- called by main.py from _execute_tool --
-    def run(self, name: str, parameters: dict, ctx: dict | None = None) -> str:
-        """Validate parameters and run the named action's handler.
-        Returns the handler's result (or "Done."), or an error message if the action is unavailable, params are invalid, or it raises.
-        """
+    def run(self, name: str, parameters: dict, ctx: dict):
+        """Validate parameters and run the named action's handler."""
         rec = self._actions.get(name)
-        if rec is None or not rec.valid:
-            return f"Action '{name}' is not available."
-        _ok, _err = check_action_params(name, parameters)
-        if not _ok:
-            return _err
+        if rec is None or rec.handler is None:
+            return f"Unknown action: {name}"
+        parameters = parameters or {}
+        if is_heavenly_restricted(parameters):
+            ok, msg = check_action_params(name, parameters)
+            return msg
+        ok, msg = check_action_params(name, parameters)
+        if not ok:
+            return msg
         try:
-            return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+            return _call_handler(rec.handler, parameters, ctx or {})
         except Exception as e:
-            self._logger(f"Action '{name}' crashed during run(): {e}")
-            traceback.print_exc()
-            return f"Tool '{name}' failed: {e}"
-
-
-def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:
-    """Invoke the handler passing only the context kwargs it actually declares
-    (or all of them if it has **kwargs), so each action's existing signature
-    works unchanged."""
-    sig = inspect.signature(fn)
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-    kwargs = {}
-    for key in _CTX_KEYS:
-        if has_var_kw or key in sig.parameters:
-            kwargs[key] = ctx.get(key)
-    return fn(parameters=parameters, **kwargs)
+            self._log(f"Action '{name}' failed: {e}")
+            return f"Sir, the {name} action failed: {e}"
 
 
 def _validate(module, filename: str) -> ActionRecord:
     """Returns an ActionRecord; .valid=False + .error set on any problem. Never raises."""
     tool = getattr(module, "TOOL", None)
     if not isinstance(tool, dict):
-        return ActionRecord(name=Path(filename).stem, file=filename,
-                            error="No module-level TOOL dict (not a discoverable action).")
-
+        return ActionRecord(filename=filename, error="no TOOL dict")
     name = tool.get("name")
-    if not isinstance(name, str) or not _NAME_RE.match(name):
-        return ActionRecord(name=str(name or Path(filename).stem), file=filename,
-                            error="TOOL['name'] missing or not a valid identifier.")
-
-    description = tool.get("description")
-    if not isinstance(description, str) or not description.strip():
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['description'] missing or empty.")
-
-    parameters = tool.get("parameters", _DEFAULT_PARAMS)
-    if not isinstance(parameters, dict) or parameters.get("type") != "OBJECT":
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['parameters'] must be a dict with \"type\": \"OBJECT\".")
-
     handler = tool.get("handler")
+    parameters = tool.get("parameters", {})
+    if not isinstance(name, str) or not name:
+        return ActionRecord(filename=filename, error="TOOL.name missing or not a string")
     if not callable(handler):
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['handler'] missing or not callable.")
+        return ActionRecord(name=name, filename=filename, error="TOOL.handler is not callable")
+    if not isinstance(parameters, dict):
+        return ActionRecord(name=name, filename=filename, error="TOOL.parameters is not a dict")
+    return ActionRecord(
+        name=name,
+        description=str(tool.get("description", "")),
+        parameters=parameters,
+        handler=handler,
+        behavior=tool.get("behavior"),
+        scheduling=tool.get("scheduling"),
+        filename=filename,
+        valid=True,
+    )
 
-    return ActionRecord(name=name, description=description.strip(), parameters=parameters,
-                        handler=handler, file=filename, valid=True, error="",
-                        behavior=_opt_upper(tool.get("behavior"), _BEHAVIORS),
-                        scheduling=_opt_upper(tool.get("scheduling"), _SCHEDULING))
+
+def _import_module(path: Path):
+    mod_name = f"_action_{path.stem}"
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
-def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
-                     logger: Callable[[str], None] = print) -> ActionRegistry:
-    """
-    Scans actions_dir for *.py files (skips files starting with '_'). A file is
-    only treated as an action if it exposes a module-level TOOL dict; files
-    without one (shared helpers, capture-only modules) are silently ignored.
-    Import/validation errors and name collisions are logged and the file is
-    skipped — they NEVER raise out of this function.
-    """
-    reserved = reserved_names or set()
-    actions_dir.mkdir(parents=True, exist_ok=True)
-    valid: dict[str, ActionRecord] = {}
-    all_records: list[ActionRecord] = []
+def discover_actions(actions_dir, reserved_names=None, logger: Optional[Callable[[str], None]] = None) -> ActionRegistry:
+    """Scans actions_dir for *.py files (skips files starting with '_')."""
+    log = logger or (lambda msg: None)
+    reserved = set(reserved_names or ())
+    actions_dir = Path(actions_dir)
+    found: dict[str, ActionRecord] = {}
 
-    files = sorted(actions_dir.glob("*.py"), key=lambda p: p.name)  # deterministic order
-    for path in files:
+    if not actions_dir.is_dir():
+        log(f"Actions directory not found: {actions_dir}")
+        return ActionRegistry(found, logger)
+
+    for path in sorted(actions_dir.glob("*.py")):
         if path.name.startswith("_"):
             continue
         try:
-            # Fast check: skip helper files that do not declare a module-level TOOL
-            try:
-                code_sample = path.read_text(encoding="utf-8", errors="ignore")
-                if "TOOL" not in code_sample:
-                    continue
-            except Exception:
-                pass
-
-            module_name = f"actions.{path.stem}"
-            # Reuse the already-imported module when present so handlers are the
-            # same objects the rest of the app holds.
-            module = sys.modules.get(module_name)
-            if module is None:
-                spec = importlib.util.spec_from_file_location(module_name, path)
-                if spec is None or spec.loader is None:
-                    raise ImportError("could not build import spec")
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[module_name] = module
-                try:
-                    spec.loader.exec_module(module)
-                except Exception:
-                    sys.modules.pop(module_name, None)
-                    raise
-
-            if getattr(module, "TOOL", None) is None:
-                continue   # not an action file — a helper/capture-only module
-
-            rec = _validate(module, path.name)
-
-            if rec.valid and rec.name in reserved:
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' collides with a reserved core tool — rejected.")
-            elif rec.valid and rec.name in valid:
-                other = valid[rec.name].file
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' already used by action '{other}' — rejected.")
-
+            module = _import_module(path)
         except Exception as e:
-            err_msg = str(e)
-            is_platform_unsupported = any(
-                p_err in err_msg for p_err in (
-                    "only supported on Windows",
-                    "only supported on Linux",
-                    "only supported on macOS",
-                    "windll",
-                )
-            )
-            rec = ActionRecord(
-                name=path.stem,
-                file=path.name,
-                error=f"Unsupported on this OS: {e}" if is_platform_unsupported else f"Failed to load: {e}",
-            )
-            if not is_platform_unsupported:
-                traceback.print_exc()
+            log(f"Skipped {path.name}: import failed ({e})")
+            traceback.clear_frames(sys.exc_info()[2]) if sys.exc_info()[2] else None
+            continue
+        rec = _validate(module, path.name)
+        if not rec.valid:
+            if rec.error != "no TOOL dict":
+                log(f"Skipped {path.name}: {rec.error}")
+            continue
+        if rec.name in reserved:
+            log(f"Skipped {path.name}: name '{rec.name}' is reserved")
+            continue
+        if rec.name in found:
+            log(f"Skipped {path.name}: duplicate action name '{rec.name}'")
+            continue
+        found[rec.name] = rec
 
-        all_records.append(rec)
-        if rec.valid:
-            valid[rec.name] = rec
-            logger(f"Action loaded: {rec.name} ({path.name})")
-        else:
-            # Only log a rejection if the file actually tried to be an action.
-            logger(f"Action rejected: {path.name} — {rec.error}")
-
-    registry = ActionRegistry(valid, logger)
-    registry._all_records = all_records
-    logger(f"Action discovery complete: {len(valid)} active.")
-    return registry
+    log(f"Loaded {len(found)} actions")
+    return ActionRegistry(found, logger)
 
 
 class ActionLoader:
     """Convenience class wrapper for action discovery."""
-    def __init__(self, actions_dir: Path | None = None, logger: Callable[[str], None] | None = None):
-        """Set the actions directory (defaults to the repo's actions/ folder) and logger."""
-        self.actions_dir = actions_dir or (Path(__file__).resolve().parent.parent / "actions")
-        self.logger = logger or (lambda msg: None)
 
-    def discover_actions(self, reserved_names: set[str] | None = None) -> ActionRegistry:
+    def __init__(self, actions_dir=None, logger: Optional[Callable[[str], None]] = None):
+        """Set the actions directory (defaults to the repo's actions/ folder) and logger."""
+        if actions_dir is None:
+            actions_dir = Path(__file__).resolve().parent.parent / "actions"
+        self.actions_dir = Path(actions_dir)
+        self.logger = logger
+
+    def discover_actions(self, reserved_names=None) -> ActionRegistry:
         """Discover actions in ``actions_dir`` and return an ActionRegistry."""
         return discover_actions(self.actions_dir, reserved_names=reserved_names, logger=self.logger)

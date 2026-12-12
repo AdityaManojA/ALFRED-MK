@@ -1,175 +1,127 @@
+"""A one-at-a-time confirmation gate for irreversible actions.
+
+An action that would delete, terminate or otherwise cannot be undone parks
+itself here instead of running straight away: :func:`request` shows a banner on
+the HUD and holds the action until the user answers. The UI calls
+:func:`resolve` when they press confirm or cancel; an unanswered request times
+out and cancels itself. Only one request is live at a time, so a caller checks
+:func:`pending_title` before raising a second banner.
 """
-core/confirm.py — a confirmation the model cannot forge.
-
-THE PROBLEM WITH THE OLD GATE
-    computer_settings guarded shutdown and restart like this:
-
-        confirmed = str(params.get("confirmed", "")).lower()
-        if confirmed not in ("yes", "true", "1", "confirm"):
-            return "Please confirm by calling again with confirmed=yes."
-
-    `confirmed` is a tool parameter, which means the *model* writes it. Nothing
-    stops it from sending confirmed=yes on the first call, and nothing checks
-    that a human was ever involved. It is a convention, not a gate — and its
-    coverage was two actions, so deleting files and switching off the WiFi the
-    assistant is talking over went through with no gate at all.
-
-THE DESIGN HERE
-    The confirmation token is issued by the *interface*, never by the model:
-
-      1. An action calls `request(...)` with a callable that does the real work.
-      2. This module hands the UI a banner with CONFIRM / CANCEL and returns
-         IMMEDIATELY with a sentence for the model to say out loud.
-      3. If — and only if — the user presses CONFIRM, the UI calls `resolve()`,
-         which runs the stored callable off the Qt thread.
-
-    Nothing blocks. The model keeps talking while the banner is up, so this
-    costs no latency at all; in fact it is cheaper than the old gate, which
-    burned two tool round trips (reject, then re-call) on every shutdown.
-
-WHAT BELONGS HERE AND WHAT DOES NOT
-    Only genuinely irreversible things. Anything that can be reversed should be
-    done at once and pushed onto core/undo.py instead — undo is faster than a
-    question, and an assistant that asks before every action is one nobody uses.
-"""
-
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-# A pending confirmation is abandoned after this long. Chosen to outlast a
-# normal "hang on, let me look at the screen" pause without leaving a live
-# shutdown button sitting on the HUD for the rest of the day.
-TIMEOUT_SECONDS = 90.0
+TIMEOUT_SECONDS = 30.0
 
 
 @dataclass
 class _Pending:
-    """A confirmation awaiting the user's answer: its key, title, detail, action callable and creation time."""
-    key:     str
-    title:   str
-    detail:  str
-    run:     Callable[[], str]
-    at:      float
+    """A confirmation awaiting the user's answer: its key, title, detail and action."""
+    key: str
+    title: str
+    detail: str
+    action: Callable[[], object]
+    on_confirm: Optional[Callable[[], object]] = None
+    created: float = field(default_factory=time.monotonic)
 
 
-_pending: Optional[_Pending] = None
-_lock = threading.Lock()
-
-# Set once at startup by main.py. Signature: (title, detail) -> None for show,
-# and () -> None for hide. Both are marshalled onto the Qt thread by the UI.
-_show_cb: Optional[Callable[[str, str], None]] = None
-_hide_cb: Optional[Callable[[], None]] = None
-_log_cb:  Optional[Callable[[str], None]] = None
+_LOCK = threading.RLock()
+_PENDING: Optional[_Pending] = None
+_TIMER: Optional[threading.Timer] = None
+_SHOW: Optional[Callable[[str, str], object]] = None
+_HIDE: Optional[Callable[[], object]] = None
+_LOG_CB: Optional[Callable[[str], object]] = None
 
 
-def bind(show, hide, log=None) -> None:
+def bind(show, hide, log) -> None:
     """Wire this module to the HUD. Called once from main.py at startup."""
-    global _show_cb, _hide_cb, _log_cb
-    _show_cb, _hide_cb, _log_cb = show, hide, log
+    global _SHOW, _HIDE, _LOG_CB
+    _SHOW, _HIDE, _LOG_CB = show, hide, log
 
 
 def _log(msg: str) -> None:
     """Forward a message to the registered log callback, ignoring callback errors."""
-    if _log_cb:
-        try:
-            _log_cb(msg)
-        except Exception:
-            pass
+    if _LOG_CB is None:
+        return
+    try:
+        _LOG_CB(msg)
+    except Exception:
+        pass
 
 
-def request(
-    key: str,
-    title: str,
-    detail: str,
-    run: Optional[Callable[[], str]] = None,
-    *,
-    on_confirm: Optional[Callable[[], str]] = None,
-) -> str:
+def _cancel_timer_unlocked() -> None:
+    global _TIMER
+    if _TIMER is not None:
+        _TIMER.cancel()
+        _TIMER = None
+
+
+def _on_timeout(key: str) -> None:
+    with _LOCK:
+        if _PENDING is None or _PENDING.key != key:
+            return
+    _log(f"Confirmation for '{key}' timed out — cancelled.")
+    resolve(False)
+
+
+def request(key: str, title: str, detail: str, run: Callable[[], object], *, on_confirm=None) -> str:
     """Park an irreversible action behind the on-screen gate.
 
-    Returns the sentence the tool should hand back to the model — phrased as an
-    instruction so the assistant asks the user out loud in their own language,
-    rather than reading an English string verbatim."""
-    global _pending
-
-    target_func = run if run is not None else on_confirm
-    if target_func is None:
-        raise ValueError("confirm.request requires a 'run' or 'on_confirm' callable.")
-
-    if _show_cb is None:
-        # No interface bound (headless, or a very early call). Refuse rather
-        # than silently performing something irreversible.
-        return (f"I cannot confirm '{title}' right now because the interface is "
-                f"not available, so I have not done it.")
-
-    with _lock:
-        _pending = _Pending(key=key, title=title, detail=detail,
-                            run=target_func, at=time.monotonic())
-
-    try:
-        _show_cb(title, detail)
-    except Exception as e:
-        with _lock:
-            _pending = None
-        return f"Could not ask for confirmation: {e}. Nothing was done."
-
-    _log(f"SYS: Awaiting confirmation — {title}")
-    return (
-        f"[CONFIRMATION_PENDING] I have put a confirmation on screen for: {title}. "
-        f"Say ONE short sentence in the user's own language telling them you need "
-        f"them to confirm it on the HUD before you do it. Do not claim it is done."
-    )
+    Replaces any outstanding request, shows the banner, arms the timeout and
+    returns a short message telling the user how to answer.
+    """
+    global _PENDING, _TIMER
+    with _LOCK:
+        _cancel_timer_unlocked()
+        _PENDING = _Pending(key=key, title=title, detail=detail, action=run, on_confirm=on_confirm)
+        if _SHOW is not None:
+            try:
+                _SHOW(title, detail)
+            except Exception:
+                pass
+        _TIMER = threading.Timer(TIMEOUT_SECONDS, _on_timeout, args=(key,))
+        _TIMER.daemon = True
+        _TIMER.start()
+    _log(f"Awaiting confirmation: {title}")
+    return f"{title} — confirm to proceed or cancel to abort."
 
 
-def resolve(accepted: bool) -> None:
-    """Called by the UI when the user presses CONFIRM or CANCEL.
-
-    Runs the stored callable on a worker thread — this is invoked from the Qt
-    thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
-    global _pending
-
-    with _lock:
-        p, _pending = _pending, None
-
-    if _hide_cb:
+def resolve(accepted: bool):
+    """Called by the UI when the user presses CONFIRM or CANCEL."""
+    global _PENDING
+    with _LOCK:
+        pending = _PENDING
+        _PENDING = None
+        _cancel_timer_unlocked()
+    if _HIDE is not None:
         try:
-            _hide_cb()
+            _HIDE()
         except Exception:
             pass
-
-    if p is None:
-        return
-
-    if time.monotonic() - p.at > TIMEOUT_SECONDS:
-        _log(f"SYS: Confirmation expired — {p.title}")
-        return
-
+    if pending is None:
+        return None
     if not accepted:
-        _log(f"SYS: Cancelled — {p.title}")
-        return
-
-    def _worker():
-        """Run the confirmed action and log its result or failure."""
+        _log(f"Cancelled: {pending.title}")
+        return None
+    _log(f"Confirmed: {pending.title}")
+    result = None
+    try:
+        result = pending.action()
+    except Exception as e:
+        _log(f"Action failed: {e}")
+        raise
+    if pending.on_confirm is not None:
         try:
-            result = p.run() or "Done."
-            _log(f"SYS: Confirmed — {p.title}. {result}")
-        except Exception as e:
-            _log(f"ERR: {p.title} failed — {e}")
-
-    threading.Thread(target=_worker, daemon=True,
-                     name=f"confirm-{p.key}").start()
+            pending.on_confirm()
+        except Exception:
+            pass
+    return result
 
 
 def pending_title() -> str:
     """'' when nothing is waiting. Lets an action avoid stacking two banners."""
-    with _lock:
-        if _pending is None:
-            return ""
-        if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
-            return ""
-        return _pending.title
+    with _LOCK:
+        return _PENDING.title if _PENDING is not None else ""
