@@ -96,7 +96,7 @@ class TestScreenFindHybridGrounding(unittest.TestCase):
         and falls back to Gemini visual grounding.
         """
         mock_response = MagicMock()
-        mock_response.text = "400, 300"
+        mock_response.text = "[500, 500]"  # [y, x] on Gemini's 0-1000 grid
 
         # Search for a non-existent element on blank image
         blank_img = Image.new("RGB", (800, 600), color=(0, 0, 0))
@@ -113,7 +113,7 @@ class TestScreenFindHybridGrounding(unittest.TestCase):
                 # Verify Gemini was called
                 mock_gemini.assert_called_once()
 
-                # Verify coordinates returned from Gemini fallback (400/800 = 0.5, 300/600 = 0.5)
+                # Verify coordinates returned from Gemini fallback (500/1000 = 0.5)
                 self.assertIsNotNone(coords)
                 self.assertAlmostEqual(coords[0], 0.5, delta=0.01)
                 self.assertAlmostEqual(coords[1], 0.5, delta=0.01)
@@ -122,7 +122,8 @@ class TestScreenFindHybridGrounding(unittest.TestCase):
         """Verify computer_control screen_find and screen_click use local grounding."""
         # Mock pyautogui size and click
         with patch("pyautogui.size", return_value=(800, 600)):
-            with patch("pyautogui.screenshot", return_value=self.editor_img):
+            # screenshots come from mss first, so patch the capture itself, not pyautogui
+            with patch("actions.screen_find._capture_screen_image", return_value=self.editor_img):
                 # 1. Test _screen_find
                 px_coords = _screen_find("Save")
                 self.assertIsNotNone(px_coords)
