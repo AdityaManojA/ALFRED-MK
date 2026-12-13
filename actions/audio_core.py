@@ -126,7 +126,7 @@ def audio_core(
                 st = player.get_audio_core_status()
                 state_str = "playing" if st.get("is_playing") else "paused"
                 vol = st.get("volume", 10)
-                track = st.get("track", "The Son of Flynn")
+                track = st.get("track", "No track")
                 return f"Audio Core is currently {state_str}. Active track: {track} at {vol}% base volume, sir."
             elif bg_player:
                 state_str = "playing" if bg_player.is_playing() else "paused"

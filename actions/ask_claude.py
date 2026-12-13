@@ -8,7 +8,8 @@ misheard voice command cannot send mail or run commands unless the user allowed 
 
 api_keys.json (all optional):
     "claude_workdir":       folder Claude works in (default: your home folder)
-    "claude_allowed_tools": e.g. ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "mcp__levern__*"]
+    "claude_allowed_tools": the exact tool list, replacing the default: read-only tools of every
+                            connector Claude Code has, plus Gmail drafts and Levern quests
     "claude_model":         e.g. "sonnet" (default: Claude Code's own default)
 """
 
@@ -18,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 _STATE = Path(__file__).resolve().parent.parent / "data" / "claude_session.json"
@@ -54,10 +56,87 @@ def _save_session(session_id: str) -> None:
         pass
 
 
-def build_command(request: str, cfg: dict, resume: str | None) -> list[str]:
+_TOOLS_CACHE = _STATE.with_name("claude_tools.json")
+_READ_VERBS = ("get_", "list_", "search_", "read_", "query", "download_", "follow_", "suggest_",
+               "view_", "guide")
+# Private and undoable: a draft is not sent, a quest is only in the user's own list
+_SAFE_WRITES = {"create_draft", "update_draft", "add_quest", "complete_quest", "edit_steps",
+                "update_quest"}
+
+
+# Claude Code lists only the connectors that finished loading by the time it starts, a different
+# set each run, so the claude.ai connectors' tools are known here too (filtered like the rest
+# by default_tools); a name the user does not have does no harm
+_KNOWN_SERVERS = {
+    "claude_ai_Gmail": "search_threads get_thread get_message list_labels list_drafts get_draft "
+                       "create_draft update_draft download_gmail_attachment",
+    "claude_ai_Google_Calendar": "list_calendars list_events get_event search_events suggest_time",
+    "claude_ai_Google_Drive": "search_files read_file_content get_file_metadata list_recent_files "
+                              "download_file_content list_shared_drives",
+    "claude_ai_Meetings": "list_meetings get_meeting get_meeting_action_items get_meeting_transcript",
+    "claude_ai_Claude_Docs": "read query guide",
+    "levern": "get_brief list_quests get_quest add_quest complete_quest update_quest edit_steps",
+}
+_KNOWN = [f"mcp__{srv}__{n}" for srv, names in _KNOWN_SERVERS.items() for n in names.split()]
+
+
+def _exe() -> str:
+    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
+
+
+def connector_tools(env: dict | None = None) -> list[str]:
+    """Every MCP tool Claude Code has (the user's claude.ai connectors and local servers).
+    Claude Code lists them as it starts, before any model call: read that, stop it. Cached a day."""
+    known: list[str] = []
+    try:
+        cached = json.loads(_TOOLS_CACHE.read_text(encoding="utf-8"))
+        known = cached["tools"]
+        if time.time() - cached["at"] < 86400:
+            return sorted(set(known) | set(_KNOWN))
+    except (OSError, ValueError, KeyError):
+        pass
+    tools: list[str] = []
+    try:
+        p = subprocess.Popen([_exe(), "-p", "hi", "--output-format", "stream-json", "--verbose"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             text=True, encoding="utf-8", errors="replace", env=env,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            for line in p.stdout:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("type") == "system" and ev.get("subtype") == "init":
+                    tools = [t for t in ev.get("tools", []) if t.startswith("mcp__")]
+                    break
+        finally:
+            p.kill()
+    except OSError:
+        return sorted(set(known) | set(_KNOWN))
+    tools = sorted(set(tools) | set(known))      # never shrinks: a slow connector is still allowed
+    if tools:
+        try:
+            _TOOLS_CACHE.write_text(json.dumps({"at": time.time(), "tools": tools}), encoding="utf-8")
+        except OSError:
+            pass
+    return sorted(set(tools) | set(_KNOWN))
+
+
+def default_tools(mcp_tools: list[str]) -> list[str]:
+    """Read-only tools, plus drafts and to-dos: nothing that sends, deletes or shares."""
+    picked = []
+    for t in mcp_tools:
+        name = t.rsplit("__", 1)[-1]
+        if name.startswith(_READ_VERBS) or name in _SAFE_WRITES:
+            picked.append(t)
+    return _DEFAULT_TOOLS + picked
+
+
+def build_command(request: str, cfg: dict, resume: str | None, mcp_tools: list[str] = ()) -> list[str]:
     """The claude -p command line for one request."""
-    exe = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
-    tools = cfg.get("claude_allowed_tools") or _DEFAULT_TOOLS
+    exe = _exe()
+    tools = cfg.get("claude_allowed_tools") or default_tools(list(mcp_tools))
     cmd = [exe, "-p", request, "--output-format", "json",
            "--append-system-prompt", _VOICE_RULES, "--allowedTools", *tools]
     if cfg.get("claude_model"):
@@ -76,7 +155,8 @@ def ask_claude(parameters: dict, **_kwargs) -> str:
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     workdir = Path(cfg.get("claude_workdir") or Path.home())
     try:
-        proc = subprocess.run(build_command(request, cfg, resume), cwd=workdir, env=env,
+        mcp = [] if cfg.get("claude_allowed_tools") else connector_tools(env)
+        proc = subprocess.run(build_command(request, cfg, resume, mcp), cwd=workdir, env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=_TIMEOUT_S, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -101,8 +181,12 @@ TOOL = {
     "name": "ask_claude",
     "description": (
         "Hand a request to Claude (Claude Code on the user's own Claude subscription) and get its "
-        "answer. Use ONLY when the user explicitly says to ask, tell or have Claude do something "
-        "(\"ask Claude…\", \"tell Claude to…\", \"have Claude…\"). Pass their request in their words. "
+        "answer. Call it whenever the user names Claude (\"ask Claude…\", \"tell Claude to…\", "
+        "\"have Claude…\"); speech-to-text may write the name as cloud, clod or Claud. Do not "
+        "answer such a request yourself or with another tool. Claude can read the user's Gmail, "
+        "Calendar, Drive, Docs, Sheets, meetings and Levern to-dos, and draft emails. Pass the "
+        "request in their words, with anything it refers to (for example the clipboard's "
+        "contents, which you fetch first). "
         "It takes 10 to 60 seconds: say briefly that you have asked Claude, then read Claude's "
         "answer when it arrives. Follow-ups continue the same Claude conversation unless "
         "new_conversation is true."

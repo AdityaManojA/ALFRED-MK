@@ -78,6 +78,13 @@ MIN_QUESTION_S = 0.5    # less loud audio than this before a pause is the wake w
 QUIET_FRACTION = 0.15  # once talking, quieter than this share of the loudest speech counts as
                         # quiet, so a noisy room (fan, TV) still ends the question
 PLAY_MARGIN_S = 0.4    # follow-up: the Echo's reply is taken to end this long after its audio ran out
+# Cutting in while the Echo speaks. Its mic hears its own reply, so only a clear, loud voice
+# counts: louder than BARGE_MIN and BARGE_X times what the Echo hears of itself, BARGE_RUN
+# chunks in a row (~0.3 s). Replies are sent only LEAD_S ahead, so stopping is that quick.
+LEAD_S = 0.8
+BARGE_MIN = 6000
+BARGE_X = 2.5
+BARGE_RUN = 5
 
 TOKEN_FILE = Path.home() / ".alfred_echo_bridge.json"
 
@@ -284,12 +291,57 @@ class Bridge:
         self.mic: asyncio.Queue | None = None       # Echo audio while a request runs
         self.played = asyncio.Event()
         self.request: asyncio.Task | None = None
+        self.speaking_until = 0.0       # the Echo is saying a reply until then: listen for a cut-in
+        self.reply_peaks: collections.deque = collections.deque(maxlen=300)  # its own voice, heard
+        self.barge_run = 0
+        self.barge_before: collections.deque = collections.deque(maxlen=2 * PREFIX_CHUNKS)
+        self.barge_prefix: list[bytes] | None = None    # set: start a request with it once the old ends
+        self.typed_cut = False          # the typed reply was cut off: send no more of it
 
     async def send(self, etype: str, data: dict | None = None, payload: bytes = b"") -> None:
         if self.writer is None:
             return
         self.writer.write(wy_frame(etype, data, payload))
         await self.writer.drain()
+
+    async def _pace(self, play_end: float) -> None:
+        """Hold the next chunk until the Echo is within LEAD_S of needing it: the Echo cannot
+        be told to stop, so what it has buffered is what plays after a cut-in."""
+        ahead = play_end - time.monotonic()
+        if ahead > LEAD_S:
+            await asyncio.sleep(ahead - LEAD_S)
+
+    def _reply_started(self) -> None:
+        self.reply_peaks.clear()
+        self.barge_run = 0
+
+    def _barge_chunk(self, pcm: bytes) -> None:
+        """The Echo's mic while it speaks: a loud voice over it stops the reply and is the next question."""
+        p = peak(pcm)
+        self.barge_before.append(pcm)
+        if len(self.reply_peaks) < 8:            # ~0.5 s to learn how loud it hears itself
+            self.reply_peaks.append(p)
+            return
+        own = sorted(self.reply_peaks)[int(0.9 * (len(self.reply_peaks) - 1))]
+        if p > max(BARGE_MIN, BARGE_X * own):
+            self.barge_run += 1
+        else:
+            self.barge_run = 0
+            self.reply_peaks.append(p)
+        log.debug("cut-in level %5d own %5d run %d", p, own, self.barge_run)
+        if self.barge_run < BARGE_RUN:
+            return
+        log.info("You cut in (level %d over the Echo's own %d): stopping the reply", p, own)
+        self.speaking_until, self.barge_run = 0.0, 0
+        prefix = list(self.barge_before)
+        asyncio.ensure_future(self.send("audio-stop"))
+        if self.request and not self.request.done():
+            self.barge_prefix = prefix          # one_request's end starts the new one
+            self.request.cancel()               # ...and tells ALFRED to drop the rest
+        else:                                   # a typed question's reply
+            self.typed_cut = True
+            self.typed_until = 0.0
+            self._start_request(prefix)
 
     async def run_forever(self) -> None:
         asyncio.ensure_future(self.typed_replies())
@@ -314,21 +366,27 @@ class Bridge:
                         msg = await ws.recv()
                         busy = self.writer is None or (self.request and not self.request.done())
                         if isinstance(msg, (bytes, bytearray)):
-                            if busy:
+                            if busy or self.typed_cut:
                                 continue
                             if not stream_open:
                                 log.info("Saying a reply to a typed question")
                                 self.typed_until = float("inf")     # its own voice is no wake word
                                 self.played.clear()
+                                self._reply_started()
                                 await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
                                 stream_open = True
+                            await self._pace(play_end)
+                            if self.typed_cut:
+                                continue
                             await self.send("audio-chunk", {"rate": REPLY_RATE, "width": 2, "channels": 1},
                                             bytes(msg))
                             play_end = max(play_end, time.monotonic()) + len(msg) / (2 * REPLY_RATE)
-                        elif stream_open and '"turn_end"' in msg:
-                            stream_open = False
-                            await self._end_reply()
-                            self.typed_until = max(play_end, time.monotonic()) + PLAY_MARGIN_S
+                            self.speaking_until = play_end + PLAY_MARGIN_S
+                        elif '"turn_end"' in msg:
+                            if stream_open and not self.typed_cut:
+                                await self._end_reply()
+                                self.typed_until = max(play_end, time.monotonic()) + PLAY_MARGIN_S
+                            stream_open, self.typed_cut = False, False
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -423,7 +481,9 @@ class Bridge:
                     self.played.clear()
                     self.request = asyncio.create_task(self.one_request(self.mic))
                 elif etype == "audio-chunk":
-                    if self.mic is not None:
+                    if self.mic is None and time.monotonic() < self.speaking_until:
+                        self._barge_chunk(payload)
+                    elif self.mic is not None:
                         try:
                             self.mic.put_nowait(payload)
                         except asyncio.QueueFull:
@@ -475,7 +535,11 @@ class Bridge:
         finally:
             if self.mic is mic:
                 self.mic = None
-            self._arm(after_reply=True)         # the Echo's wake word stream, if one runs already
+            if self.barge_prefix is not None:   # cut off by the user: what they say is the next question
+                prefix, self.barge_prefix = self.barge_prefix, None
+                self._start_request(prefix)
+            else:
+                self._arm(after_reply=True)     # the Echo's wake word stream, if one runs already
 
     async def _pump_mic(self, mic: asyncio.Queue, ws) -> None:
         """Forward the user's question from the Echo's mic to ALFRED, then say it ended.
@@ -658,8 +722,11 @@ class Bridge:
                 if not speaking:
                     speaking = answered = True
                     log.info("ALFRED answers")
+                    self._reply_started()
+                await self._pace(play_end)
                 await self.send("audio-chunk", {"rate": REPLY_RATE, "width": 2, "channels": 1}, bytes(msg))
                 play_end = max(play_end, time.monotonic()) + len(msg) / (2 * REPLY_RATE)
+                self.speaking_until = play_end + PLAY_MARGIN_S
                 timeout = REPLY_GAP_S
                 continue
             try:
@@ -680,7 +747,12 @@ class Bridge:
         except asyncio.TimeoutError:
             pass
         self.played.clear()
-        log.info("Reply played")
+        if len(self.reply_peaks) >= 8:          # for tuning BARGE_MIN / BARGE_X
+            pk = sorted(self.reply_peaks)
+            log.info("Reply played (the Echo heard itself at %d, 90%%; max %d)",
+                     pk[int(0.9 * (len(pk) - 1))], pk[-1])
+        else:
+            log.info("Reply played")
 
 
 def main() -> None:

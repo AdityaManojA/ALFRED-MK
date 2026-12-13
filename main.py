@@ -2867,6 +2867,7 @@ class AlfredLive:
                     if response.data or response.tool_call or (_sc is not None and (
                             getattr(_sc, "model_turn", None) or getattr(_sc, "output_transcription", None))):
                         self._model_active_at = time.monotonic()   # see _echo_end_of_speech
+                        self._turn_open = True                     # until its turn_complete
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
@@ -2937,6 +2938,7 @@ class AlfredLive:
                                 self._last_user_speech = time.monotonic()
 
                         if sc.turn_complete:
+                            self._turn_open = False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
                             if self._dashboard:
@@ -3580,7 +3582,9 @@ class AlfredLive:
             await asyncio.sleep(10)
             try:
                 from core.audio.mute import is_microphone_muted
-                hw_mic_muted = await asyncio.to_thread(is_microphone_muted)
+                # "pc_mic": false: the PC mic is unused, and muting it in Windows must not
+                # mute ALFRED, whose mute also stops the Echo's audio
+                hw_mic_muted = self._pc_mic_on and await asyncio.to_thread(is_microphone_muted)
                 if hasattr(self, "ui") and self.ui:
                     if hasattr(self.ui, "set_hardware_mic_muted"):
                         self.ui.set_hardware_mic_muted(hw_mic_muted)
@@ -3733,6 +3737,10 @@ class AlfredLive:
                 except Exception:
                     pass
                 self.interrupt()
+                if not getattr(self, "_turn_open", False):
+                    # no turn_complete is coming to clear it: left set, the flag would drop
+                    # the answer to the next question
+                    self._interrupted = False
                 continue
             if chunk.get("end"):
                 self.out_queue.put_nowait(chunk)   # after the audio already queued

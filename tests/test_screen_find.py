@@ -101,7 +101,8 @@ class TestScreenFindHybridGrounding(unittest.TestCase):
         # Search for a non-existent element on blank image
         blank_img = Image.new("RGB", (800, 600), color=(0, 0, 0))
 
-        with patch("core.gemini.call", return_value=mock_response) as mock_gemini:
+        with patch("actions.screen_find._get_api_key", return_value="test-key"), \
+             patch("core.gemini.call", return_value=mock_response) as mock_gemini:
             with patch("sys.stdout") as mock_stdout, patch("builtins.print") as mock_print:
                 coords = find_element("NonExistentSpecialButton999", screenshot=blank_img, threshold=0.80)
 

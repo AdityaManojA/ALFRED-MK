@@ -748,14 +748,14 @@ class TronScoreBackgroundPlayer(QObject):
     def current_track_name(self) -> str:
         if self._source_mode == "spotify" and self._spotify_track:
             return self._spotify_track.get("title", "Spotify Track")
-        return self._current_path.name if self._current_path else "The Son of Flynn (From TRON Legacy Score).mp3"
+        return self._current_path.name if self._current_path else "No track"
 
     def current_track_stem(self) -> str:
         if self._source_mode == "spotify" and self._spotify_track:
             title = self._spotify_track.get("title", "Spotify Track")
             artist = self._spotify_track.get("artist", "")
             return f"SPOTIFY: {title} ({artist})" if artist else f"SPOTIFY: {title}"
-        return self._current_path.stem if self._current_path else "The Son of Flynn"
+        return self._current_path.stem if self._current_path else "No track"
 
     def playlist(self) -> list[Path]:
         return list(self._playlist)
@@ -780,8 +780,8 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "MARK-IX"
-APP_PROTOCOL = "MARK-IX"
+APP_VERSION  = "MARK-X"
+APP_PROTOCOL = "MARK-X"
 
 _DEFAULT_W, _DEFAULT_H = 1120, 720
 _MIN_W,     _MIN_H     = 920, 600
@@ -2941,7 +2941,7 @@ class HudCanvas(QWidget):
             txt = "⊘  SILENCE PROTOCOL ENGAGED // ACOUSTICS MUTED"
             bar_col = qcol(C.MUTED_C)
         elif self.speaking:
-            txt = "●  REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-IX"
+            txt = "●  REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-X"
             bar_col = main
         elif self.state in ("THINKING", "PROCESSING"):
             txt = "NEURAL INFERENCE ACTIVE // PROCESSING DIRECTIVE"
@@ -4488,7 +4488,7 @@ class MinimizedHudOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(420, 230)
         from core.ui.themes import ThemeChrome
-        self.setWindowTitle(f"ALFRED MARK-IX // {ThemeChrome.chrome().window_title_suffix}")
+        self.setWindowTitle(f"ALFRED MARK-X // {ThemeChrome.chrome().window_title_suffix}")
         self.setObjectName("minimizedHudOverlay")
         self._build_ui()
         self.set_assistant_name(assistant_name)
@@ -11125,7 +11125,7 @@ class MainWindow(QMainWindow):
                 "source_mode": self._bg_music.source_mode(),
                 "track": self._bg_music.current_track_stem(),
             }
-        return {"is_playing": False, "volume": 10, "source_mode": "tron", "track": "The Son of Flynn"}
+        return {"is_playing": False, "volume": 10, "source_mode": "tron", "track": "No track"}
 
     def closeEvent(self, e):
         cb = getattr(self, "on_shutdown_requested", None)

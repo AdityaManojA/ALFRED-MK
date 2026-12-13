@@ -91,3 +91,6 @@ data/focus_ledger.json
 
 # machine-local state: pairings, window place, playlist, per-user protocols
 config/users/Master_Wayne/protocols.yaml
+data/claude_tools.json
+# the readme's screenshots (ALFRED's own screenshots/ stay ignored)
+!docs/screenshots/
