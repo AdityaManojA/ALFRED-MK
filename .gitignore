@@ -76,3 +76,18 @@ coverage.xml
 data/duck_state.json
 data/duck_state.json.tmp
 data/claude_session.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/device_sessions.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/music_playlist.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+data/ui_state.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+data/focus_ledger.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/users/Master_Wayne/protocols.yaml

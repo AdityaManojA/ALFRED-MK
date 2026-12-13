@@ -4,20 +4,9 @@ The Echo Dot 2 hears "Alexa", the bridge sends what you say to Alfred, and Alfre
 answer (Gemini Live) plays on the Echo.
 
 ```
-"Alexa, …" → Echo (192.168.68.58, Wyoming 16700) → tools\echo_bridge.py → Alfred /ws/audio → Gemini Live
+"Alexa, …" → Echo (the Echo's IP, Wyoming port 16700) → tools\echo_bridge.py → Alfred /ws/audio → Gemini Live
                          Echo speaker ◄──────────────────── reply ◄─────────────────────┘
 ```
-
-## Already done
-- **The Echo** is in Wyoming mode (`PROTO=wyoming`). It answers as "Echo Dot 2 2995d0".
-- **This folder** (`Projects\Alfred-Mark-VIII-echo-bridge`, branch `feat/echo-bridge`) is your
-  last commit plus the bridge. Your `config\api_keys.json` and `config\certs\` are copied in.
-  Git ignores both, so they won't be committed.
-- **The bridge** passed 22 checks on Linux with a fake Echo and Alfred's real dashboard.
-
-> This folder is a git worktree created on Linux, so `git` commands won't work in it from
-> Windows. Python runs it fine. Your normal `Alfred-Mark-VIII` folder is untouched, including
-> its unfinished revert and uncommitted changes.
 
 ## Steps
 Use the Python you normally run Alfred with: it already has `websockets`, through google-genai.
@@ -25,7 +14,7 @@ Use the Python you normally run Alfred with: it already has `websockets`, throug
 **1. Start Alfred from this folder** (PowerShell):
 
 ```powershell
-cd "<drive>:\D-backup\Projects\Alfred-Mark-VIII-echo-bridge"
+cd <your ALFRED folder>
 python main.py
 ```
 
@@ -33,7 +22,7 @@ python main.py
 under the QR code. In a second PowerShell window:
 
 ```powershell
-cd "<drive>:\D-backup\Projects\Alfred-Mark-VIII-echo-bridge"
+cd <your ALFRED folder>
 python tools\echo_bridge.py --alfred https://127.0.0.1:8000 --pair KEY
 ```
 
@@ -42,7 +31,7 @@ It should say `Paired with ALFRED`. The token is kept in `%USERPROFILE%\.alfred_
 **3. Run the bridge** (leave this window open):
 
 ```powershell
-python tools\echo_bridge.py --echo 192.168.68.58
+python tools\echo_bridge.py --echo <echo-ip>
 ```
 
 You should see `Connected to the Echo` and `Echo says it is 'Echo Dot 2 2995d0'`.
@@ -54,11 +43,11 @@ the Echo speaks.
 ## If something is wrong
 | What you see | Likely cause |
 |---|---|
-| `Echo link: ... refused; again in 5 s` | The Echo is still starting, or isn't on the Wi-Fi. Check that `192.168.68.58` answers `ping` |
+| `Echo link: ... refused; again in 5 s` | The Echo is still starting, or isn't on the Wi-Fi. Check that the Echo's IP answers `ping` |
 | `ALFRED: ... 4001` or `refused` | Pairing was lost: run step 2 again with a new key |
 | `ALFRED: ... Connect call failed` | Alfred isn't running, or its dashboard is off. The Echo plays its error sound |
 | `No answer after 12 s` | Gemini heard nothing it could answer. Speak right after the wake word |
-| Answer plays on the PC instead | You're running Alfred from the old folder, not this one |
+| Answer plays on the PC instead | `pc_speaker` is not `false` in `config\api_keys.json` |
 | `ALFRED: ... SSL` | No certificates: use `--alfred http://127.0.0.1:8000` when pairing |
 
 Run with `-v` for more detail.
@@ -70,13 +59,6 @@ With the Echo on USB, on Linux or anywhere with adb:
 adb shell cp /data/local/hassmic/hassmic.conf.esphome /data/local/hassmic/hassmic.conf
 adb reboot
 ```
-
-## Not done yet
-- Nothing is committed. Once it works, commit on branch `feat/echo-bridge` from Linux, or from
-  your normal folder after merging.
-- Your uncommitted changes in `Alfred-Mark-VIII\main.py` touch the same spot (`turn_complete`),
-  so the patch needs a small hand merge there. It's 14 lines in `main.py` and the
-  `/ws/audio` section of `dashboard\server.py`.
 
 ## Fixed on Windows (2026-12-12), tested live with the Echo
 The first live run reached Gemini but got no answer. Gemini's proactive audio ignores
@@ -128,7 +110,7 @@ ALFRED kept answering "Alexa" on its own: the word reached Gemini through the PC
 - `tools\echo_bridge.py --wake alfred`: the bridge runs ALFRED's own wake word engine
   (`core\wake_word.py`, no speaker check) on the Echo's stream. Needs the Echo's wake word
   engine set to Home Assistant, so the Echo streams all the time:
-  1. Open `http://192.168.68.58:28931/`, press **Ask the Echo**, then the Echo's action button
+  1. Open `http://<echo-ip>:28931/`, press **Ask the Echo**, then the Echo's action button
      (the one with the dot) within a minute.
   2. **Wake word › Engine › Wake word engine**: pick **Home Assistant**. The Echo restarts its
      voice satellite for a few seconds.
@@ -151,7 +133,7 @@ ALFRED kept answering "Alexa" on its own: the word reached Gemini through the PC
 - `main.py`: with the PC mic off nothing went to Gemini between requests, and it closed the
   session every ~2 min ("client inactivity", 10 in 30 min, 4 lost the conversation). Now
   0.1 s of silence goes every `KEEPALIVE_S` (60 s) while the PC mic is off.
-- Run: `python -u tools\echo_bridge.py --echo 192.168.68.58 --wake alfred --follow-up 7`
+- Run: `python -u tools\echo_bridge.py --echo <echo-ip> --wake alfred --follow-up 7`
 
 ## Auto start, no consoles (2026-12-12)
 - Task Scheduler task **ALFRED with Echo** runs `tools\start_alfred_echo.ps1` 30 s after you
