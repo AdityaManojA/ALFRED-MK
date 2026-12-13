@@ -594,11 +594,15 @@ class DashboardServer:
         except asyncio.QueueFull:
             pass
 
+    # Set by ALFRED for each turn: a /ws/audio_out listener (the Echo) hears only turns someone
+    # asked for (typed, phone, a reminder, a background task's result), never one ALFRED began
+    idle_reply_allowed = False
+
     def _reply_queue(self):
         """The /ws/audio client that asked, else a /ws/audio_out listener, else nobody."""
         if self._audio_listeners > 0:
             return self._audio_queue
-        if self._idle_listeners > 0:
+        if self._idle_listeners > 0 and self.idle_reply_allowed:
             return self._idle_audio_queue
         return None
 

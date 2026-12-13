@@ -78,13 +78,22 @@ MIN_QUESTION_S = 0.5    # less loud audio than this before a pause is the wake w
 QUIET_FRACTION = 0.15  # once talking, quieter than this share of the loudest speech counts as
                         # quiet, so a noisy room (fan, TV) still ends the question
 PLAY_MARGIN_S = 0.4    # follow-up: the Echo's reply is taken to end this long after its audio ran out
+# The Dot's speaker takes a moment to start: a reply's first words were lost. It opens on silence
+LEAD_IN_S = 0.35
+# The wake model flags "Alfred" while it is still being said (up to ~0.4 s before its end): the
+# check waits this long so its clip holds the whole word. Clipped, Whisper heard '' or "I feel..."
+CHECK_WAIT_S = 0.5
+MODEL_SURE = 0.15         # a wake model score this high needs no Whisper (see SaidAlfred)
 # Cutting in while the Echo speaks. Its mic hears its own reply, so only a clear, loud voice
 # counts: louder than BARGE_MIN and BARGE_X times the loudest the Echo heard of itself, BARGE_RUN
 # chunks in a row. Replies are sent only LEAD_S ahead, so stopping is that quick.
 LEAD_S = 0.8
 # Measured 2026-12-13 (Dot 2, echo cancelling on, volume 100 %): its own 30 s reply peaked at
 # 2437, median 465; the first moments of a reply ran higher (7774) while its echo canceller settled
-BARGE_MIN = int(os.environ.get("ECHO_BARGE_MIN", "4000"))   # 99999: never (to measure)
+# Loudness alone cut replies short: on 2026-12-13 evening the Dot heard its own short replies at up
+# to 13000 (median 1500), louder than a voice had been that morning. Off unless set; "Alfred" said
+# over a reply (_woke) is the way to cut in
+BARGE_MIN = int(os.environ.get("ECHO_BARGE_MIN", "99999"))   # 99999: never (to measure)
 BARGE_SETTLE = 16       # chunks (~1 s) at a reply's start are ignored: the canceller settles
 BARGE_X = 2.0           # times the loudest the Echo has heard itself in this reply
 BARGE_RUN = 6           # ~0.4 s
@@ -190,14 +199,15 @@ def pair(alfred: str, key: str) -> None:
     print(f"Paired with ALFRED. Token kept in {TOKEN_FILE}")
 
 
-def alfred_detector(on_detect):
+def alfred_detector(on_detect, speaking=lambda: False):
     """ALFRED's own wake word engine ("Alfred": openWakeWord ensemble + Whisper check), fed from the Echo.
 
     No speaker check: the voice profiles were enrolled on the PC's microphone, not the Echo's."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import numpy as np                  # (with ALFRED's packages, as the detector itself)
     from types import SimpleNamespace
-    from core.wake_word import WakeWordDetector, _get_whisper_verifier, _is_alfred_wake_phrase
+    from core.wake_word import (WakeWordDetector, _get_whisper_verifier, _is_alfred_wake_phrase,
+                                _make_model, _prediction_score)
 
     whisper: list = []
     quick: list = []                    # tiny.en: answers in ~0.45 s, base.en in ~0.9 s
@@ -211,6 +221,23 @@ def alfred_detector(on_detect):
                 log.warning("tiny.en unavailable (%s): base.en alone checks the wake word", e)
                 quick.append(None)
         return quick[0]
+
+    scorer: list = []                   # the wake model's own copy for the check (its thread only)
+
+    def _model_score(pcm) -> float:
+        """The wake model's best score over the whole clip, from a clean start."""
+        if not scorer:
+            scorer.append(_make_model())
+        m = scorer[0]
+        if hasattr(m, "reset"):
+            m.reset()
+        pcm = np.asarray(pcm, dtype=np.int16)
+        for i in range(0, 1280 * 12, 1280):          # ~1 s of silence: settles its rolling window
+            m.predict(np.zeros(1280, np.int16))
+        best = 0.0
+        for i in range(0, len(pcm) - 1279, 1280):
+            best = max(best, _prediction_score(m.predict(pcm[i:i + 1280])))
+        return best
 
     def _heard(vm, audio) -> str:
         segs, _ = vm.transcribe(audio, language="en", beam_size=1, temperature=0.0,
@@ -242,7 +269,20 @@ def alfred_detector(on_detect):
                 return SimpleNamespace(is_match=False, matched_user="echo", score=0.0, threshold=1.0,
                                        reject_reason="same sentence as the last rejected candidate")
             text = ""
-            audio = np.asarray(cand.audio_pcm, dtype=np.float32) / 32768.0
+            time.sleep(CHECK_WAIT_S)    # (a worker thread: the stream keeps being fed meanwhile)
+            pcm = det._ring_buffer.get_recent(duration_s=2.0 + CHECK_WAIT_S)
+            if len(pcm) < 16000:
+                pcm = cand.audio_pcm
+            audio = np.asarray(pcm, dtype=np.float32) / 32768.0
+            # Whisper misheard the Echo's quiet "Alfred" ('Answer.', 'Nice.', '') while the model
+            # was sure: on 20 clips Whisper turned down, most scored 0.18-0.94; 70 clips of other
+            # speech never passed 0.07. Above MODEL_SURE the model decides, but not over a reply,
+            # where its own voice must not cut itself off
+            score = _model_score(pcm)
+            if score >= MODEL_SURE and not speaking():
+                log.info("Wake candidate: the model is sure (%.2f)", score)
+                return SimpleNamespace(is_match=True, matched_user="echo", score=score, threshold=MODEL_SURE,
+                                       reject_reason="")
             # Both at once, biased to the name. base.en hears more "Alfred"s (68 of 73 candidates
             # at Echo-like level against tiny.en's 27 with a plain prompt) but takes ~0.9 s; tiny.en
             # with hotwords takes ~0.45 s and passed 21 of 30 (base 25), with 1 false in 70 clips of
@@ -257,7 +297,7 @@ def alfred_detector(on_detect):
                 ok = _is_alfred_wake_phrase(text)
             if not ok:
                 self.rejected_at = time.monotonic()
-            log.info("Wake candidate heard as %r: %s", text, "yes" if ok else "no")
+            log.info("Wake candidate heard as %r (model %.2f): %s", text, score, "yes" if ok else "no")
             if not ok:                  # kept to tune the check: the last 20 turned down
                 try:
                     import wave
@@ -267,7 +307,7 @@ def alfred_detector(on_detect):
                         old.unlink()
                     with wave.open(str(d / f"{time.strftime('%H%M%S')}_{int(time.time()*1000)%1000:03d}.wav"), "wb") as w:
                         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
-                        w.writeframes(np.asarray(cand.audio_pcm, dtype=np.int16).tobytes())
+                        w.writeframes(np.asarray(pcm, dtype=np.int16).tobytes())
                 except Exception as e:
                     log.debug("could not keep the clip: %s", e)
             return SimpleNamespace(is_match=ok, matched_user="echo", score=float(ok), threshold=1.0,
@@ -283,6 +323,7 @@ def alfred_detector(on_detect):
         sys.exit("ALFRED's wake word model would not load")
     _echo_whisper()                     # load now, not on the first "Alfred"
     _quick_whisper()
+    _model_score(np.zeros(16000, np.int16))      # the check's model copy, loaded now
     return det, np
 
 
@@ -308,7 +349,8 @@ class Bridge:
             loop_ref: list[asyncio.AbstractEventLoop] = []
             self._loop_ref = loop_ref
             self.detector, self.np = alfred_detector(
-                lambda: loop_ref and loop_ref[0].call_soon_threadsafe(self._woke))
+                lambda: loop_ref and loop_ref[0].call_soon_threadsafe(self._woke),
+                speaking=lambda: time.monotonic() < max(self.speaking_until, self.typed_until))
         # Follow-up with "Alfred": the Echo's wake stream runs on after a reply, so speech in the
         # first `after_reply` s needs no wake word (no -D needed, unlike --follow-up with "Alexa")
         self.after_reply = follow_up if wake == "alfred" else 0.0
@@ -350,12 +392,18 @@ class Bridge:
         if ahead > LEAD_S:
             await asyncio.sleep(ahead - LEAD_S)
 
+    async def _lead_in(self) -> float:
+        """Silence at a reply's start, for the Dot's speaker to wake on; returns when it ends."""
+        await self.send("audio-chunk", {"rate": REPLY_RATE, "width": 2, "channels": 1},
+                        bytes(2 * int(REPLY_RATE * LEAD_IN_S)))
+        return time.monotonic() + LEAD_IN_S
+
     def _reply_started(self) -> None:
         if self.cut_in and self.detector is not None:
             self.detector.reset()       # it listens for "Alfred" over the reply from a clean start
         self.reply_peaks.clear()
         self.barge_run = 0
-        self.settle_left = BARGE_SETTLE
+        self.settle_left = BARGE_SETTLE + round(LEAD_IN_S / 0.064)   # from the voice, not the lead-in
 
     def _barge_chunk(self, pcm: bytes) -> None:
         """The Echo's mic while it speaks: a loud voice over it stops the reply and is the next question."""
@@ -426,6 +474,7 @@ class Bridge:
                                 self.played.clear()
                                 self._reply_started()
                                 await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
+                                play_end = await self._lead_in()
                                 stream_open = True
                             await self._pace(play_end)
                             if self.typed_cut:
@@ -786,6 +835,7 @@ class Bridge:
                     if not self.follow_up and not self.cut_in:
                         await self._mic_off()
                     await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
+                    play_end = await self._lead_in()
                     stream_open = True
                 if not speaking:
                     speaking = answered = True

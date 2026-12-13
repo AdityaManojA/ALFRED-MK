@@ -333,7 +333,10 @@ def watch_process_tree(
                 active_pids.add(pid)
                 cpu = proc.info["cpu_percent"] or 0.0
 
-                if cpu >= cpu_threshold and not is_protected_process(proc):
+                # Python is ALFRED itself (its window, the Echo bridge, the wake check): never
+                # reported as a runaway process to the user
+                own = str(proc.info["name"] or "").lower().startswith("python")
+                if cpu >= cpu_threshold and not own and not is_protected_process(proc):
                     with _TRACKER_LOCK:
                         if pid not in _CPU_STREAK_TRACKER:
                             _CPU_STREAK_TRACKER[pid] = {

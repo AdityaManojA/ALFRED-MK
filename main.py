@@ -1360,6 +1360,13 @@ class AlfredLive:
         return wake_install(logger=lambda m: print(f"[Wake] {m}"),
                             notify=lambda m: self.ui.write_log(f"SYS: {m}"))
 
+    def _echo_may_speak(self, allowed: bool) -> None:
+        """Whether the next turn may play on the Echo when nobody asked through it: a typed or
+        phone question, a reminder, a background task's result. Not a briefing, a check-in or
+        the model speaking up on its own: the user wants the Echo silent unless asked."""
+        if getattr(self, "_dashboard", None) is not None:
+            self._dashboard.idle_reply_allowed = allowed
+
     def plugin_say(self, instruction: str) -> None:
         """
         Thread-safe speech channel for plugins: lets a plugin ask ALFRED to
@@ -1376,6 +1383,7 @@ class AlfredLive:
         async def _say():
             """Send the plugin instruction to the Live session as a completed user turn."""
             try:
+                self._echo_may_speak(True)
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": instruction}]},
                     turn_complete=True,
@@ -1482,6 +1490,7 @@ class AlfredLive:
             return
 
         if self.session:
+            self._echo_may_speak(True)
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -1621,6 +1630,7 @@ class AlfredLive:
             )
 
         if self.session:
+            self._echo_may_speak(True)          # sentry mode: watching was asked for
             encoded = base64.b64encode(event.observation.image_bytes).decode("ascii")
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [
@@ -1840,7 +1850,7 @@ class AlfredLive:
         if hasattr(self, "_bg_halt_event") and self._bg_halt_event.is_set():
             return
         try:
-            await self._send_proactive_prompt(f"[Background Task Result] {text}")
+            await self._send_proactive_prompt(f"[Background Task Result] {text}", echo=True)
         except Exception as e:
             _tlog("ALFRED", "warn", f"Could not announce background task: {e}", getattr(self, "_dashboard", None))
 
@@ -1856,8 +1866,9 @@ class AlfredLive:
             await asyncio.sleep(0.1)
         return False
 
-    async def _send_proactive_prompt(self, text: str, timeout: float = 120.0) -> bool:
-        """Serialize unsolicited model turns so they cannot split or overlap audio."""
+    async def _send_proactive_prompt(self, text: str, timeout: float = 120.0, echo: bool = False) -> bool:
+        """Serialize unsolicited model turns so they cannot split or overlap audio.
+        echo: may play on the Echo (a background task's result); otherwise it is shown only."""
         async with self._proactive_lock:
             if not self.session or self._interrupted:
                 return False
@@ -1867,6 +1878,7 @@ class AlfredLive:
                 return False
             if self._turn_done_event:
                 self._turn_done_event.clear()
+            self._echo_may_speak(echo)
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
                 turn_complete=True,
@@ -2032,6 +2044,7 @@ class AlfredLive:
     def speak(self, text: str):
         """Inject text as a user turn into the Live session, or fall back to local TTS."""
         if self._loop and self.session:
+            self._echo_may_speak(True)
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -2943,6 +2956,7 @@ class AlfredLive:
                                 self._turn_done_event.set()
                             if self._dashboard:
                                 self._dashboard.end_assistant_turn()
+                                self._dashboard.idle_reply_allowed = False   # until asked again
 
                             if getattr(self, "_tts_stream_active", False):
                                 self._tts_stream_active = False
@@ -3910,6 +3924,7 @@ class AlfredLive:
                     self.wake(reason="remote command")
 
                 if self.session:
+                    self._echo_may_speak(True)
                     await self.session.send_client_content(
                         turns={"role": "user", "parts": [{"text": text}]},
                         turn_complete=True,
