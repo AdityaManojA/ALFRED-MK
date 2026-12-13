@@ -172,7 +172,7 @@ def test_wave_layout_points_and_lines():
     w.update_samples([0.0, 1.0, -1.0])
     w.layout(10.0, 50.0, 20.0, 5.0)
     pts = [(p.x(), p.y()) for p in w.points]
-    assert pts == pytest.approx([(10.0, 50.0), (20.0, 55.0), (30.0, 45.0)])
+    assert [c for p in pts for c in p] == pytest.approx([10.0, 50.0, 20.0, 55.0, 30.0, 45.0])
     assert len(w.lines) == 2
     assert line_tuple(w.lines[1]) == pytest.approx((20.0, 55.0, 30.0, 45.0))
 
