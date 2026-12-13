@@ -84,8 +84,8 @@ Mark X and is documented below.
   music or its own replies.
 - Follow-up questions: for 7 s after a reply you can just keep talking, no wake word. This is
   skipped while another app plays sound, so music doesn't trigger it.
-- Cutting in: while ALFRED speaks on the Dot, a clear, loud voice stops the reply and becomes
-  the next question. Only a loud voice counts, so the Dot hearing its own speaker doesn't
+- Cutting in: while ALFRED speaks on the Dot, say "Alfred" (or speak over it loudly) and the
+  reply stops; what you say next is the question. Only a loud voice counts, so the Dot hearing its own speaker doesn't
   trigger it. Needs hassmic in duplex mode (`-D`, see [Echo Dot setup](#echo-dot-setup)):
   otherwise the Dot's mic is closed while it speaks.
 - Typed questions are answered on the Dot too.
@@ -373,6 +373,9 @@ Say "Alfred, ask Claude to ..." and ALFRED hands the request to
 - To choose the tools yourself, list them in `claude_allowed_tools`. This replaces the
   default, for example `["Read", "WebSearch", "mcp__claude_ai_Gmail__search_threads",
   "mcp__claude_ai_Gmail__send_message"]`.
+- Claude also knows what your Claude Code sessions are doing: each request carries a short
+  digest of your latest sessions (project, the last request, the last reply), so "ask Claude
+  for a status update" or "what is Claude working on" gets a real answer.
 - Examples: "Alfred, ask Claude what's on my calendar this week", "ask Claude to summarise
   my latest emails", "tell Claude to draft a reply to the last email from my bank".
 - `claude_workdir` sets the folder Claude works in (default: your home folder).

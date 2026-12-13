@@ -319,6 +319,8 @@ class Bridge:
             await asyncio.sleep(ahead - LEAD_S)
 
     def _reply_started(self) -> None:
+        if self.cut_in and self.detector is not None:
+            self.detector.reset()       # it listens for "Alfred" over the reply from a clean start
         self.reply_peaks.clear()
         self.barge_run = 0
         self.settle_left = BARGE_SETTLE
@@ -327,6 +329,8 @@ class Bridge:
         """The Echo's mic while it speaks: a loud voice over it stops the reply and is the next question."""
         p = peak(pcm)
         self.barge_before.append(pcm)
+        if self.detector is not None:   # "Alfred" over the reply cuts in too (_woke)
+            self.detector.feed(self.np.frombuffer(pcm, dtype=self.np.int16))
         if self.settle_left > 0:        # its echo canceller is still settling: ignored
             self.settle_left -= 1
             return
@@ -343,8 +347,11 @@ class Bridge:
         if self.barge_run < BARGE_RUN:
             return
         log.info("You cut in (level %d over the Echo's own %d): stopping the reply", p, own)
+        self._cut(list(self.barge_before))
+
+    def _cut(self, prefix: list[bytes]) -> None:
+        """Stop the Echo's reply; what the user says now is the next question."""
         self.speaking_until, self.barge_run = 0.0, 0
-        prefix = list(self.barge_before)
         asyncio.ensure_future(self.send("audio-stop"))
         if self.request and not self.request.done():
             self.barge_prefix = prefix          # one_request's end starts the new one
@@ -408,6 +415,12 @@ class Bridge:
 
     def _woke(self) -> None:
         """ALFRED's detector heard "Alfred" in the Echo's stream: the Echo's wake, then the request."""
+        if self.cut_in and time.monotonic() < self.speaking_until:
+            # "Alfred" said over a reply: the wake word cuts in. (Loudness alone could not: the
+            # Echo's echo canceller brings a voice over its reply down to about its own level)
+            log.info("Heard 'Alfred' over the reply")
+            self._cut(list(self.barge_before))
+            return
         if not self.wake_armed or (self.request and not self.request.done()):
             return
         if time.monotonic() < self.typed_until:  # the Echo saying a typed reply that names ALFRED

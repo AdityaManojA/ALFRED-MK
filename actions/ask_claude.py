@@ -29,8 +29,76 @@ _VOICE_RULES = (
     "The user is speaking to you through ALFRED, a voice assistant, and your reply will be "
     "read aloud. Do what they ask if your tools allow it. Reply in at most three short, plain "
     "sentences: no markdown, lists, code or links. If a tool you need was not allowed, say "
-    "which one in a few words."
+    "which one in a few words. When they ask about status, updates, progress, your activities, "
+    "your chats or what you are working on, they mean their Claude Code sessions: answer from "
+    "the digest of recent sessions below (and read a transcript under ~/.claude/projects for "
+    "more), not from their to-do app, unless they name it. Their email, calendar and to-dos "
+    "are in the connectors."
 )
+
+
+_PROJECTS = Path.home() / ".claude" / "projects"
+
+
+def _text_of(msg: dict) -> str:
+    """The plain text of a transcript message (no tool calls or results)."""
+    c = (msg or {}).get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def recent_sessions(limit: int = 5, skip: Path | None = None) -> str:
+    """A short digest of the user's latest Claude Code sessions (the desktop app's Code tab and
+    the terminal), read from their transcripts: the project, how long ago, the last request and
+    the last reply. ALFRED's own `claude -p` runs (in `skip`) are left out."""
+    try:
+        files = sorted(_PROJECTS.glob("*/*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        return ""
+    skip_dir = None
+    if skip is not None:
+        skip_dir = "".join(ch if ch.isalnum() else "-" for ch in str(skip))
+    out = []
+    for f in files:
+        if len(out) >= limit:
+            break
+        if skip_dir and f.parent.name == skip_dir:
+            continue
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(max(0, f.stat().st_size - 400_000))
+                lines = fh.read().decode("utf-8", "replace").splitlines()[1:]
+        except OSError:
+            continue
+        asked = said = title = ""
+        for line in reversed(lines):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get("type")
+            if not title and t in ("summary", "ai-title", "custom-title"):
+                title = d.get("summary") or d.get("title") or d.get("customTitle") or ""
+            if t == "assistant" and not said:
+                said = _text_of(d.get("message")).strip()
+            elif t == "user" and not asked and not d.get("isMeta"):
+                txt = _text_of(d.get("message")).strip()
+                if txt and not txt.startswith("<"):
+                    asked = txt
+            if asked and said and title:
+                break
+        if not said:                    # nothing done in it yet ("hi")
+            continue
+        mins = int((time.time() - f.stat().st_mtime) / 60)
+        ago = f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
+        name = f.parent.name
+        project = "a chat" if "scratch-workspaces" in name else name.split("-Projects-")[-1]
+        out.append(f"- {project} ({ago}){': ' + title if title else ''}\n"
+                   f"  last asked: {asked[:300]}\n  last reply: {said[:500]}")
+    return "\n".join(out)
 
 
 def _config() -> dict:
@@ -138,8 +206,12 @@ def build_command(request: str, cfg: dict, resume: str | None, mcp_tools: list[s
     """The claude -p command line for one request."""
     exe = _exe()
     tools = cfg.get("claude_allowed_tools") or default_tools(list(mcp_tools))
+    rules = _VOICE_RULES
+    digest = recent_sessions(skip=Path(cfg.get("claude_workdir") or Path.home()))
+    if digest:
+        rules += "\n\nRecent Claude Code sessions, newest first:\n" + digest
     cmd = [exe, "-p", request, "--output-format", "json",
-           "--append-system-prompt", _VOICE_RULES, "--allowedTools", *tools]
+           "--append-system-prompt", rules, "--allowedTools", *tools]
     if cfg.get("claude_model"):
         cmd += ["--model", str(cfg["claude_model"])]
     if resume:
