@@ -22,7 +22,7 @@ $env:PYTHONUNBUFFERED = "1"
 Start-Process pythonw -ArgumentList "main.py" -WorkingDirectory $root `
     -RedirectStandardOutput "$logs\alfred.out.log" -RedirectStandardError "$logs\alfred.err.log"
 Start-Sleep 20      # the bridge connects to ALFRED's dashboard
-Start-Process python -ArgumentList "-u tools\echo_bridge.py --echo $Echo --wake alfred --follow-up $FollowUp" `
+Start-Process python -ArgumentList "-u tools\echo_bridge.py --echo $Echo --wake alfred --follow-up $FollowUp --cut-in" `
     -WorkingDirectory $root -WindowStyle Hidden `
     -RedirectStandardOutput "$logs\echo_bridge.out.log" -RedirectStandardError "$logs\echo_bridge.err.log"
 Write-Host "ALFRED and the Echo bridge started. Logs: $logs"

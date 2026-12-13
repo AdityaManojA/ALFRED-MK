@@ -264,8 +264,11 @@ def ws_url(alfred: str, device_token: str) -> str:
 
 class Bridge:
     def __init__(self, echo_host: str, echo_port: int, alfred: str, device_token: str,
-                 follow_up: float = 0.0, wake: str = "alexa"):
+                 follow_up: float = 0.0, wake: str = "alexa", cut_in: bool = False):
         self.echo_host, self.echo_port = echo_host, echo_port
+        # Keep a request's mic stream open through the reply, so a voice over it can cut in.
+        # Needs the Echo's hassmic run with -D (duplex), or its mic is closed while it speaks
+        self.cut_in = cut_in
         # "alfred": the Echo streams all the time (its wake word engine set to Home Assistant, -w remote)
         # and the bridge listens for "Alfred" itself. "Alexa" (the Echo's own engine) still works too.
         self.detector = self.np = None
@@ -491,7 +494,7 @@ class Bridge:
                     self.played.clear()
                     self.request = asyncio.create_task(self.one_request(self.mic))
                 elif etype == "audio-chunk":
-                    if self.mic is None and time.monotonic() < self.speaking_until:
+                    if (self.mic is None or self.cut_in) and time.monotonic() < self.speaking_until:
                         self._barge_chunk(payload)
                     elif self.mic is not None:
                         try:
@@ -543,6 +546,11 @@ class Bridge:
             await self._mic_off()
             await self.send("error", {"text": f"ALFRED: {e}", "code": "alfred-unreachable"})
         finally:
+            if self.cut_in and self.barge_prefix is None and self.writer is not None:
+                try:                            # the request's stream was kept open: end it now
+                    await self.send("transcript", {"text": ""})
+                except Exception:
+                    pass
             if self.mic is mic:
                 self.mic = None
             if self.barge_prefix is not None:   # cut off by the user: what they say is the next question
@@ -616,7 +624,7 @@ class Bridge:
                 for c in (held_q or short_q or ()):     # a short question, or the limit came first
                     await ws.send(c)
                 log.info("End of speech after %.1f s", listened)
-                if not self.follow_up:          # follow-up: the stream stays open for the next question
+                if not self.follow_up and not self.cut_in:   # follow-up, cut-in: the stream stays open
                     await self._mic_off()
                 self.user_talking = False
                 # follow_up: no wake word started it, so it may be noise; ALFRED then answers only real speech
@@ -725,7 +733,7 @@ class Bridge:
                     dropped = True
                     continue
                 if not stream_open:
-                    if not self.follow_up:
+                    if not self.follow_up and not self.cut_in:
                         await self._mic_off()
                     await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
                     stream_open = True
@@ -778,6 +786,8 @@ def main() -> None:
     ap.add_argument("--wake", choices=("alexa", "alfred"), default="alexa",
                     help="alfred: listen for 'Alfred' here (set the Echo's wake word engine to Home "
                          "Assistant first); 'Alexa' keeps working")
+    ap.add_argument("--cut-in", action="store_true",
+                    help="talk over a reply to stop it and ask again; needs hassmic's -D on the Echo")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -793,7 +803,7 @@ def main() -> None:
     if not args.echo:
         sys.exit("Give the Echo's address: --echo 192.168.68.58")
     bridge = Bridge(args.echo, args.echo_port, args.alfred or saved["alfred"], saved["device_token"],
-                    follow_up=args.follow_up, wake=args.wake)
+                    follow_up=args.follow_up, wake=args.wake, cut_in=args.cut_in)
     try:
         asyncio.run(bridge.run_forever())
     except KeyboardInterrupt:

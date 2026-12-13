@@ -5701,7 +5701,7 @@ class CapabilitiesOverlay(QWidget):
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
 
-        hdr = QLabel("📋  DIRECTIVES & CAPABILITIES ARCHIVE")
+        hdr = QLabel("DIRECTIVES & CAPABILITIES ARCHIVE")
         hdr.setFont(tech_font(12, QFont.Weight.Bold, letter_spacing=2.0))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         title_box.addWidget(hdr)
@@ -5742,10 +5742,6 @@ class CapabilitiesOverlay(QWidget):
         # Search Bar
         search_box = QHBoxLayout()
         search_box.setSpacing(8)
-        search_icon = QLabel("🔍")
-        search_icon.setFont(tech_font(9))
-        search_icon.setStyleSheet("background: transparent;")
-        search_box.addWidget(search_icon)
 
         self._search = QLineEdit()
         self._search.setPlaceholderText("Filter directives: e.g. open file, gmail, notes, weather, alarm, screen...")
@@ -5813,7 +5809,7 @@ class CapabilitiesOverlay(QWidget):
 
         # Footer row
         bot = QHBoxLayout()
-        tip = QLabel("💡 Tip: Ask naturally via voice or type in Directive Input.")
+        tip = QLabel("Tip: Ask naturally via voice or type in Directive Input.")
         tip.setFont(tech_font(8, letter_spacing=0.3))
         tip.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         bot.addWidget(tip)
@@ -5842,38 +5838,38 @@ class CapabilitiesOverlay(QWidget):
 
     def _populate_capabilities(self):
         cats = [
-            ("📂  FILES & FOLDER EXPLORER", "#00f0ff", [
+            ("FILES & FOLDER EXPLORER", "#00f0ff", [
                 ("Open Native Files", "Opens documents, PDFs, pictures, audio, spreadsheets in default OS apps ('open report.pdf')."),
                 ("Explore Folders", "Opens and highlights directories or files in Windows File Explorer ('explore my downloads')."),
                 ("Drive System Search", "Locates files across all system drives (C:, D:, Desktop, Documents) by name or extension."),
                 ("File Management", "Create, read, write, copy, move, and rename files with built-in undo protection."),
                 ("Desktop Organizer", "Automatically cleans and sorts scattered desktop files into organized category folders."),
             ]),
-            ("✉️  GMAIL & COMMUNICATIONS", "#4488ff", [
+            ("GMAIL & COMMUNICATIONS", "#4488ff", [
                 ("Read Unread Emails", "Fetches and summarizes recent unread emails with sender and subject priority."),
                 ("Compose & Send Drafts", "Drafts and sends emails directly through your authenticated Google account."),
                 ("Daily Email Briefing", "Delivers a morning summary of emails and calendar events during startup brief."),
                 ("Messaging Automation", "Automates message sending to WhatsApp, Telegram, or Discord via PyAutoGUI."),
             ]),
-            ("📝  INTEL & NOTES TERMINAL", "#ffb800", [
+            ("INTEL & NOTES TERMINAL", "#ffb800", [
                 ("Special Notes Terminal", "Saves research notes, key takeaways, and references into your dedicated side terminal."),
                 ("Interactive Link Vault", "Stores clickable URLs and hyperlinks that launch in your default web browser."),
                 ("Data & Code Logging", "Formats code blocks, tables, and structured data cleanly without crowding chat."),
                 ("Clipboard Copy & Export", "One-click copy of all saved notes and persistent storage across reboots."),
             ]),
-            ("🌐  WEB INTEL & MEDIA", "#00ff9d", [
+            ("WEB INTEL & MEDIA", "#00ff9d", [
                 ("Live Google Grounding", "Real-time Google search for breaking news, up-to-date facts, and current events."),
                 ("Article & Doc Extraction", "Extracts readable text from URLs and documentation pages."),
                 ("YouTube Playback", "Searches and launches YouTube videos or audio tracks in your browser."),
                 ("Weather & Atmosphere", "Current conditions, temperature forecasts, and air quality telemetry."),
             ]),
-            ("⚙️  SYSTEM CONTROLS & TELEMETRY", "#ff6b00", [
+            ("SYSTEM CONTROLS & TELEMETRY", "#ff6b00", [
                 ("Telemetry Matrix", "Real-time telemetry tracking CPU, RAM, Network, GPU, and Core temperatures."),
                 ("Acoustic Sensor Control", "Mute/unmute microphone listening, audio level HUD, and push-to-talk mode."),
                 ("Desktop Deployment", "Deploy desktop shortcuts and configure auto-start on Windows boot."),
                 ("Remote Neural Link", "Pair with companion mobile or browser interface for remote teleoperation."),
             ]),
-            ("👁️  VISUAL RECON & MULTIMODAL", "#c084fc", [
+            ("VISUAL RECON & MULTIMODAL", "#c084fc", [
                 ("Screen Capture Recon", "Captures active monitor screen and provides instant visual analysis and debugging."),
                 ("Live Webcam Stream", "Inspects webcam feed in the HUD or overlay for pair-programming and visual tasks."),
                 ("Interactive Doc Review", "Provides structured document audits with severity markers (serious, caution, note)."),

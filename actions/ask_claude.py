@@ -76,6 +76,7 @@ _KNOWN_SERVERS = {
     "claude_ai_Meetings": "list_meetings get_meeting get_meeting_action_items get_meeting_transcript",
     "claude_ai_Claude_Docs": "read query guide",
     "levern": "get_brief list_quests get_quest add_quest complete_quest update_quest edit_steps",
+    "claude_ai_Levern": "get_brief list_quests get_quest add_quest complete_quest update_quest edit_steps",
 }
 _KNOWN = [f"mcp__{srv}__{n}" for srv, names in _KNOWN_SERVERS.items() for n in names.split()]
 
