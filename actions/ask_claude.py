@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import subprocess
 import time
 from pathlib import Path
@@ -150,7 +151,17 @@ _KNOWN = [f"mcp__{srv}__{n}" for srv, names in _KNOWN_SERVERS.items() for n in n
 
 
 def _exe() -> str:
-    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
+    """The Claude Code CLI. Apps started at sign-in (a macOS LaunchAgent) get a bare PATH, so the
+    usual install places are checked too."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    name = "claude.exe" if sys.platform == "win32" else "claude"
+    for d in (Path.home() / ".local" / "bin", Path.home() / ".claude" / "local",
+              Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        if (d / name).is_file():
+            return str(d / name)
+    return str(Path.home() / ".local" / "bin" / name)
 
 
 def connector_tools(env: dict | None = None) -> list[str]:

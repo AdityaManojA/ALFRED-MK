@@ -257,7 +257,19 @@ def alfred_detector(on_detect):
                 ok = _is_alfred_wake_phrase(text)
             if not ok:
                 self.rejected_at = time.monotonic()
-            log.debug("Wake candidate heard as %r: %s", text, "yes" if ok else "no")
+            log.info("Wake candidate heard as %r: %s", text, "yes" if ok else "no")
+            if not ok:                  # kept to tune the check: the last 20 turned down
+                try:
+                    import wave
+                    d = Path(__file__).resolve().parent.parent / "data" / "echo_wake_rejects"
+                    d.mkdir(parents=True, exist_ok=True)
+                    for old in sorted(d.glob("*.wav"))[:-19]:
+                        old.unlink()
+                    with wave.open(str(d / f"{time.strftime('%H%M%S')}_{int(time.time()*1000)%1000:03d}.wav"), "wb") as w:
+                        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+                        w.writeframes(np.asarray(cand.audio_pcm, dtype=np.int16).tobytes())
+                except Exception as e:
+                    log.debug("could not keep the clip: %s", e)
             return SimpleNamespace(is_match=ok, matched_user="echo", score=float(ok), threshold=1.0,
                                    reject_reason=f"heard {text!r}")
 

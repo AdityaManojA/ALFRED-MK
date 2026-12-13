@@ -95,3 +95,4 @@ data/claude_tools.json
 # the readme's screenshots (ALFRED's own screenshots/ stay ignored)
 !docs/screenshots/
 ci-requirements.txt
+data/echo_wake_rejects/
