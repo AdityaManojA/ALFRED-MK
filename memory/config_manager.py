@@ -154,6 +154,11 @@ def is_configured() -> bool:
     return bool(key and len(key.strip()) > 5)
 
 
+def get_pc_mic_enabled() -> bool:
+    """False ("pc_mic": false): ALFRED hears only remote mics (the Echo, the phone), never the PC's."""
+    return load_api_keys().get("pc_mic", True) is not False
+
+
 def get_assistant_name() -> str:
     """Return the configured assistant name, or 'Alfred' if not set."""
     return load_api_keys().get("assistant_name", "Alfred") or "Alfred"

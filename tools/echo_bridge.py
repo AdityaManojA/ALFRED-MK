@@ -1,0 +1,615 @@
+"""Use an Amazon Echo (running hassmic, echo-dot-assist) as ALFRED's microphone and speaker.
+
+The Echo hears its wake word itself ("Alexa"), streams what follows here over the
+Wyoming satellite protocol, and this bridge hands it to ALFRED's dashboard
+(/ws/audio), where it goes into the Gemini Live session like the phone
+microphone does. ALFRED's spoken reply comes back the same way and plays on the
+Echo; while the Echo has the floor the PC's speakers stay quiet.
+
+    Echo (hassmic, PROTO=wyoming, TCP 16700)
+        <->  this bridge  <->  ALFRED dashboard /ws/audio (PORT 8000)  <->  Gemini Live
+
+One-time pairing, with a key from ALFRED's "Remote Control" button:
+
+    python tools/echo_bridge.py --alfred https://127.0.0.1:8000 --pair ABC123
+
+Then, every time:
+
+    python tools/echo_bridge.py --echo 192.168.68.58
+
+Only the standard library and `websockets` (installed with google-genai).
+"""
+from __future__ import annotations
+
+import os
+
+# One math thread each: OpenBLAS, OpenMP and MKL otherwise reserve buffers per core (~450 MB
+# here) for work this bridge does in tiny pieces. Before numpy / onnxruntime / Whisper load.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+# Whisper (the wake word check) without Intel MKL: MKL reserved ~720 MB on load; the other backend
+# ~150 MB, 0.1 s slower per 1.5 s check, same transcripts (measured 2026-12-12)
+os.environ.setdefault("CT2_USE_MKL", "0")
+# Whisper tiny.en is already in the Hugging Face cache: no check with huggingface.co at each start
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+import argparse
+import array
+import asyncio
+import collections
+import json
+import logging
+import os
+import ssl
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+try:                                    # websockets >= 13
+    from websockets.asyncio.client import connect as ws_connect
+except ImportError:                     # older websockets
+    from websockets import connect as ws_connect  # type: ignore
+
+log = logging.getLogger("echo_bridge")
+
+WYOMING_VERSION = "1.5.4"
+ECHO_PORT = 16700
+MIC_RATE = 16000                        # what the Echo sends
+REPLY_RATE = 24000                      # what Gemini Live (and so ALFRED) says
+
+FIRST_REPLY_S = 20.0    # no reply this long after the question ended: none is coming (a web
+                        # search with Gemini's search over quota takes ~10 s)
+SHORT_WAIT_S = 2.0      # a short phrase then this much quiet: it was the question ("go to sleep")
+REPLY_GAP_S = 4.0       # a reply's audio stopped this long without turn_end: it ended
+FOLLOW_ON_S = 1.5       # after a reply, more audio in this time is the same answer
+                        # (a tool call's turn: "let me check" ... the result)
+PLAYED_WAIT_S = 30.0    # longest we wait for the Echo to finish playing
+END_SILENCE_S = 0.8     # quiet this long after speech: the user has finished
+MAX_LISTEN_S = 10.0     # stop listening after this long whatever the level
+SPEECH_MIN = 400        # speech is louder than this (s16 peak; the Echo's quiet is ~10-70)
+BUFFER_WALL_S = 1.0     # the Echo's buffered audio has all arrived by then
+GAP_S = 0.2             # speech after this much quiet starts the question...
+WAKE_TAIL_S = 0.7       # ...as does speech longer than "Alexa" running on past the wake
+PREFIX_CHUNKS = 5       # ~0.3 s (64 ms chunks) sent from before the question's start
+MIN_QUESTION_S = 0.5    # less loud audio than this before a pause is the wake word's tail, not a
+                        # question: held back, and the bridge keeps waiting for the question
+QUIET_FRACTION = 0.15  # once talking, quieter than this share of the loudest speech counts as
+                        # quiet, so a noisy room (fan, TV) still ends the question
+PLAY_MARGIN_S = 0.4    # follow-up: the Echo's reply is taken to end this long after its audio ran out
+
+TOKEN_FILE = Path.home() / ".alfred_echo_bridge.json"
+
+
+# ── Wyoming framing (one JSON header line, then data JSON, then payload) ─────
+
+async def wy_read(reader: asyncio.StreamReader) -> tuple[str, dict, bytes]:
+    """Read one Wyoming event: (type, data, payload)."""
+    line = await reader.readline()
+    if not line:
+        raise ConnectionError("Echo closed the connection")
+    head = json.loads(line)
+    data = head.get("data") or {}
+    dlen = int(head.get("data_length") or 0)
+    plen = int(head.get("payload_length") or 0)
+    if dlen:
+        data = {**data, **json.loads(await reader.readexactly(dlen))}
+    payload = await reader.readexactly(plen) if plen else b""
+    return head.get("type", ""), data, payload
+
+
+def wy_frame(etype: str, data: dict | None = None, payload: bytes = b"") -> bytes:
+    """Encode one Wyoming event."""
+    head: dict = {"type": etype, "version": WYOMING_VERSION}
+    body = json.dumps(data).encode() if data else b""
+    if body:
+        head["data_length"] = len(body)
+    if payload:
+        head["payload_length"] = len(payload)
+    return json.dumps(head).encode() + b"\n" + body + payload
+
+
+def peak(pcm: bytes) -> int:
+    """Largest absolute sample in s16le PCM."""
+    a = array.array("h", pcm[: len(pcm) & ~1])
+    if sys.byteorder == "big":
+        a.byteswap()
+    return max(map(abs, a), default=0)
+
+
+# ── ALFRED's side ────────────────────────────────────────────────────────────
+
+def _ssl_for(url: str) -> ssl.SSLContext | None:
+    """ALFRED's dashboard uses a self-signed certificate on the LAN: no checks."""
+    if not url.startswith(("https", "wss")):
+        return None
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def pair(alfred: str, key: str) -> None:
+    """Trade ALFRED's one-time key for a lasting device token and keep it."""
+    url = alfred.rstrip("/") + "/login"
+    req = urllib.request.Request(url, data=json.dumps({"pin": key}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10, context=_ssl_for(url)) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"ALFRED refused the key ({e.code}): press Remote Control again for a new one.")
+    if not body.get("ok") or not body.get("device_token"):
+        sys.exit(f"ALFRED refused the key: {body.get('error', body)}")
+    TOKEN_FILE.write_text(json.dumps({"alfred": alfred, "device_token": body["device_token"]}))
+    try:
+        os.chmod(TOKEN_FILE, 0o600)
+    except OSError:
+        pass
+    print(f"Paired with ALFRED. Token kept in {TOKEN_FILE}")
+
+
+def alfred_detector(on_detect):
+    """ALFRED's own wake word engine ("Alfred": openWakeWord ensemble + Whisper check), fed from the Echo.
+
+    No speaker check: the voice profiles were enrolled on the PC's microphone, not the Echo's."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import numpy as np                  # (with ALFRED's packages, as the detector itself)
+    from types import SimpleNamespace
+    from core.wake_word import WakeWordDetector, _get_whisper_verifier, _is_alfred_wake_phrase
+
+    class SaidAlfred:
+        """In place of the speaker check: Whisper must hear "Alfred" in the candidate. The model's
+        loose threshold (tuned for the PC mic) alone woke the Echo on its own reply's tail."""
+        profile_store = SimpleNamespace(has_enrolled_profiles=lambda: True)
+        rejected_at = 0.0
+
+        def verify(self, cand):
+            # The model flags one sentence 2-3 times in a row; its 1.5 s windows overlap, so a
+            # candidate this soon after a rejected one is mostly the same audio: not checked again
+            if time.monotonic() - self.rejected_at < 1.5:
+                return SimpleNamespace(is_match=False, matched_user="echo", score=0.0, threshold=1.0,
+                                       reject_reason="same sentence as the last rejected candidate")
+            text = ""
+            vm = _get_whisper_verifier()
+            if vm is not None:
+                segs, _ = vm.transcribe(np.asarray(cand.audio_pcm, dtype=np.float32) / 32768.0,
+                                        language="en", beam_size=1, temperature=0.0,
+                                        initial_prompt="Alfred.", vad_filter=False)
+                text = " ".join(s.text for s in segs).strip()
+            ok = _is_alfred_wake_phrase(text)
+            if not ok:
+                self.rejected_at = time.monotonic()
+            log.debug("Wake candidate heard as %r: %s", text, "yes" if ok else "no")
+            return SimpleNamespace(is_match=ok, matched_user="echo", score=float(ok), threshold=1.0,
+                                   reject_reason=f"heard {text!r}")
+
+    det = WakeWordDetector(on_detect=on_detect, logger=lambda m: log.debug("%s", m),
+                           speaker_verifier=SaidAlfred())
+    # No Whisper on every burst of speech in the room (the PC mic's extra path for accents): on the
+    # Echo it ran ~8 times a minute, ~1.3 CPU cores, and ALFRED flagged the bridge as runaway.
+    # Only the model's own candidates are checked; that path heard every "Alfred" in the live tests.
+    det._verify_burst_async = lambda *a, **k: None
+    if not det.start():
+        sys.exit("ALFRED's wake word model would not load")
+    return det, np
+
+
+def ws_url(alfred: str, device_token: str) -> str:
+    base = alfred.rstrip("/")
+    base = "wss" + base[5:] if base.startswith("https") else "ws" + base[4:] if base.startswith("http") else base
+    return f"{base}/ws/audio?device_token={device_token}"
+
+
+# ── one request: wake word -> reply played ───────────────────────────────────
+
+class Bridge:
+    def __init__(self, echo_host: str, echo_port: int, alfred: str, device_token: str,
+                 follow_up: float = 0.0, wake: str = "alexa"):
+        self.echo_host, self.echo_port = echo_host, echo_port
+        # "alfred": the Echo streams all the time (its wake word engine set to Home Assistant, -w remote)
+        # and the bridge listens for "Alfred" itself. "Alexa" (the Echo's own engine) still works too.
+        self.detector = self.np = None
+        if wake == "alfred":
+            loop_ref: list[asyncio.AbstractEventLoop] = []
+            self._loop_ref = loop_ref
+            self.detector, self.np = alfred_detector(
+                lambda: loop_ref and loop_ref[0].call_soon_threadsafe(self._woke))
+        # Follow-up with "Alfred": the Echo's wake stream runs on after a reply, so speech in the
+        # first `after_reply` s needs no wake word (no -D needed, unlike --follow-up with "Alexa")
+        self.after_reply = follow_up if wake == "alfred" else 0.0
+        self.follow_until = 0.0         # speech before this starts a request
+        self.recent: collections.deque = collections.deque(maxlen=8)   # ~0.5 s before speech began
+        self.loud = 0                   # chunks in a row above the room's level
+        self.floor = 0.0                # the room's level (peak), between requests
+        self.live_start = False         # the request's first audio is the question's: drop none
+        self.wake_armed = False         # the Echo's stream goes to the detector
+        self.wake_pending = False       # the Echo has a wake word stream running
+        self.alfred, self.device_token = alfred, device_token
+        # Seconds to keep listening after a reply for a question without "Alexa". Needs the
+        # Echo's hassmic run with -D (duplex): only then does its mic stay open through a reply.
+        self.follow_up = 0.0 if self.after_reply else follow_up    # (with "Alfred": after_reply instead)
+        self.user_talking = False       # a reply now would cut the user off: dropped
+        self.writer: asyncio.StreamWriter | None = None
+        self.mic: asyncio.Queue | None = None       # Echo audio while a request runs
+        self.played = asyncio.Event()
+        self.request: asyncio.Task | None = None
+
+    async def send(self, etype: str, data: dict | None = None, payload: bytes = b"") -> None:
+        if self.writer is None:
+            return
+        self.writer.write(wy_frame(etype, data, payload))
+        await self.writer.drain()
+
+    async def run_forever(self) -> None:
+        while True:
+            try:
+                await self.serve_echo()
+            except (OSError, ConnectionError, asyncio.IncompleteReadError) as e:
+                log.warning("Echo link: %s; again in 5 s", e)
+            await asyncio.sleep(5)
+
+    def _woke(self) -> None:
+        """ALFRED's detector heard "Alfred" in the Echo's stream: the Echo's wake, then the request."""
+        if not self.wake_armed or (self.request and not self.request.done()):
+            return
+        log.info("Heard 'Alfred'")
+        self._start_request()
+
+    def _start_request(self, before: list[bytes] | None = None) -> None:
+        """The Echo's stream becomes a request: its wake (sound, ring), then the question to ALFRED."""
+        self.wake_armed = self.wake_pending = False
+        self.follow_until = 0.0
+        self.live_start = bool(before)
+        self.mic = asyncio.Queue(maxsize=500)
+        for c in before or ():
+            self.mic.put_nowait(c)
+        self.played.clear()
+        asyncio.ensure_future(self.send("detection", {"name": "alfred"}))
+        self.request = asyncio.create_task(self.one_request(self.mic))
+
+    def _follow_up_chunk(self, pcm: bytes) -> None:
+        """Within the follow-up window: speech clearly above the room starts a request, no wake word."""
+        p = peak(pcm)
+        self.recent.append(pcm)
+        if time.monotonic() >= self.follow_until:
+            self.floor = 0.9 * self.floor + 0.1 * p if self.floor else p
+            return
+        if p > max(2 * SPEECH_MIN, 4 * self.floor):
+            self.loud += 1
+        else:
+            self.loud = 0
+            self.floor = 0.9 * self.floor + 0.1 * p if self.floor else p
+        log.debug("follow-up level %5d floor %5.0f run %d", p, self.floor, self.loud)
+        if self.loud >= 6:                      # ~0.4 s: speech, not a door or a cough
+            log.info("Follow-up: you spoke within %.0f s of the reply", self.after_reply)
+            self.loud = 0
+            self._start_request(list(self.recent))
+
+    def _arm(self, after_reply: bool = False) -> None:
+        """Feed the Echo's stream to the detector, from a clean start."""
+        if self.detector is not None and self.wake_pending and not self.wake_armed:
+            self.detector.reset()
+            self.wake_armed = True
+            self.recent.clear()
+            self.loud = 0
+            if after_reply and self.after_reply:
+                self.follow_until = time.monotonic() + self.after_reply
+                log.info("Listening %.0f s for a follow-up", self.after_reply)
+            log.debug("Listening for 'Alfred'")
+
+    async def serve_echo(self) -> None:
+        if self.detector is not None:
+            self._loop_ref[:] = [asyncio.get_running_loop()]
+        self.wake_armed = self.wake_pending = False
+        reader, self.writer = await asyncio.open_connection(self.echo_host, self.echo_port)
+        log.info("Connected to the Echo at %s:%d", self.echo_host, self.echo_port)
+        await self.send("describe")
+        await self.send("run-satellite")
+        try:
+            while True:
+                etype, data, payload = await wy_read(reader)
+                if etype == "run-pipeline" and data.get("start_stage") == "wake":
+                    # -w remote: the Echo streams so the wake word is heard here. One during a reply
+                    # (for a barge-in) leaves the request alone
+                    # (it starts during the reply and stays on after it: listened to once the request ends)
+                    if self.detector is None:
+                        log.warning("The Echo wants its wake word heard here: run with --wake alfred")
+                    else:
+                        self.wake_pending = True
+                        if not (self.request and not self.request.done()):
+                            self._arm()
+                elif etype == "run-pipeline":
+                    if self.request and not self.request.done():
+                        self.request.cancel()
+                    self.mic = asyncio.Queue(maxsize=500)
+                    self.played.clear()
+                    self.request = asyncio.create_task(self.one_request(self.mic))
+                elif etype == "audio-chunk":
+                    if self.mic is not None:
+                        try:
+                            self.mic.put_nowait(payload)
+                        except asyncio.QueueFull:
+                            pass
+                    elif self.wake_armed and self.detector is not None:
+                        self.detector.feed(self.np.frombuffer(payload, dtype=self.np.int16))
+                        if self.after_reply:
+                            self._follow_up_chunk(payload)
+                elif etype == "played":
+                    self.played.set()
+                elif etype == "ping":
+                    await self.send("pong")
+                elif etype == "info":
+                    name = (data.get("satellite") or {}).get("name", "?")
+                    log.info("Echo says it is %r", name)
+        finally:
+            if self.request and not self.request.done():
+                self.request.cancel()
+            self.mic = None
+            self.writer.close()
+            self.writer = None
+
+    async def one_request(self, mic: asyncio.Queue) -> None:
+        """Wake word heard on the Echo: stream to ALFRED until it answers, play the answer."""
+        log.info("Wake word: listening")
+        self.user_talking = True
+        try:
+            async with ws_connect(ws_url(self.alfred, self.device_token), ssl=_ssl_for(self.alfred),
+                                  max_size=None, ping_interval=20) as ws:
+                pump = asyncio.create_task(self._pump_mic(mic, ws))
+                try:
+                    await self._replies(ws, mic)
+                finally:
+                    pump.cancel()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                  # ALFRED down, token refused, ...
+            log.error("ALFRED: %s", e)
+            await self._mic_off()
+            await self.send("error", {"text": f"ALFRED: {e}", "code": "alfred-unreachable"})
+        finally:
+            if self.mic is mic:
+                self.mic = None
+            self._arm(after_reply=True)         # the Echo's wake word stream, if one runs already
+
+    async def _pump_mic(self, mic: asyncio.Queue, ws) -> None:
+        """Forward the user's question from the Echo's mic to ALFRED, then say it ended.
+
+        Gemini must hear neither "Alexa" nor the pause after it: it answers that
+        alone. The Echo opens with ~1 s of buffered audio (the wake word) in bursts,
+        which is dropped; then nothing is sent until the question starts (speech
+        after a gap, or speech longer than the wake word's tail), and the Echo
+        streams until told to stop, so its end is found here too, by level."""
+        start, held = time.monotonic(), b""
+        while time.monotonic() - start < BUFFER_WALL_S:
+            held += await mic.get()
+        cut = 0 if self.live_start else max(0, len(held) - int((time.monotonic() - start) * MIC_RATE) * 2)
+        pending = [held[i:i + 2048] for i in range(cut, len(held), 2048)]
+        log.debug("dropped %.1f s of wake-word buffer", cut / (2 * MIC_RATE))
+
+        before = collections.deque(maxlen=PREFIX_CHUNKS)   # sent ahead of the question's start
+        talking, loud_run, quiet_run, listened, loudest = False, 0.0, 0.0, 0.0, 0
+        held_q: list[bytes] | None = None   # a start not yet long enough to be the question
+        short_q: list[bytes] | None = None  # a short phrase before a pause: the wake word's end, or
+                                            # a short question if nothing follows it
+        spoken = 0.0                        # loud audio since the start
+        if self.live_start:                 # a follow-up: no wake word before it, all of it is the question
+            talking = True
+            log.info("Question started")
+        while True:
+            chunk = pending.pop(0) if pending else await mic.get()
+            secs = len(chunk) / (2 * MIC_RATE)
+            listened += secs
+            lvl = peak(chunk)
+            if talking:
+                loudest = max(loudest, lvl)
+            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION)
+            loud_run = loud_run + secs if loud else 0.0
+            if not talking and loud and (quiet_run >= GAP_S or loud_run >= WAKE_TAIL_S):
+                talking, held_q, spoken, short_q = True, list(before), 0.0, None
+                log.debug("start? (held until it is long enough)")
+            if talking:
+                spoken += secs if loud else 0.0
+                if held_q is None:
+                    await ws.send(chunk)
+                else:
+                    held_q.append(chunk)
+                    if spoken >= MIN_QUESTION_S:
+                        log.info("Question started")
+                        for c in held_q:
+                            await ws.send(c)
+                        held_q = None
+            else:
+                before.append(chunk)
+            quiet_run = 0.0 if loud else quiet_run + secs
+            log.debug("mic t=%.3f audio=%.3f peak %5d %s", time.monotonic() - start, listened,
+                      lvl, "talking" if talking else "")
+            if talking and held_q is not None and quiet_run >= END_SILENCE_S and listened < MAX_LISTEN_S:
+                # "Alexa"'s tail and then the pause before the question: not the question
+                log.info("Short sound then a pause: the wake word's end, or a short question")
+                talking, held_q, short_q, loudest = False, None, held_q, 0
+                before.clear()
+                continue
+            short_done = short_q is not None and quiet_run >= SHORT_WAIT_S
+            if (talking and quiet_run >= END_SILENCE_S) or listened >= MAX_LISTEN_S or short_done:
+                if short_done:
+                    log.info("Nothing followed it: that was the question")
+                for c in (held_q or short_q or ()):     # a short question, or the limit came first
+                    await ws.send(c)
+                log.info("End of speech after %.1f s", listened)
+                if not self.follow_up:          # follow-up: the stream stays open for the next question
+                    await self._mic_off()
+                self.user_talking = False
+                await ws.send(json.dumps({"type": "end_of_speech"}))
+                return
+
+    async def _follow_up_question(self, mic: asyncio.Queue, ws, play_end: float) -> bool:
+        """After a reply: listen up to self.follow_up s for another question, no wake word.
+        Sends it to ALFRED and returns True, or returns False if none came."""
+        while time.monotonic() < play_end:          # the Echo is still saying the reply: its own voice
+            try:
+                await asyncio.wait_for(mic.get(), play_end - time.monotonic())
+            except asyncio.TimeoutError:
+                break
+        while not mic.empty():
+            mic.get_nowait()
+        log.info("Listening %.0f s for a follow-up", self.follow_up)
+        before = collections.deque(maxlen=PREFIX_CHUNKS)
+        deadline = time.monotonic() + self.follow_up
+        talking, quiet_run, listened = False, 0.0, 0.0
+        while True:
+            wait = deadline - time.monotonic() if not talking else MAX_LISTEN_S
+            try:
+                chunk = await asyncio.wait_for(mic.get(), max(wait, 0.01))
+            except asyncio.TimeoutError:
+                if talking:
+                    break
+                log.info("No follow-up")
+                return False
+            secs = len(chunk) / (2 * MIC_RATE)
+            loud = peak(chunk) > SPEECH_MIN
+            if not talking and loud:
+                talking = self.user_talking = True
+                log.info("Follow-up started")
+                for c in before:
+                    await ws.send(c)
+            if talking:
+                await ws.send(chunk)
+                listened += secs
+                quiet_run = 0.0 if loud else quiet_run + secs
+                if quiet_run >= END_SILENCE_S or listened >= MAX_LISTEN_S:
+                    break
+            else:
+                before.append(chunk)
+        log.info("End of follow-up after %.1f s", listened)
+        self.user_talking = False
+        await ws.send(json.dumps({"type": "end_of_speech"}))
+        return True
+
+    async def _mic_off(self) -> None:
+        """The Echo stops streaming at a transcript (Wyoming's end of speech to text)."""
+        if self.mic is not None:
+            self.mic = None
+            await self.send("transcript", {"text": ""})
+
+    async def _replies(self, ws, mic: asyncio.Queue) -> None:
+        started = time.monotonic()
+        speaking = False            # a reply's audio is coming in
+        stream_open = False         # between audio-start and audio-stop on the Echo
+        answered = False
+        play_end = 0.0              # when the Echo will have said everything sent so far
+        dropped = False             # a reply came while the user was still talking
+        timeout = FIRST_REPLY_S
+        while True:
+            try:
+                if self.user_talking:
+                    wait = 0.5
+                elif not answered and not speaking:     # what is left of the wait from the question's end
+                    wait = max(0.01, started + timeout - time.monotonic())
+                else:
+                    wait = timeout
+                msg = await asyncio.wait_for(ws.recv(), timeout=wait)
+            except asyncio.TimeoutError:
+                if self.user_talking:           # the wait for a reply starts when the question ends
+                    started = time.monotonic()
+                    continue
+                if not answered and not speaking and time.monotonic() - started < timeout:
+                    continue                    # still within the wait for the first reply
+                if speaking:                    # audio stopped without turn_end
+                    speaking = False
+                    if not self.follow_up:
+                        await self._end_reply()
+                        stream_open = False
+                    timeout = FOLLOW_ON_S
+                    continue
+                if not answered:                # nothing said, or nothing understood
+                    log.info("No answer after %.0f s: ending quietly", time.monotonic() - started)
+                    self.mic = None
+                    if stream_open:
+                        await self._end_reply()
+                    await self.send("error", {"text": "nothing heard", "code": "stt-no-text-recognized"})
+                    return
+                if self.follow_up and await self._follow_up_question(mic, ws, play_end + PLAY_MARGIN_S):
+                    started, answered, timeout = time.monotonic(), False, FIRST_REPLY_S
+                    continue
+                if stream_open:
+                    self.mic = None
+                    await self._end_reply()
+                return                          # the reply (and any follow-on) is over
+            if isinstance(msg, (bytes, bytearray)):
+                if self.user_talking:
+                    # ALFRED started answering mid-question (Gemini heard "Alexa", or took a
+                    # pause for the end). Playing it would close the Echo's mic on the user.
+                    if not dropped:
+                        log.info("ALFRED spoke while you were still talking: dropped")
+                    dropped = True
+                    continue
+                if not stream_open:
+                    if not self.follow_up:
+                        await self._mic_off()
+                    await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
+                    stream_open = True
+                if not speaking:
+                    speaking = answered = True
+                    log.info("ALFRED answers")
+                await self.send("audio-chunk", {"rate": REPLY_RATE, "width": 2, "channels": 1}, bytes(msg))
+                play_end = max(play_end, time.monotonic()) + len(msg) / (2 * REPLY_RATE)
+                timeout = REPLY_GAP_S
+                continue
+            try:
+                event = json.loads(msg)
+            except ValueError:
+                continue
+            if event.get("type") == "turn_end" and speaking:
+                speaking = False
+                if not self.follow_up:
+                    await self._end_reply()
+                    stream_open = False
+                timeout = FOLLOW_ON_S
+
+    async def _end_reply(self) -> None:
+        await self.send("audio-stop")
+        try:
+            await asyncio.wait_for(self.played.wait(), PLAYED_WAIT_S)
+        except asyncio.TimeoutError:
+            pass
+        self.played.clear()
+        log.info("Reply played")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--echo", help="the Echo's IP address (hassmic with PROTO=wyoming)")
+    ap.add_argument("--echo-port", type=int, default=ECHO_PORT)
+    ap.add_argument("--alfred", help="ALFRED's dashboard, e.g. https://127.0.0.1:8000 (default: as paired)")
+    ap.add_argument("--pair", metavar="KEY", help="pair once with the key from ALFRED's Remote Control")
+    ap.add_argument("--follow-up", type=float, default=0.0, metavar="SECONDS",
+                    help="after a reply, listen this long for another question without the wake "
+                         "word (with --wake alfred as is; with 'Alexa' the Echo needs hassmic's -D)")
+    ap.add_argument("--wake", choices=("alexa", "alfred"), default="alexa",
+                    help="alfred: listen for 'Alfred' here (set the Echo's wake word engine to Home "
+                         "Assistant first); 'Alexa' keeps working")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if args.pair:
+        pair(args.alfred or "https://127.0.0.1:8000", args.pair)
+        if not args.echo:
+            return
+    try:
+        saved = json.loads(TOKEN_FILE.read_text())
+    except (OSError, ValueError):
+        sys.exit(f"Not paired yet: run with --pair KEY first (key from ALFRED's Remote Control).")
+    if not args.echo:
+        sys.exit("Give the Echo's address: --echo 192.168.68.58")
+    bridge = Bridge(args.echo, args.echo_port, args.alfred or saved["alfred"], saved["device_token"],
+                    follow_up=args.follow_up, wake=args.wake)
+    try:
+        asyncio.run(bridge.run_forever())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

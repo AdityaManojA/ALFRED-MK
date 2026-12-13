@@ -646,6 +646,44 @@ WATCHTOWER = ThemeDefinition(
     ),
 )
 
+# ── 11. GRAYSCALE (black, dark black, grays and white) ───────────────────────
+# Batcave wording and visuals; only the colours change. Red is kept, muted, for
+# errors so a failure still stands out.
+GRAYSCALE = ThemeDefinition(
+    id="grayscale",
+    display_name="GRAYSCALE",
+    tagline="Black and dark black panels, gray hairlines, white type",
+    hex="#d6d6d6",
+    palette=PaletteDefinition(
+        bg="#0b0b0b",
+        panel="#121212",
+        panel2="#181818",
+        panel_bg="rgba(18, 18, 18, 0.97)",
+        border="#232323",
+        border_b="#5a5a5a",
+        border_a="#333333",
+        pri="#d6d6d6",
+        pri_dim="#8c8c8c",
+        pri_gho="#1e1e1e",
+        acc="#ffffff",
+        acc2="#b3b3b3",
+        green="#e6e6e6",
+        green_d="#7a7a7a",
+        red="#c25450",
+        muted="#666666",
+        muted_c="#c25450",
+        text="#e8e8e8",
+        text_dim="#6e6e6e",
+        text_med="#a6a6a6",
+        text_bright="#ffffff",
+        white="#f5f5f5",
+        dark="#030303",
+        bar_bg="#161616",
+    ),
+    identity=DEFAULT_BATCAVE.identity,
+    chrome=DEFAULT_BATCAVE.chrome,
+)
+
 ALL_THEMES: tuple[ThemeDefinition, ...] = (
     DEFAULT_BATCAVE,
     BANE_MODE,
@@ -657,4 +695,5 @@ ALL_THEMES: tuple[ThemeDefinition, ...] = (
     CATWOMAN,
     ARKHAM,
     WATCHTOWER,
+    GRAYSCALE,
 )

@@ -487,7 +487,11 @@ class DashboardServer:
         self._device_sessions_file        = BASE_DIR / "config" / "device_sessions.json"
         self._device_sessions: dict[str, dict] = self._load_device_sessions()
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
-        self._audio_queue: asyncio.Queue          = asyncio.Queue(maxsize=200)
+        # ALFRED's spoken replies for /ws/audio clients (an Echo through
+        # tools/echo_bridge.py, or a browser): 100 ms slices at 24 kHz plus
+        # {"end": True} markers. Filled only while a client is connected.
+        self._audio_queue: asyncio.Queue          = asyncio.Queue(maxsize=600)
+        self._audio_listeners: int                = 0
         self._background_tasks: dict[str, dict]   = {}
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
@@ -565,6 +569,33 @@ class DashboardServer:
             return None
 
     # ── callbacks ────────────────────────────────────────────────────────
+
+    # ── assistant audio out (/ws/audio) ──────────────────────────────────
+
+    @property
+    def audio_listeners(self) -> int:
+        """How many /ws/audio clients want ALFRED's spoken replies right now."""
+        return self._audio_listeners
+
+    def push_assistant_audio(self, data: bytes) -> None:
+        """Queue a slice of ALFRED's reply (24 kHz s16le mono) for /ws/audio clients.
+        Dropped when nobody listens or the client has fallen 60 s behind.
+        """
+        if self._audio_listeners <= 0 or not data:
+            return
+        try:
+            self._audio_queue.put_nowait({"data": bytes(data)})
+        except asyncio.QueueFull:
+            pass
+
+    def end_assistant_turn(self) -> None:
+        """Mark the end of one spoken reply for /ws/audio clients."""
+        if self._audio_listeners <= 0:
+            return
+        try:
+            self._audio_queue.put_nowait({"end": True})
+        except asyncio.QueueFull:
+            pass
 
     def set_wake_callback(self, fn) -> None:
         """Register the callback invoked when a remote command or wake request arrives."""
@@ -1088,8 +1119,13 @@ class DashboardServer:
         async def audio_ws(websocket: WebSocket, token: str = "", device_token: str = ""):
             """WebSocket endpoint for bidirectional audio streaming.
 
-            Receives: PCM 16kHz audio chunks from browser mic
-            Sends:    PCM 16kHz audio chunks of ALFRED's synthesized audio
+            Receives: PCM 16 kHz s16le mono from the client's microphone
+            Sends:    first a text frame {"type": "hello", "rate": 24000, ...},
+                      then ALFRED's spoken replies as binary PCM 24 kHz s16le
+                      mono, each reply followed by a text frame
+                      {"type": "turn_end"}.
+            While a client is connected, replies go to it instead of the PC's
+            speakers (see main.py _play_audio). Connecting wakes ALFRED.
             """
             tok = _resolve_ws_auth(token, device_token)
             if not tok:
@@ -1099,17 +1135,43 @@ class DashboardServer:
                     pass
                 return
             await websocket.accept()
+            # Whatever is still queued belongs to an earlier client.
+            while not self._audio_queue.empty():
+                try:
+                    self._audio_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            self._audio_listeners += 1
+            try:
+                await websocket.send_text(json.dumps(
+                    {"type": "hello", "rate": 24000, "width": 2, "channels": 1}))
+            except Exception:
+                pass
+            if self._wake_callback:
+                try:
+                    self._wake_callback()
+                except Exception as e:
+                    print(f"[Dashboard] wake_callback error: {e}")
 
             # Task to handle incoming audio from browser to ALFRED mic
             async def handle_incoming_audio():
                 """Read browser mic PCM from the WebSocket and queue it for the assistant."""
                 try:
                     while True:
-                        data = await websocket.receive_bytes()
+                        msg = await websocket.receive()
+                        if msg.get("type") == "websocket.disconnect":
+                            break
+                        data = msg.get("bytes")
+                        if data is not None:
+                            item = {"data": data, "mime_type": "audio/pcm"}
+                        elif "end_of_speech" in (msg.get("text") or ""):
+                            # The client (the Echo bridge) heard the user stop:
+                            # main.py closes the turn so Gemini answers.
+                            item = {"end": True}
+                        else:
+                            continue
                         try:
-                            self._phone_audio_queue.put_nowait(
-                                {"data": data, "mime_type": "audio/pcm"}
-                            )
+                            self._phone_audio_queue.put_nowait(item)
                         except asyncio.QueueFull:
                             pass
                         except Exception:
@@ -1129,7 +1191,10 @@ class DashboardServer:
                                 self._audio_queue.get(),
                                 timeout=0.1
                             )
-                            await websocket.send_bytes(audio_data["data"])
+                            if audio_data.get("end"):
+                                await websocket.send_text('{"type": "turn_end"}')
+                            else:
+                                await websocket.send_bytes(audio_data["data"])
                         except asyncio.TimeoutError:
                             continue
                         except (WebSocketDisconnect, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError, asyncio.CancelledError):
@@ -1141,16 +1206,19 @@ class DashboardServer:
                 except Exception:
                     pass
 
+            # Either side ending ends both: the sender's loop never notices a
+            # client that left while there was nothing to send.
+            tasks = [asyncio.create_task(handle_incoming_audio()),
+                     asyncio.create_task(handle_outgoing_audio())]
             try:
-                await asyncio.gather(
-                    handle_incoming_audio(),
-                    handle_outgoing_audio()
-                )
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             except Exception:
                 pass
             finally:
-                # Clean up any remaining tasks
-                pass
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                self._audio_listeners = max(0, self._audio_listeners - 1)
 
         return app
 

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import functools
 import json
@@ -10,6 +10,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "2")
 os.environ.setdefault("MKL_NUM_THREADS", "2")
 import platform
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -33,7 +34,7 @@ from PyQt6.QtCore import (
     qInstallMessageHandler, QtMsgType,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QCursor, QDragEnterEvent, QDropEvent, QFont,
+    QBrush, QColor, QConicalGradient, QCursor, QDragEnterEvent, QDropEvent, QFont, QImage,
     QFontDatabase, QFontMetrics, QIcon, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent,
     QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
 )
@@ -1363,6 +1364,49 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
             w.update()
         except Exception:
             pass
+
+
+# ── Grayscale theme: colours hardcoded outside the palette ───────────────────
+# Many stylesheets carry literal cyan/navy (rgba(0, 240, 255, ...) and the like)
+# that no palette swap reaches. While the grayscale theme is active, every
+# stylesheet is rewritten to gray by luminance as it is set; reds are kept so
+# errors still stand out.
+_CSS_COLOR = re.compile(r"(rgba?\(\s*)(\d+)\s*,\s*(\d+)\s*,\s*(\d+)|#([0-9a-fA-F]{6})\b")
+
+
+def _gray_css(ss: str) -> str:
+    def sub(m: "re.Match") -> str:
+        if m.group(5):
+            h = m.group(5)
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        else:
+            r, g, b = int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if r >= 150 and g <= 120 and b <= 130:          # red: errors, keep
+            return m.group(0)
+        y = min(255, round(0.2126 * r + 0.7152 * g + 0.0722 * b))
+        return f"#{y:02x}{y:02x}{y:02x}" if m.group(5) else f"{m.group(1)}{y}, {y}, {y}"
+    return _CSS_COLOR.sub(sub, ss)
+
+
+class _GrayscaleStyles(QObject):
+    """App-wide filter: grays each widget's stylesheet when it is set or first shown."""
+    def eventFilter(self, obj, ev):  # noqa: N802 (Qt API)
+        if (_ACTIVE_THEME_ID == "grayscale" and isinstance(obj, QWidget)
+                and ev.type() in (QEvent.Type.StyleChange, QEvent.Type.Polish)):
+            ss = obj.styleSheet()
+            if ss:
+                g = _gray_css(ss)
+                if g != ss:
+                    obj.setStyleSheet(g)   # re-enters once with nothing left to change
+        return False
+
+
+def _gray_pixmap(pm: QPixmap) -> QPixmap:
+    """The same image in grayscale, alpha kept."""
+    img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    gray = img.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(QImage.Format.Format_ARGB32)
+    gray.setAlphaChannel(img.convertToFormat(QImage.Format.Format_Alpha8))
+    return QPixmap.fromImage(gray)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -3048,7 +3092,7 @@ class HudCanvas(QWidget):
             return False
 
         try:
-            key = (fp_str, max(1, int(max_w)), max(1, int(max_h)))
+            key = (fp_str, max(1, int(max_w)), max(1, int(max_h)), _ACTIVE_THEME_ID)
             if self._emblem_cache_key != key or self._emblem_cache is None:
                 source = QPixmap(fp_str)
                 self._emblem_cache = source.scaled(
@@ -3056,6 +3100,8 @@ class HudCanvas(QWidget):
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
+                if _ACTIVE_THEME_ID == "grayscale":
+                    self._emblem_cache = _gray_pixmap(self._emblem_cache)
                 self._emblem_cache_key = key
             pm = self._emblem_cache
             if pm is not None and not pm.isNull():
@@ -3236,7 +3282,14 @@ class HudCanvas(QWidget):
                     return
 
                 # Main window: emblem inside a speech-reactive wireframe, nothing else.
-                p.fillRect(self.rect(), bg)
+                if getattr(self, "see_through", False):
+                    # frosted window: paint the window's own tint here (replacing what is below),
+                    # as left unpainted Windows showed this area solid
+                    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                    p.fillRect(self.rect(), QColor(bg.red(), bg.green(), bg.blue(), 115))
+                    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                else:
+                    p.fillRect(self.rect(), bg)
                 globe_r = max(40.0, min(fw * 0.32, 160.0))
                 self._draw_custom_emblem(p, cx, cy, globe_r * 1.2, globe_r * 1.2)
                 self._paint_3d_vector_globe(p, cx, cy, globe_r, W, H, minimal=True)
@@ -4361,6 +4414,74 @@ class LogWidget(QTextEdit):
         self.clear()
 
 
+def _frost_enabled() -> bool:
+    """"ui_frosted": true in the config, on Windows: frosted see-through windows."""
+    return sys.platform == "win32" and bool(_read_full_config().get("ui_frosted"))
+
+
+_URL_RE = re.compile(r"(?:Source:\s*)?(https?://[^\s<>\"]+|/[\w\-]+/v\d+/\S{20,})")
+
+
+def _content_html(text: str) -> str:
+    """Search and news text for the content panel: escaped, markdown ** dropped,
+    each link shown as its domain (click to open) and relative redirect links left out."""
+    import html
+
+    def link(m):
+        url = m.group(1)
+        if not url.startswith("http"):
+            return ""
+        host = re.sub(r"^www\.", "", url.split("/")[2])
+        return (f'<a href="{html.escape(url, quote=True)}" style="color:{C.PRI_DIM};">'
+                f'{html.escape(host)} \u2197</a>')
+
+    out = []
+    for line in str(text or "").replace("**", "").splitlines():
+        parts, last = [], 0
+        for m in _URL_RE.finditer(line):
+            parts += [html.escape(line[last:m.start()]), link(m)]
+            last = m.end()
+        parts.append(html.escape(line[last:]))
+        row = "".join(parts).strip()
+        if line.strip() and not row:
+            continue  # the line held only a dropped link
+        indent = len(line) - len(line.lstrip(" "))
+        out.append(f'<div style="margin-left:{indent * 4}px;">{row or "&nbsp;"}</div>')
+    return f'<div style="color:{C.TEXT}; line-height:1.45;">{"".join(out)}</div>'
+
+
+def _frost_css(hex_col: str, alpha: float) -> str:
+    c = QColor(hex_col)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {int(255 * alpha)})"
+
+
+def _frost_window(w: QWidget, rounded: bool = False) -> None:
+    """Blur what is behind the window (Windows' acrylic "blur behind", drawn by DWM on the GPU,
+    so it costs ALFRED no CPU). Unlike the documented system backdrop it stays on when the window
+    is not focused, which the dock never is. Needs Windows' "Transparency effects" on; without it
+    the window just shows its tint. Silently nothing on failure."""
+    try:
+        import ctypes
+
+        class _Accent(ctypes.Structure):
+            _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int),
+                        ("color", ctypes.c_uint), ("anim", ctypes.c_int)]
+
+        class _Data(ctypes.Structure):
+            _fields_ = [("attr", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+
+        hwnd = int(w.winId())
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(ctypes.c_int(1)), 4)   # dark title bar
+        if rounded:
+            dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)   # round corners
+        acc = _Accent(4, 0, 0x01000000, 0)       # ACCENT_ENABLE_ACRYLICBLURBEHIND, ALFRED tints it
+        data = _Data(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
+        ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+    except Exception:
+        pass
+
+
 class MinimizedHudOverlay(QWidget):
     """Small independent transcript window shown while the main HUD is minimized."""
 
@@ -4376,9 +4497,11 @@ class MinimizedHudOverlay(QWidget):
         self._user_closed = False
         self._shutting_down = False
 
-        # Real top-level Window (avoiding Tool which gets hidden/demoted by Linux compositors)
+        # Real top-level Window (avoiding Tool which gets hidden/demoted by Linux compositors).
+        # On Windows a Tool: same window, but no taskbar button or Alt-Tab entry of its own, so
+        # ALFRED shows as one app whether it is full or minimized to this overlay
         flags = (
-            Qt.WindowType.Window
+            (Qt.WindowType.Tool if sys.platform == "win32" else Qt.WindowType.Window)
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
         )
@@ -4399,9 +4522,12 @@ class MinimizedHudOverlay(QWidget):
     def _build_ui(self) -> None:
         shell = QFrame(self)
         shell.setObjectName("overlayShell")
+        frosted = _frost_enabled()
+        if frosted:
+            _frost_window(self, rounded=True)
         shell.setStyleSheet(f"""
             QFrame#overlayShell {{
-                background: {C.PANEL};
+                background: {_frost_css(C.PANEL, 0.45) if frosted else C.PANEL};
                 border: 1px solid {C.BORDER_A};
                 border-radius: 8px;
             }}
@@ -4697,8 +4823,8 @@ class BatGlobeOrb(QWidget):
         self._press_t: float = 0.0
         self._drag_handler = CrossPlatformDragHandler()
 
-        flags = (
-            Qt.WindowType.Window
+        flags = (       # Windows: a Tool, no taskbar button of its own (see MinimizedHudOverlay)
+            (Qt.WindowType.Tool if sys.platform == "win32" else Qt.WindowType.Window)
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
         )
@@ -7350,6 +7476,12 @@ class MainWindow(QMainWindow):
 
     def __init__(self, assistant_name: str = "Alfred", face_path: str = "", **kwargs):
         super().__init__()
+        # Before anything creates the native window (set_app_icon below does): the surface only
+        # gets an alpha channel if this is set first, and without one Qt never clears old pixels,
+        # so every repaint is blended over the last and text leaves ghosts
+        self._frosted = _frost_enabled()
+        if self._frosted:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._face_path = face_path
         self.on_clear_chat     = None
         self.on_screen_monitor_toggle = None  # callable: (enabled: bool) -> status
@@ -7421,10 +7553,19 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
         self._capabilities_overlay: CapabilitiesOverlay | None = None
 
+        # Frosted glass ("ui_frosted": true, Windows 11): Windows draws the blur itself (its acrylic
+        # backdrop, composited by DWM on the GPU), ALFRED only paints a tint over it, so the
+        # HUD's own CPU cost, and the audio threads with it, stay as they were
+        if self._frosted:
+            _frost_window(self)
         central = QWidget()
+        central.setObjectName("alfredCentral")
         central.setStyleSheet(f"""
             QWidget {{
-                background: {C.BG};
+                background: {"transparent" if self._frosted else C.BG};
+            }}
+            QWidget#alfredCentral {{
+                background: {self._bg_css()};
             }}
             QToolTip {{
                 background-color: {C.PANEL_BG};
@@ -7457,6 +7598,10 @@ class MainWindow(QMainWindow):
 
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(assistant_name=_display)
+        if self._frosted:   # let the frosted window show through behind the globe
+            self.hud.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+            self.hud.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
+            self.hud.see_through = True
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._content_panel = self._build_content_panel()
         self._quiz_panel = self._build_quiz_panel()
@@ -8359,7 +8504,7 @@ class MainWindow(QMainWindow):
         w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         w.setFixedHeight(44)
         w.setStyleSheet(
-            f"QWidget#alfredHeader {{ background: {C.BG}; border-bottom: 1px solid {C.BORDER}; }}"
+            f"QWidget#alfredHeader {{ background: {self._bg_css(0.25)}; border-bottom: 1px solid {C.BORDER}; }}"
         )
         lay = QHBoxLayout(w)
         lay.setContentsMargins(8, 0, 12, 0)
@@ -8531,7 +8676,7 @@ class MainWindow(QMainWindow):
         container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         container.setFixedWidth(_LEFT_W)
         container.setStyleSheet(
-            f"QWidget#alfredSystems {{ background: {C.PANEL}; border-right: 1px solid {C.BORDER}; }}"
+            f"QWidget#alfredSystems {{ background: {self._bg_css(0.40, C.PANEL)}; border-right: 1px solid {C.BORDER}; }}"
         )
         container_lay = QVBoxLayout(container)
         container_lay.setContentsMargins(0, 0, 0, 0)
@@ -8620,7 +8765,7 @@ class MainWindow(QMainWindow):
         w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         w.setFixedWidth(_RIGHT_W)
         w.setStyleSheet(
-            f"QWidget#alfredConversation {{ background: {C.PANEL}; border-left: 1px solid {C.BORDER}; }}"
+            f"QWidget#alfredConversation {{ background: {self._bg_css(0.40, C.PANEL)}; border-left: 1px solid {C.BORDER}; }}"
         )
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 8, 10, 10)
@@ -8729,7 +8874,7 @@ class MainWindow(QMainWindow):
         bar.setObjectName("alfredInput")
         bar.setFixedHeight(42)
         bar.setStyleSheet(
-            f"QFrame#alfredInput {{ background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 4px; }}"
+            f"QFrame#alfredInput {{ background: {self._bg_css(0.55, C.PANEL2)}; border: 1px solid {C.BORDER_A}; border-radius: 4px; }}"
         )
         row = QHBoxLayout(bar)
         row.setContentsMargins(6, 5, 6, 5)
@@ -9026,7 +9171,7 @@ class MainWindow(QMainWindow):
         w.setObjectName("ContentPanel")
         w.setStyleSheet(f"""
             QWidget#ContentPanel {{
-                background: rgba(4, 14, 25, 0.94);
+                background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
                 border-top: 1px solid rgba(0, 240, 255, 0.20);
             }}
         """)
@@ -9077,16 +9222,16 @@ class MainWindow(QMainWindow):
         sep.setStyleSheet("color: rgba(0, 240, 255, 0.15);"); lay.addWidget(sep)
 
         # ── text display ──────────────────────────────────────────────────────
-        self._content_display = QTextEdit()
-        self._content_display.setReadOnly(True)
+        self._content_display = QTextBrowser()
+        self._content_display.setOpenExternalLinks(True)
         self._content_display.setFont(tech_font(9))
         self._content_display.setMinimumHeight(60)
         self._content_display.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self._content_display.setStyleSheet(f"""
-            QTextEdit {{
-                background: rgba(3, 12, 22, 0.88);
+            QTextBrowser {{
+                background: {self._bg_css(0.30, C.PANEL2, "rgba(3, 12, 22, 0.88)")};
                 color: {C.TEXT};
                 border: 1px solid rgba(0, 240, 255, 0.15);
                 border-radius: 8px;
@@ -9118,7 +9263,7 @@ class MainWindow(QMainWindow):
         self.hud.glance(0.0, -0.85, hold=1.3)
         self._content_title_lbl.setText(title.upper()[:48])
         self._content_ts_lbl.setText(_time.strftime("%H:%M:%S"))
-        self._content_display.setPlainText(text)
+        self._content_display.setHtml(_content_html(text))
         self._content_display.moveCursor(
             self._content_display.textCursor().MoveOperation.Start
         )
@@ -9252,7 +9397,7 @@ class MainWindow(QMainWindow):
         w.setObjectName("QuizPanel")
         w.setStyleSheet(f"""
             QWidget#QuizPanel {{
-                background: rgba(4, 14, 25, 0.94);
+                background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
                 border-top: 1px solid rgba(0, 240, 255, 0.20);
             }}
         """)
@@ -9497,7 +9642,7 @@ class MainWindow(QMainWindow):
         w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         w.setFixedHeight(26)
         w.setStyleSheet(
-            f"QWidget#alfredFooter {{ background: {C.BG}; border-top: 1px solid {C.BORDER}; }}"
+            f"QWidget#alfredFooter {{ background: {self._bg_css(0.25)}; border-top: 1px solid {C.BORDER}; }}"
         )
         lay = QHBoxLayout(w); lay.setContentsMargins(16, 0, 16, 0)
 
@@ -10219,6 +10364,20 @@ class MainWindow(QMainWindow):
         old = current_palette()
         if apply_ui_accent(hex_color):
             retheme_all_widgets(old, current_palette())
+
+    def showEvent(self, event):  # noqa: N802 (Qt API)
+        super().showEvent(event)
+        if getattr(self, "_frosted", False):     # Qt's own show resets the blur: set it again after
+            # and repaint everything: Windows only blurs behind what was drawn after it was set
+            QTimer.singleShot(0, lambda: (_frost_window(self), self.repaint()))
+
+    def _bg_css(self, alpha: float = 0.0, col: str = "", solid: str = "") -> str:
+        """A background colour: solid (`solid`, else `col`, else the window's), or with "ui_frosted"
+        a tint of `col` over the blur (alpha 0 = the main tint; panels on top pass a lighter one)."""
+        col = col or C.BG
+        if not getattr(self, "_frosted", False):
+            return solid or col
+        return _frost_css(col, alpha or 0.45)
 
     def _on_theme_chrome_updated(self, theme):
         """Update contextual chrome text whenever theme changes."""
@@ -11185,6 +11344,8 @@ class AlfredUI:
             self._app.setApplicationName("ALFRED")
             self._app.setApplicationDisplayName("ALFRED Mark-V")
         self._app.setStyle("Fusion")
+        self._gray_styles = _GrayscaleStyles()      # acts only while the grayscale theme is on
+        self._app.installEventFilter(self._gray_styles)
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         self._win.show()
