@@ -96,12 +96,13 @@ class TestMinimizedHudOverlayIndicators(unittest.TestCase):
         # 2. Monitor running normal (green dot)
         overlay.update_sentry_indicator(mon_active=True, foc_active=False, waiting_for_answer=False)
         self.assertIn("MON", overlay._sentry_btn.text())
-        self.assertIn("#00ff88", overlay._sentry_btn.styleSheet())
+        from ui import C
+        self.assertIn(C.GREEN, overlay._sentry_btn.styleSheet())
 
         # 3. Monitor waiting for answer (yellow dot)
         overlay.update_sentry_indicator(mon_active=True, foc_active=False, waiting_for_answer=True)
         self.assertIn("MON", overlay._sentry_btn.text())
-        self.assertIn("#ffcc00", overlay._sentry_btn.styleSheet())
+        self.assertIn(C.WARN, overlay._sentry_btn.styleSheet())
 
         # 4. Focus active (cyan FOC countdown)
         overlay.update_sentry_indicator(

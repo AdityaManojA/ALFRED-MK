@@ -33,7 +33,7 @@ class TestIntentRouter(unittest.TestCase):
     def test_fast_path_entity_extraction(self):
         match = self.router.route("search netflix for Interstellar")
         self.assertIsNotNone(match)
-        self.assertEqual(match.intent_name, "search_netflix")
+        self.assertEqual(match.intent_name, "search_streaming")
         self.assertEqual(match.entities.get("query"), "interstellar")
 
     def test_lru_cache_hit(self):
