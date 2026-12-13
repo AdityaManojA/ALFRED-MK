@@ -590,6 +590,11 @@ class Bridge:
             log.error("ALFRED: %s", e)
             await self._mic_off()
             await self.send("error", {"text": f"ALFRED: {e}", "code": "alfred-unreachable"})
+            # After an error the Echo starts no new wake stream, so nothing was heard again until
+            # a restart. A fresh link (run-satellite) always brings it back
+            if self.writer is not None:
+                log.info("Reconnecting to the Echo so it listens for 'Alfred' again")
+                self.writer.close()
         finally:
             if self.cut_in and self.barge_prefix is None and self.writer is not None:
                 try:                            # the request's stream was kept open: end it now
