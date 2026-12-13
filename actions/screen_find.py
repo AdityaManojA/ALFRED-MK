@@ -419,10 +419,11 @@ def _gemini_grounding(
         pil_image.save(buf, format="JPEG", quality=85)
         image_bytes = buf.getvalue()
 
+        # Gemini points on a 0-1000 grid, [y, x]. Asked for raw pixels of a 4K screenshot it
+        # answered far off (a notification link "found" in the taskbar corner).
         prompt = (
-            f"This is a {screen_w}x{screen_h} screenshot. Locate the UI element or label: '{target}'. "
-            f"Reply ONLY with the center coordinates in exact format: x,y "
-            f"If not found, reply: NOT_FOUND"
+            f"Locate the UI element or label: '{target}'. Reply ONLY with its center as "
+            f"[y, x], both normalized to 0-1000. If not found, reply: NOT_FOUND"
         )
 
         response = gemini.call(
@@ -438,12 +439,11 @@ def _gemini_grounding(
         if "NOT_FOUND" in text.upper():
             return None
 
-        match = re.search(r"(\d+)\s*,\s*(\d+)", text)
+        match = re.search(r"(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", text)
         if match:
-            px, py = int(match.group(1)), int(match.group(2))
-            norm_x = round(float(px / screen_w), 4)
-            norm_y = round(float(py / screen_h), 4)
-            return norm_x, norm_y
+            gy, gx = float(match.group(1)), float(match.group(2))
+            if 0.0 <= gx <= 1000.0 and 0.0 <= gy <= 1000.0:
+                return round(gx / 1000.0, 4), round(gy / 1000.0, 4)
     except Exception as e:
         print(f"{_RED}[screen]{_RESET} Gemini grounding fallback error: {e}")
 

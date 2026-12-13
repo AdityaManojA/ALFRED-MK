@@ -28,8 +28,10 @@ class WindowsSuppressor(Suppressor):
 
     def enumerate_players(self) -> list[Any]:
         """Return handles for playing SMTC sessions, falling back to pycaw audio sessions."""
-        handles = self._smtc_sessions()
-        return handles or self._pycaw_sessions()
+        # SMTC only. The pycaw fallback set EVERY other app to volume 0 (not just players), and
+        # each sweep made new handles, so the second sweep saved 0 as the "original" and
+        # resume restored 0: Brave and others were left permanently silent.
+        return self._smtc_sessions()
 
     def _smtc_sessions(self) -> list[Any]:
         """Return handles for currently playing SMTC sessions, excluding this app; empty list on error."""

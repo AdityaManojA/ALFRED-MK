@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import base64
 import json
+
+from memory.config_manager import atomic_write
 import logging
 import os
 import re
@@ -267,7 +269,7 @@ class SpotifyClient:
                     cfg["spotify_access_token"] = self._access_token
                 if self._refresh_token:
                     cfg["spotify_refresh_token"] = self._refresh_token
-                API_CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+                atomic_write(API_CONFIG_PATH, json.dumps(cfg, indent=4))
         except Exception as e:
             logger.debug(f"Failed to persist tokens to {API_CONFIG_PATH}: {e}")
 
@@ -1199,7 +1201,7 @@ def authorize_user(port: int = 8888) -> bool:
                 cfg["spotify_refresh_token"] = refresh_token
                 if access_token:
                     cfg["spotify_access_token"] = access_token
-                API_CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+                atomic_write(API_CONFIG_PATH, json.dumps(cfg, indent=4))
                 print("\n[Spotify] Authorization successful!")
                 print("[Spotify] spotify_refresh_token has been saved to config/api_keys.json.")
                 print("[Spotify] Direct Web API playback is now active!\n")

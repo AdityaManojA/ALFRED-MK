@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 def get_base_dir() -> Path:
@@ -68,9 +69,25 @@ def _plugin_settings_state(data: dict) -> tuple[object, object]:
     return data.get("plugins_enabled"), data.get("plugin_config")
 
 
+def atomic_write(path: Path, text: str) -> None:
+    """Replace the file in one step. write_text truncates first, so a reader in the same
+    moment (ALFRED's connect reads the key at startup) saw an empty file and no API key,
+    and a crash mid-write lost every key."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows: another process has it open for a moment
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
 def _write_config_unlocked(data: dict, previous: dict, *, indent: int = 4) -> None:
     global _CONFIG_CACHE, _CONFIG_SIGNATURE, _PLUGIN_SETTINGS_REVISION
-    CONFIG_FILE.write_text(json.dumps(data, indent=indent), encoding="utf-8")
+    atomic_write(CONFIG_FILE, json.dumps(data, indent=indent))
     _CONFIG_CACHE = copy.deepcopy(data)
     _CONFIG_SIGNATURE = _config_signature_unlocked()
     if _plugin_settings_state(previous) != _plugin_settings_state(data):
