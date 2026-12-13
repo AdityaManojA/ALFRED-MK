@@ -19,6 +19,7 @@ Usage pattern:
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 import sys
 
@@ -91,10 +92,12 @@ def extract_stream_url(watch_url: str) -> tuple[str, str | None]:
         result = subprocess.run(
             [
                 sys.executable, "-m", "yt_dlp",
-                "--extractor-args", "youtube:player_client=android,ios,web",
+                # no player_client override: android/ios/web now get only storyboards; yt-dlp's default works
                 "--get-url",
                 "--format", YTDLP_FORMAT,
-                "--no-playlist",
+                "--no-playlist", "--no-update",
+                # YouTube needs a JS runtime now; yt-dlp only looks for deno by default
+                *(["--js-runtimes", "node"] if shutil.which("node") else []),
                 watch_url,
             ],
             capture_output=True,
@@ -103,7 +106,9 @@ def extract_stream_url(watch_url: str) -> tuple[str, str | None]:
             env=env,
         )
         if result.returncode != 0:
-            err = (result.stderr or "unknown error").strip()[:120]
+            # the ERROR line, not the first WARNING (which hid the real cause)
+            lines = (result.stderr or "").strip().splitlines()
+            err = next((l for l in reversed(lines) if l.startswith("ERROR")), lines[-1] if lines else "unknown error")[:200]
             raise YouTubeResolveError(f"yt-dlp error: {err}")
 
         urls = [line.strip() for line in result.stdout.strip().splitlines() if line.strip()]

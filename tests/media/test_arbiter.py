@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+import core.media.arbiter as arbiter_mod
 from core.media.arbiter import AudioSource, MediaArbiter
 
 
@@ -41,7 +44,8 @@ class TestMediaArbiter(unittest.TestCase):
         arbiter.release(AudioSource.APP_PLAYER)
         self.assertFalse(arbiter.state.app_playing)
 
-    def test_app_player_claim_suppresses_external_player(self):
+    @patch.object(arbiter_mod, "_suppression_enabled", return_value=True)  # off by default
+    def test_app_player_claim_suppresses_external_player(self, _on):
         suppressor = _FakeSuppressor()
         arbiter = MediaArbiter(suppressor=suppressor)
         arbiter.claim(AudioSource.APP_PLAYER)
@@ -54,7 +58,8 @@ class TestMediaArbiter(unittest.TestCase):
         self.assertTrue(arbiter.state.external_suppressed)
         self.assertEqual(arbiter.state.suppressed_count, 1)
 
-    def test_app_player_release_resumes_external_player(self):
+    @patch.object(arbiter_mod, "_suppression_enabled", return_value=True)  # off by default
+    def test_app_player_release_resumes_external_player(self, _on):
         suppressor = _FakeSuppressor()
         arbiter = MediaArbiter(suppressor=suppressor)
         arbiter.claim(AudioSource.APP_PLAYER)

@@ -17,6 +17,16 @@ RESUME_EXTERNAL_ON_STOP = True
 SPEAK_ON_SUPPRESS = True
 
 
+def _suppression_enabled() -> bool:
+    """Pausing other apps' media while ALFRED's own player runs: off unless
+    "suppress_other_media" is true in api_keys.json. ALFRED leaves other apps alone."""
+    try:
+        from memory.config_manager import load_api_keys
+        return bool(load_api_keys().get("suppress_other_media", False))
+    except Exception:
+        return False
+
+
 class AudioSource(Enum):
     """Sources that can claim audio output."""
     APP_PLAYER = auto()
@@ -70,7 +80,7 @@ class MediaArbiter(QObject):
             if source in self._claims:
                 return self._state
             self._claims.add(source)
-            if source is AudioSource.APP_PLAYER:
+            if source is AudioSource.APP_PLAYER and _suppression_enabled():
                 self._start_suppression_locked()
             self._rebuild_state_locked()
             return self._state

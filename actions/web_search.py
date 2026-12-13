@@ -186,7 +186,8 @@ def _format_ddg(query: str, results: list[dict]) -> str:
     for i, r in enumerate(results, 1):
         if r.get("title"):   lines.append(f"{i}. {r['title']}")
         if r.get("snippet"): lines.append(f"   {r['snippet']}")
-        if r.get("url"):     lines.append(f"   Source: {r['url']}")
+        if str(r.get("url", "")).startswith("http"):  # DDG sometimes hands back a relative /go/ redirect
+            lines.append(f"   Source: {r['url']}")
         lines.append("")
     return "\n".join(lines).strip()
 
@@ -205,7 +206,7 @@ def _format_news(query: str, results: list[dict]) -> str:
         lines.append(f"{i}. {title}{src}")
         if r.get("snippet"):
             lines.append(f"   {r['snippet'][:140]}")
-        if r.get("url"):
+        if str(r.get("url", "")).startswith("http"):
             lines.append(f"   {r['url']}")
         lines.append("")
     return "\n".join(lines).strip()

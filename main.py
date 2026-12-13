@@ -1057,6 +1057,11 @@ class AlfredLive:
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
+        try:  # volumes a killed previous run left lowered
+            from core.audio_ducker import restore_leftover_volumes_soon
+            restore_leftover_volumes_soon()
+        except Exception:
+            pass
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
@@ -2495,6 +2500,14 @@ class AlfredLive:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
 
+        # These tools report what they started, not what happened: ALFRED said "Playing" and
+        # "It's open" when the video failed and the click missed
+        if name == "hud_video" and str(result).startswith("Playing "):
+            result = (f"{result} (Still loading: say you are starting it, not that it is "
+                      "playing. You will be told if it fails.)")
+        elif name == "computer_control" and str(result).startswith("Clicked "):
+            result = (f"{result} (The click was sent; you have not seen what happened. Do not "
+                      "say it opened or worked. Look at the screen first if asked.)")
         _tlog("ALFRED", "out", f"{name} → {str(result)[:80]}", self._dashboard)
 
         # Notify dashboard / phone if a screenshot was produced
