@@ -189,6 +189,19 @@ def alfred_detector(on_detect):
     from types import SimpleNamespace
     from core.wake_word import WakeWordDetector, _get_whisper_verifier, _is_alfred_wake_phrase
 
+    whisper: list = []
+
+    def _echo_whisper():
+        """base.en for the Echo (~0.8 s, only on the model's candidates); ALFRED's tiny.en if it won't load."""
+        if not whisper:
+            try:
+                from faster_whisper import WhisperModel
+                whisper.append(WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=4))
+            except Exception as e:
+                log.warning("base.en unavailable (%s): using tiny.en", e)
+                whisper.append(_get_whisper_verifier())
+        return whisper[0]
+
     class SaidAlfred:
         """In place of the speaker check: Whisper must hear "Alfred" in the candidate. The model's
         loose threshold (tuned for the PC mic) alone woke the Echo on its own reply's tail."""
@@ -202,11 +215,15 @@ def alfred_detector(on_detect):
                 return SimpleNamespace(is_match=False, matched_user="echo", score=0.0, threshold=1.0,
                                        reject_reason="same sentence as the last rejected candidate")
             text = ""
-            vm = _get_whisper_verifier()
+            vm = _echo_whisper()
             if vm is not None:
+                # biased to the name: on 289 recorded "Alfred"s at Echo-like level, tiny.en with a
+                # plain prompt passed 27 of 73 candidates, base.en with hotwords 68, at 1 false wake in 70
                 segs, _ = vm.transcribe(np.asarray(cand.audio_pcm, dtype=np.float32) / 32768.0,
                                         language="en", beam_size=1, temperature=0.0,
-                                        initial_prompt="Alfred.", vad_filter=False)
+                                        initial_prompt="Hey Alfred.", hotwords="Alfred",
+                                        condition_on_previous_text=False, max_new_tokens=12,
+                                        vad_filter=False)
                 text = " ".join(s.text for s in segs).strip()
             ok = _is_alfred_wake_phrase(text)
             if not ok:
@@ -223,6 +240,7 @@ def alfred_detector(on_detect):
     det._verify_burst_async = lambda *a, **k: None
     if not det.start():
         sys.exit("ALFRED's wake word model would not load")
+    _echo_whisper()                     # load now, not on the first "Alfred"
     return det, np
 
 
@@ -250,6 +268,7 @@ class Bridge:
         # first `after_reply` s needs no wake word (no -D needed, unlike --follow-up with "Alexa")
         self.after_reply = follow_up if wake == "alfred" else 0.0
         self.follow_until = 0.0         # speech before this starts a request
+        self.typed_until = 0.0          # the Echo is saying a reply to a typed question until then
         self.recent: collections.deque = collections.deque(maxlen=8)   # ~0.5 s before speech began
         self.loud = 0                   # chunks in a row above the room's level
         self.floor = 0.0                # the room's level (peak), between requests
@@ -273,6 +292,7 @@ class Bridge:
         await self.writer.drain()
 
     async def run_forever(self) -> None:
+        asyncio.ensure_future(self.typed_replies())
         while True:
             try:
                 await self.serve_echo()
@@ -280,9 +300,46 @@ class Bridge:
                 log.warning("Echo link: %s; again in 5 s", e)
             await asyncio.sleep(5)
 
+    async def typed_replies(self) -> None:
+        """Say on the Echo what ALFRED answers to questions typed in its window. ALFRED sends
+        those on /ws/audio_out only while no request of ours is connected, so the two never mix."""
+        url = ws_url(self.alfred, self.device_token).replace("/ws/audio?", "/ws/audio_out?")
+        while True:
+            try:
+                async with ws_connect(url, ssl=_ssl_for(self.alfred), max_size=None,
+                                      ping_interval=20) as ws:
+                    log.info("Replies to typed questions will play here")
+                    stream_open, play_end = False, 0.0
+                    while True:
+                        msg = await ws.recv()
+                        busy = self.writer is None or (self.request and not self.request.done())
+                        if isinstance(msg, (bytes, bytearray)):
+                            if busy:
+                                continue
+                            if not stream_open:
+                                log.info("Saying a reply to a typed question")
+                                self.typed_until = float("inf")     # its own voice is no wake word
+                                self.played.clear()
+                                await self.send("audio-start", {"rate": REPLY_RATE, "width": 2, "channels": 1})
+                                stream_open = True
+                            await self.send("audio-chunk", {"rate": REPLY_RATE, "width": 2, "channels": 1},
+                                            bytes(msg))
+                            play_end = max(play_end, time.monotonic()) + len(msg) / (2 * REPLY_RATE)
+                        elif stream_open and '"turn_end"' in msg:
+                            stream_open = False
+                            await self._end_reply()
+                            self.typed_until = max(play_end, time.monotonic()) + PLAY_MARGIN_S
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.debug("typed-reply link: %s", e)
+            await asyncio.sleep(5)
+
     def _woke(self) -> None:
         """ALFRED's detector heard "Alfred" in the Echo's stream: the Echo's wake, then the request."""
         if not self.wake_armed or (self.request and not self.request.done()):
+            return
+        if time.monotonic() < self.typed_until:  # the Echo saying a typed reply that names ALFRED
             return
         log.info("Heard 'Alfred'")
         self._start_request()

@@ -2117,6 +2117,12 @@ class AlfredLive:
                 "hour, and do not tell the user to rest, sleep, take a break or look after "
                 "their health unless they ask.\n"
             )
+        # Asked to do something, it did it, then said more ("was there anything else?")
+        time_ctx += (
+            "When you carry out a request, confirm it in one short sentence, then stop. Do not "
+            "ask whether anything else is needed, do not add remarks, and say nothing more "
+            "about it unless the user speaks again.\n"
+        )
         time_ctx += "\n"
 
         # Identity injection — overrides any hardcoded name in prompt.txt
@@ -2613,13 +2619,18 @@ class AlfredLive:
         """The Echo bridge says the user stopped talking. Gemini usually answers
         then; if proactive audio stays quiet (it may judge speech after "Alexa"
         not meant for ALFRED), ask it to answer: the wake word said it was."""
-        await asyncio.sleep(1.5)
+        # 3 s, not 1.5: a request that runs a tool (Spotify, a search) often takes longer to
+        # start, and the nudge then got a second, made-up reply after the real one
+        await asyncio.sleep(3.0)
         if getattr(self, "_model_active_at", 0.0) >= ended or self.session is None:
+            return
+        if getattr(self, "_is_speaking", False):
             return
         try:
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text":
-                    "(I said that to you through the Echo speaker. Answer it.)"}]},
+                    "(I said that to you through the Echo speaker. Answer it, unless you "
+                    "already did: then say nothing.)"}]},
                 turn_complete=True)
         except Exception as e:
             print(f"[Echo] answer nudge not sent: {e}")
@@ -2847,7 +2858,9 @@ class AlfredLive:
                                 _tlog("ALFRED", "link", "Session resumption armed", self._dashboard)
                             self._resume_handle = _sru.new_handle
 
-                    if response.data or response.tool_call:
+                    _sc = getattr(response, "server_content", None)
+                    if response.data or response.tool_call or (_sc is not None and (
+                            getattr(_sc, "model_turn", None) or getattr(_sc, "output_transcription", None))):
                         self._model_active_at = time.monotonic()   # see _echo_end_of_speech
                     if response.data:
                         if self._interrupted:

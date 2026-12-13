@@ -924,7 +924,7 @@ class C:
 # sat side by side. tech_font and mono_font are kept as names (77 and 43 callers) and now
 # return the same system font as ui_font.
 _UI_FONT_FAMILIES = (
-    "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue",
+    "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue",
     "Noto Sans", "Arial", "sans-serif"
 )
 UI_SIZE_SMALL, UI_SIZE_BODY, UI_SIZE_CAPTION = 8.5, 10.0, 13.0
@@ -941,6 +941,15 @@ def _ui_size(size: float) -> float:
     return float(size)
 
 
+def load_bundled_fonts() -> None:
+    """Register assets/fonts (Plus Jakarta Sans, OFL) with Qt, so the UI font needs no install."""
+    from PyQt6.QtGui import QFontDatabase
+    for ttf in (Path(__file__).resolve().parent / "assets" / "fonts").glob("*.ttf"):
+        if QFontDatabase.addApplicationFont(str(ttf)) < 0:
+            print(f"[UI] font not loaded: {ttf.name}")
+    ui_font.cache_clear()
+
+
 @functools.lru_cache(maxsize=64)
 def ui_font(size: int | float, weight: QFont.Weight = QFont.Weight.Normal, letter_spacing: float | None = None) -> QFont:
     """The interface font: one family, sizes snapped to small / body / caption.
@@ -955,7 +964,7 @@ def ui_font(size: int | float, weight: QFont.Weight = QFont.Weight.Normal, lette
 
 tech_font = ui_font
 mono_font = ui_font
-UI_FONT_CSS = "'Segoe UI Variable Text', 'Segoe UI', 'SF Pro Text', 'Inter', sans-serif"
+UI_FONT_CSS = "'Plus Jakarta Sans', 'Segoe UI Variable Text', 'Segoe UI', 'SF Pro Text', 'Inter', sans-serif"
 
 assert _ui_size(6) == _ui_size(8) == UI_SIZE_SMALL and _ui_size(9) == _ui_size(11) == UI_SIZE_BODY
 assert _ui_size(12) == UI_SIZE_CAPTION and _ui_size(48) == 48
@@ -4980,7 +4989,7 @@ class BatGlobeOrb(QWidget):
                 border: 1px solid rgba(0, 240, 255, 0.4);
                 border-radius: 4px;
                 padding: 4px;
-                font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+                font-family: 'Plus Jakarta Sans', 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
                 font-size: 11px;
             }
             QMenu::item {
@@ -7201,8 +7210,8 @@ class ReactiveMicButton(QPushButton):
         inset = 2.0 + (1.0 - self._react_level) * 1.5
         p.drawRoundedRect(
             QRectF(inset, inset, self.width() - inset * 2, self.height() - inset * 2),
-            2.0,
-            2.0,
+            10.0 - inset,
+            10.0 - inset,
         )
         p.end()
 
@@ -8445,7 +8454,7 @@ class MainWindow(QMainWindow):
                 background: transparent;
                 color: {C.TEXT_MED};
                 border: none;
-                border-radius: 4px;
+                border-radius: 10px;
                 padding: 0 10px;
             }}
             QPushButton:hover {{ background: {C.PANEL2}; color: {C.TEXT_BRIGHT}; }}
@@ -8839,7 +8848,7 @@ class MainWindow(QMainWindow):
         bar.setObjectName("alfredInput")
         bar.setFixedHeight(42)
         bar.setStyleSheet(
-            f"QFrame#alfredInput {{ background: {self._bg_css(0.55, C.PANEL2)}; border: 1px solid {C.BORDER_A}; border-radius: 4px; }}"
+            f"QFrame#alfredInput {{ background: {self._bg_css(0.55, C.PANEL2)}; border: 1px solid {C.BORDER_A}; border-radius: 16px; }}"
         )
         row = QHBoxLayout(bar)
         row.setContentsMargins(6, 5, 6, 5)
@@ -8894,7 +8903,7 @@ class MainWindow(QMainWindow):
                 background: {C.PRI};
                 color: {C.DARK};
                 border: none;
-                border-radius: 4px;
+                border-radius: 10px;
                 padding: 0 14px;
             }}
             QPushButton:hover {{ background: {C.TEXT_BRIGHT}; }}
@@ -9137,7 +9146,7 @@ class MainWindow(QMainWindow):
         w.setStyleSheet(f"""
             QWidget#ContentPanel {{
                 background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
-                border-top: 1px solid rgba(0, 240, 255, 0.20);
+                border-top: 1px solid {C.BORDER};
             }}
         """)
         w.hide()
@@ -9363,7 +9372,7 @@ class MainWindow(QMainWindow):
         w.setStyleSheet(f"""
             QWidget#QuizPanel {{
                 background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
-                border-top: 1px solid rgba(0, 240, 255, 0.20);
+                border-top: 1px solid {C.BORDER};
             }}
         """)
         w.hide()
@@ -10741,7 +10750,7 @@ class MainWindow(QMainWindow):
                 background: transparent;
                 color: {col};
                 border: none;
-                border-radius: 4px;
+                border-radius: 10px;
                 padding: 0 10px;
             }}
             QPushButton:hover {{ background: {C.PANEL}; }}
@@ -11305,6 +11314,7 @@ class AlfredUI:
             except Exception:
                 pass
         self._app = QApplication.instance() or QApplication(sys.argv)
+        load_bundled_fonts()
         if sys.platform == "darwin":
             self._app.setApplicationName("ALFRED")
             self._app.setApplicationDisplayName("ALFRED Mark-V")

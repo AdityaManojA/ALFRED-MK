@@ -828,6 +828,10 @@ class WakeWordDetector:
         peak_score_window = 0.0
         rms_window = []
         consecutive_hits = 0  # frames consecutively above threshold (acoustic gate)
+        # Loudness of the last ~1.5 s (openWakeWord's own window). Its score peaks 0.2-0.6 s
+        # AFTER the word, when the current frame is already silent: gating on that frame's RMS
+        # dropped most real "Alfred"s in a quiet room (18 of 289 recorded samples got through).
+        recent_rms = collections.deque(maxlen=19)
 
         # Speech burst tracking for hybrid verifier
         noise_floor = 110.0
@@ -910,7 +914,8 @@ class WakeWordDetector:
                     # brief noise spike is rejected; a real utterance sustains the score.
                     min_acoustic_rms = self._energy_threshold if self._energy_threshold > 0.0 else 50.0
                     is_mock = hasattr(self._model, "_mock_return_value") or hasattr(self._model, "mock_calls")
-                    if score >= self._threshold and (rms >= min_acoustic_rms or is_mock):
+                    recent_rms.append(rms)
+                    if score >= self._threshold and (max(recent_rms) >= min_acoustic_rms or is_mock):
                         consecutive_hits += 1
                     else:
                         consecutive_hits = 0
@@ -928,15 +933,15 @@ class WakeWordDetector:
                         silence_count = 0
                         accum_buf.clear()
 
-                        # Extract time-aligned utterance from ring buffer (1.2s pre-roll + 0.3s post-roll)
-                        candidate_audio = self._ring_buffer.get_slice(start_ts=feed_ts - 1.2, end_ts=feed_ts + 0.3)
+                        # Extract time-aligned utterance (2.0 s pre-roll: the score peaks after the word ends)
+                        candidate_audio = self._ring_buffer.get_slice(start_ts=feed_ts - 2.0, end_ts=feed_ts + 0.3)
                         if len(candidate_audio) < int(SAMPLE_RATE * 0.4):
-                            candidate_audio = self._ring_buffer.get_recent(duration_s=1.5)
+                            candidate_audio = self._ring_buffer.get_recent(duration_s=2.3)
 
                         candidate = WakeCandidateAudio(
                             audio_pcm=candidate_audio,
                             sample_rate=SAMPLE_RATE,
-                            start_ts=feed_ts - 1.2,
+                            start_ts=feed_ts - 2.0,
                             end_ts=feed_ts + 0.3,
                             confidence=score,
                             source="acoustic",

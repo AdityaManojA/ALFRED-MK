@@ -27,7 +27,7 @@ async def run(burst, live, speed=1.0):
             q.put_nowait(c); await asyncio.sleep(0.064 / speed)
     f = asyncio.create_task(feed())
     await asyncio.wait_for(b._pump_mic(q, ws), 15); f.cancel()
-    assert ws.sent[-1] == json.dumps({"type": "end_of_speech"})
+    assert json.loads(ws.sent[-1])["type"] == "end_of_speech"
     audio = b"".join(x for x in ws.sent if isinstance(x, bytes))
     a = len(audio) / 32000
     assert eb.peak(audio) < 7000, "wake word was forwarded"
@@ -74,7 +74,7 @@ async def follow(during_reply, after, window=1.0):
     got = await asyncio.wait_for(b._follow_up_question(q, ws, play_end), 15); f.cancel()
     return got, b"".join(x for x in ws.sent if isinstance(x, bytes)), ws.sent
 got, au, sent = asyncio.run(follow(tone(0.5, 7777), tone(0.3, 10) + Q + END))
-assert got and sent[-1] == json.dumps({"type": "end_of_speech"}) and eb.peak(au) < 7000 and 1.2 < len(au) / 32000 < 2.5
+assert got and json.loads(sent[-1])["type"] == "end_of_speech" and eb.peak(au) < 7000 and 1.2 < len(au) / 32000 < 2.5
 got, au, sent = asyncio.run(follow(tone(0.5, 7777), tone(3, 10)))
 assert not got and not sent
 print("question-detection self-check OK")
