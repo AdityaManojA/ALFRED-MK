@@ -11,6 +11,8 @@ Features:
 from __future__ import annotations
 
 import json
+
+from memory.config_manager import atomic_write
 import re
 import threading
 from typing import Optional
@@ -1356,7 +1358,7 @@ class SetupApiModal(QDialog):
                         cfg["google_workspace_client_id"] = cid
                     if csecret:
                         cfg["google_workspace_client_secret"] = csecret
-                    API_CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+                    atomic_write(API_CONFIG_PATH, json.dumps(cfg, indent=4))
             except Exception:
                 pass
             from core.apis.oauth import GoogleOAuthFlow
@@ -1445,7 +1447,7 @@ class SetupApiModal(QDialog):
                             cfg["google_workspace_client_id"] = fields["client_id"]
                         if fields.get("client_secret"):
                             cfg["google_workspace_client_secret"] = fields["client_secret"]
-                        API_CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+                        atomic_write(API_CONFIG_PATH, json.dumps(cfg, indent=4))
                 except Exception:
                     pass
             elif ok and bid == "spotify":
@@ -1457,7 +1459,7 @@ class SetupApiModal(QDialog):
                             cfg["spotify_client_id"] = fields["client_id"]
                         if fields.get("client_secret"):
                             cfg["spotify_client_secret"] = fields["client_secret"]
-                        API_CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+                        atomic_write(API_CONFIG_PATH, json.dumps(cfg, indent=4))
                 except Exception:
                     pass
             elif ok and bid == "gmail":

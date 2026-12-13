@@ -3,6 +3,7 @@ tests/test_linux_hud_drag.py — Tests for cross-platform drag handler, Linux HU
 """
 
 import json
+import sys
 import os
 import tempfile
 import unittest
@@ -200,8 +201,10 @@ class TestWidgetWindowProperties(unittest.TestCase):
         # Must have Frameless and StaysOnTop
         self.assertTrue(bool(flags & Qt.WindowType.FramelessWindowHint))
         self.assertTrue(bool(flags & Qt.WindowType.WindowStaysOnTopHint))
-        # Must NOT be Tool window type (Linux compositors demote or hide Tool windows)
-        self.assertFalse((flags & Qt.WindowType.WindowType_Mask) == Qt.WindowType.Tool)
+        # Tool on Windows only (keeps it off the taskbar, so ALFRED has one entry); never on
+        # Linux, where compositors demote or hide Tool windows
+        is_tool = (flags & Qt.WindowType.WindowType_Mask) == Qt.WindowType.Tool
+        self.assertEqual(is_tool, sys.platform == "win32")
         # Fixed size 420x230
         self.assertEqual(overlay.width(), 420)
         self.assertEqual(overlay.height(), 230)
@@ -217,8 +220,10 @@ class TestWidgetWindowProperties(unittest.TestCase):
         # Must have Frameless and StaysOnTop
         self.assertTrue(bool(flags & Qt.WindowType.FramelessWindowHint))
         self.assertTrue(bool(flags & Qt.WindowType.WindowStaysOnTopHint))
-        # Must NOT be Tool window type
-        self.assertFalse((flags & Qt.WindowType.WindowType_Mask) == Qt.WindowType.Tool)
+        # Tool on Windows only (keeps it off the taskbar, so ALFRED has one entry); never on
+        # Linux, where compositors demote or hide Tool windows
+        is_tool = (flags & Qt.WindowType.WindowType_Mask) == Qt.WindowType.Tool
+        self.assertEqual(is_tool, sys.platform == "win32")
         # Fixed size 260x260
         self.assertEqual(orb.width(), 260)
         self.assertEqual(orb.height(), 260)

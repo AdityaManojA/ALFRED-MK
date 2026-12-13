@@ -647,8 +647,8 @@ WATCHTOWER = ThemeDefinition(
 )
 
 # ── 11. GRAYSCALE (black, dark black, grays and white) ───────────────────────
-# Batcave wording and visuals; only the colours change. Red is kept, muted, for
-# errors so a failure still stands out.
+# Batcave wording and visuals; only the colours change. No hue at all, errors
+# included: they show in a lighter gray than ordinary log text.
 GRAYSCALE = ThemeDefinition(
     id="grayscale",
     display_name="GRAYSCALE",
@@ -669,9 +669,9 @@ GRAYSCALE = ThemeDefinition(
         acc2="#b3b3b3",
         green="#e6e6e6",
         green_d="#7a7a7a",
-        red="#c25450",
+        red="#bdbdbd",
         muted="#666666",
-        muted_c="#c25450",
+        muted_c="#bdbdbd",
         text="#e8e8e8",
         text_dim="#6e6e6e",
         text_med="#a6a6a6",

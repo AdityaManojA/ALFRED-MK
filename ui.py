@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import functools
 import json
@@ -931,71 +931,49 @@ class C:
     BAR_BG      = "#0f1824"       # Metric meter channel track
 
 
-# Monospaced Retro-Futuristic Terminal Typography (OCR / CRT Matrix / Cascadia)
-_TECH_FONT_FAMILIES = (
-    "JetBrains Mono", "Fira Code", "Consolas", "Courier New",
-    "Cascadia Code", "SF Mono", "monospace"
-)
-_MONO_FONT_FAMILIES = (
-    "JetBrains Mono", "Fira Code", "Consolas", "Courier New",
-    "Cascadia Code", "SF Mono", "monospace"
-)
-
-
-@functools.lru_cache(maxsize=128)
-def tech_font(size: int | float, weight: QFont.Weight = QFont.Weight.Normal, letter_spacing: float | None = None) -> QFont:
-    f = QFont()
-    f.setFamilies(list(_TECH_FONT_FAMILIES))
-    if isinstance(size, float):
-        f.setPointSizeF(size)
-    else:
-        f.setPointSize(int(size))
-    f.setWeight(weight)
-    f.setStyleHint(QFont.StyleHint.Monospace)
-    if letter_spacing is not None:
-        spacing = letter_spacing / 50.0 if letter_spacing > 5.0 else letter_spacing
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
-    return f
-
-
-@functools.lru_cache(maxsize=128)
-def mono_font(size: int | float, weight: QFont.Weight = QFont.Weight.Normal, letter_spacing: float | None = None) -> QFont:
-    f = QFont()
-    f.setFamilies(list(_MONO_FONT_FAMILIES))
-    if isinstance(size, float):
-        f.setPointSizeF(size)
-    else:
-        f.setPointSize(int(size))
-    f.setWeight(weight)
-    f.setStyleHint(QFont.StyleHint.Monospace)
-    if letter_spacing is not None:
-        spacing = letter_spacing / 50.0 if letter_spacing > 5.0 else letter_spacing
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
-    return f
-
-
-HOVER_HELP_DELAY_MS: int = 600
-
-
+# One typeface and three sizes for the whole interface. The panels used to be in a monospace
+# font at 6-9 pt and the transcript in a sans at 9-13 pt, so two families at mismatched sizes
+# sat side by side. tech_font and mono_font are kept as names (77 and 43 callers) and now
+# return the same system font as ui_font.
 _UI_FONT_FAMILIES = (
-    "Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Noto Sans", "Arial", "sans-serif"
+    "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue",
+    "Noto Sans", "Arial", "sans-serif"
 )
+UI_SIZE_SMALL, UI_SIZE_BODY, UI_SIZE_CAPTION = 8.5, 10.0, 13.0
+
+
+def _ui_size(size: float) -> float:
+    """Snap a requested size onto the three-step scale; very large glyphs (icons, keys) keep theirs."""
+    if size <= 8.5:
+        return UI_SIZE_SMALL
+    if size <= 11:
+        return UI_SIZE_BODY
+    if size <= 14:
+        return UI_SIZE_CAPTION
+    return float(size)
 
 
 @functools.lru_cache(maxsize=64)
 def ui_font(size: int | float, weight: QFont.Weight = QFont.Weight.Normal, letter_spacing: float | None = None) -> QFont:
-    """Proportional interface font for the main window's labels, buttons and transcript."""
+    """The interface font: one family, sizes snapped to small / body / caption.
+    letter_spacing is accepted for old callers and ignored: tracked capitals read as a second typeface."""
     f = QFont()
     f.setFamilies(list(_UI_FONT_FAMILIES))
-    if isinstance(size, float):
-        f.setPointSizeF(size)
-    else:
-        f.setPointSize(int(size))
+    f.setPointSizeF(_ui_size(size))
     f.setWeight(weight)
     f.setStyleHint(QFont.StyleHint.SansSerif)
-    if letter_spacing is not None:
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, letter_spacing)
     return f
+
+
+tech_font = ui_font
+mono_font = ui_font
+UI_FONT_CSS = "'Segoe UI Variable Text', 'Segoe UI', 'SF Pro Text', 'Inter', sans-serif"
+
+assert _ui_size(6) == _ui_size(8) == UI_SIZE_SMALL and _ui_size(9) == _ui_size(11) == UI_SIZE_BODY
+assert _ui_size(12) == UI_SIZE_CAPTION and _ui_size(48) == 48
+
+
+HOVER_HELP_DELAY_MS: int = 600
 
 
 class TacticalInWindowTooltip(QFrame):
@@ -3589,18 +3567,19 @@ class MetricBar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
 
-        # Apple iOS Glass Card backplate with Stark holographic tint
+        # Card backplate in the theme's panel colours (it used to be a fixed navy and cyan,
+        # which showed through every theme, grayscale included)
         card_rect = QRectF(1, 1, W - 2, H - 2)
         card_grad = QLinearGradient(0, 0, 0, H)
         card_grad.setColorAt(0.0, QColor(255, 255, 255, 12))
-        card_grad.setColorAt(0.15, QColor(7, 22, 38, 210))
-        card_grad.setColorAt(1.0, QColor(3, 12, 22, 230))
+        card_grad.setColorAt(0.15, qcol(C.PANEL2, 210))
+        card_grad.setColorAt(1.0, qcol(C.PANEL, 230))
         p.setBrush(QBrush(card_grad))
-        p.setPen(QPen(QColor(0, 240, 255, 38), 1))
+        p.setPen(QPen(qcol(C.BORDER_A, 200), 1))
         p.drawRoundedRect(card_rect, 8, 8)
 
-        # Subtle nano-tech corner light pip (top-left)
-        p.setPen(QPen(QColor(0, 240, 255, 120), 1))
+        # Corner light pip (top-left)
+        p.setPen(QPen(qcol(C.PRI_DIM, 160), 1))
         p.drawLine(QPointF(6, 2), QPointF(14, 2))
 
         bar_h   = 4.5
@@ -3610,13 +3589,13 @@ class MetricBar(QWidget):
         fill_w  = max(0.0, min(bar_w, bar_w * self._value / 100))
 
         # Pill Track background
-        p.setBrush(QBrush(QColor(2, 10, 18, 220)))
+        p.setBrush(QBrush(qcol(C.BAR_BG, 220)))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2.25, 2.25)
 
         if self._value > 85:
             bar_col = qcol(C.RED)
-            bar_col2 = qcol("#ff5577")
+            bar_col2 = qcol(C.RED)
         elif self._value > 65:
             bar_col = qcol(C.ACC)
             bar_col2 = qcol(C.ACC2)
@@ -3633,7 +3612,7 @@ class MetricBar(QWidget):
 
         # Label - Clean modern SF Pro typography
         p.setFont(tech_font(8, QFont.Weight.DemiBold, letter_spacing=0.8))
-        p.setPen(QPen(QColor(160, 220, 240), 1))
+        p.setPen(QPen(qcol(C.TEXT_MED), 1))
         p.drawText(QRectF(9, 4, 55, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
 
         # Numeric readout - crisp laser typography
@@ -4576,9 +4555,7 @@ class MinimizedHudOverlay(QWidget):
         header.addWidget(self._title)
         header.addStretch()
 
-        button_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
-        button_font.setPointSize(10)
-        button_font.setWeight(QFont.Weight.Bold)
+        button_font = QFont(ui_font(10, QFont.Weight.Bold))
 
         self._sentry_btn = QPushButton("S")
         self._sentry_btn.setObjectName("sentryButton")
@@ -5015,7 +4992,7 @@ class BatGlobeOrb(QWidget):
                 border: 1px solid rgba(0, 240, 255, 0.4);
                 border-radius: 4px;
                 padding: 4px;
-                font-family: 'JetBrains Mono', monospace;
+                font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
                 font-size: 11px;
             }
             QMenu::item {
@@ -5214,7 +5191,7 @@ class NotesTerminalWidget(QWidget):
         <html>
         <head>
         <style>
-            body {{ font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', 'Courier New', monospace; background: transparent; margin: 0; padding: 2px; }}
+            body {{ font-family: {UI_FONT_CSS}; background: transparent; margin: 0; padding: 2px; }}
             a {{ color: #00f0ff; text-decoration: underline; }}
             a:hover {{ color: #ffffff; text-decoration: none; }}
             pre {{ background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(0, 240, 255, 0.15); border-radius: 6px; padding: 8px; color: #a5f3fc; font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; font-size: 11px; white-space: pre-wrap; }}
@@ -7573,7 +7550,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid {C.BORDER_A};
                 border-radius: 4px;
                 padding: 5px 9px;
-                font-family: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', monospace;
+                font-family: {UI_FONT_CSS};
                 font-size: 11px;
             }}
         """)
@@ -9298,7 +9275,7 @@ class MainWindow(QMainWindow):
     def _show_review(self, title: str, summary: str, findings, unclear):
         """Slot — Qt main thread. Lays a document review into the content panel."""
         e = self._esc
-        parts = [f'<div style="color:{C.TEXT}; font-family:\'JetBrains Mono\', \'Fira Code\', \'SF Pro Display\', \'SF Pro Text\', \'-apple-system\', \'Segoe UI\', sans-serif; font-size:12px; line-height:1.6;">']
+        parts = [f'<div style="color:{C.TEXT}; font-family:{UI_FONT_CSS}; font-size:12px; line-height:1.6;">']
 
         if summary:
             parts.append(
@@ -10847,7 +10824,7 @@ class MainWindow(QMainWindow):
             }}
             QMenu::item {{
                 padding: 6px 20px 6px 12px;
-                font-family: 'JetBrains Mono', 'Consolas', monospace;
+                font-family: {UI_FONT_CSS};
                 font-size: 11px;
             }}
             QMenu::item:selected {{
