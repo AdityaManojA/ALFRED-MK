@@ -83,7 +83,7 @@ LEAD_IN_S = 0.35
 # The wake model flags "Alfred" while it is still being said (up to ~0.4 s before its end): the
 # check waits this long so its clip holds the whole word. Clipped, Whisper heard '' or "I feel..."
 CHECK_WAIT_S = 0.5
-MODEL_SURE = 0.15         # a wake model score this high needs no Whisper (see SaidAlfred)
+MODEL_SURE = 0.35         # needs no Whisper (see SaidAlfred). At 0.15 room audio (a German video) woke it at 0.16-0.32
 # Cutting in while the Echo speaks. Its mic hears its own reply, so only a clear, loud voice
 # counts: louder than BARGE_MIN and BARGE_X times the loudest the Echo heard of itself, BARGE_RUN
 # chunks in a row. Replies are sent only LEAD_S ahead, so stopping is that quick.
