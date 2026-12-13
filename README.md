@@ -267,16 +267,29 @@ does the wake word.
 With `pc_mic` false, ALFRED does not load its own wake word engine (about 1 GB of models) and
 the PC mic is never opened.
 
-**5. Start both, from now on with one command:**
+**5. Start both, from now on with one command.** On Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\start_alfred_echo.ps1 -Echo <echo-ip>
 ```
 
+On macOS or Linux:
+
+```bash
+tools/start_alfred_echo.sh --echo <echo-ip>
+tools/start_alfred_echo.sh --echo <echo-ip> --install    # and at every sign-in
+tools/start_alfred_echo.sh --uninstall                   # stop starting at sign-in
+```
+
+On a Mac, `--install` adds a LaunchAgent (`~/Library/LaunchAgents/com.alfred.mark-x.plist`);
+on Linux, an autostart entry. The first time ALFRED runs, macOS asks to allow the microphone
+(only needed if you leave `pc_mic` on) and, for screen and app control, Accessibility and
+Screen Recording, in System Settings > Privacy & Security.
+
 The launcher stops old copies, starts ALFRED under `pythonw` (no console window) and the
 bridge hidden. Logs go to `logs\`.
 
-To start at sign-in, point a Task Scheduler task at the same command. A task named
+To start at sign-in on Windows, point a Task Scheduler task at the same command. A task named
 **ALFRED with Echo** that runs `tools\start_alfred_echo.ps1` 30 s after sign-in works well:
 
 ```powershell
