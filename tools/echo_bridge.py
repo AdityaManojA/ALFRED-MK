@@ -200,6 +200,23 @@ def alfred_detector(on_detect):
     from core.wake_word import WakeWordDetector, _get_whisper_verifier, _is_alfred_wake_phrase
 
     whisper: list = []
+    quick: list = []                    # tiny.en: answers in ~0.45 s, base.en in ~0.9 s
+
+    def _quick_whisper():
+        if not quick:
+            try:
+                from faster_whisper import WhisperModel
+                quick.append(WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=4))
+            except Exception as e:
+                log.warning("tiny.en unavailable (%s): base.en alone checks the wake word", e)
+                quick.append(None)
+        return quick[0]
+
+    def _heard(vm, audio) -> str:
+        segs, _ = vm.transcribe(audio, language="en", beam_size=1, temperature=0.0,
+                                initial_prompt="Hey Alfred.", hotwords="Alfred", without_timestamps=True,
+                                condition_on_previous_text=False, max_new_tokens=12, vad_filter=False)
+        return " ".join(s.text for s in segs).strip()
 
     def _echo_whisper():
         """base.en for the Echo (~0.8 s, only on the model's candidates); ALFRED's tiny.en if it won't load."""
@@ -225,17 +242,19 @@ def alfred_detector(on_detect):
                 return SimpleNamespace(is_match=False, matched_user="echo", score=0.0, threshold=1.0,
                                        reject_reason="same sentence as the last rejected candidate")
             text = ""
-            vm = _echo_whisper()
-            if vm is not None:
-                # biased to the name: on 289 recorded "Alfred"s at Echo-like level, tiny.en with a
-                # plain prompt passed 27 of 73 candidates, base.en with hotwords 68, at 1 false wake in 70
-                segs, _ = vm.transcribe(np.asarray(cand.audio_pcm, dtype=np.float32) / 32768.0,
-                                        language="en", beam_size=1, temperature=0.0,
-                                        initial_prompt="Hey Alfred.", hotwords="Alfred",
-                                        condition_on_previous_text=False, max_new_tokens=12,
-                                        vad_filter=False)
-                text = " ".join(s.text for s in segs).strip()
+            audio = np.asarray(cand.audio_pcm, dtype=np.float32) / 32768.0
+            # Both at once, biased to the name. base.en hears more "Alfred"s (68 of 73 candidates
+            # at Echo-like level against tiny.en's 27 with a plain prompt) but takes ~0.9 s; tiny.en
+            # with hotwords takes ~0.45 s and passed 21 of 30 (base 25), with 1 false in 70 clips of
+            # other speech. A yes from tiny.en wakes at once; otherwise base.en decides. (One after
+            # the other: run together they share the CPU, and tiny.en's yes took ~0.67 s)
+            qm, vm = _quick_whisper(), _echo_whisper()
+            if qm is not None:
+                text = _heard(qm, audio)
             ok = _is_alfred_wake_phrase(text)
+            if not ok and vm is not None:
+                text = _heard(vm, audio)
+                ok = _is_alfred_wake_phrase(text)
             if not ok:
                 self.rejected_at = time.monotonic()
             log.debug("Wake candidate heard as %r: %s", text, "yes" if ok else "no")
@@ -251,6 +270,7 @@ def alfred_detector(on_detect):
     if not det.start():
         sys.exit("ALFRED's wake word model would not load")
     _echo_whisper()                     # load now, not on the first "Alfred"
+    _quick_whisper()
     return det, np
 
 

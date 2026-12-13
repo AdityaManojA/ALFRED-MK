@@ -10693,24 +10693,12 @@ class MainWindow(QMainWindow):
         if self._user_muted:
             self._apply_state("MUTED")
             self._log.append_log("SYS: Silence protocol engaged. Cowl acoustic sensors offline.")
-            def _async_hw_mute():
-                try:
-                    from core.audio.mute import mute_system_microphone
-                    mute_system_microphone()
-                except Exception:
-                    pass
-            threading.Thread(target=_async_hw_mute, daemon=True).start()
+            # Only ALFRED stops listening: muting Windows' microphone took it from every app
+            # (Claude, calls, dictation) as well
         else:
             self._apply_state("MUTED" if self._hardware_muted else "LISTENING")
             if not self._hardware_muted:
                 self._log.append_log("SYS: Cowl acoustic sensors online. Batcomputer listening.")
-            def _async_hw_unmute():
-                try:
-                    from core.audio.mute import unmute_system_microphone
-                    unmute_system_microphone()
-                except Exception:
-                    pass
-            threading.Thread(target=_async_hw_unmute, daemon=True).start()
 
         if callable(getattr(self, "on_mute_toggle", None)):
             try:
