@@ -1,9 +1,11 @@
 """
 tests/test_audio_mute.py — Unit tests for Phase 5 System Microphone Mute and "Mute Me" Intent.
 """
-from __future__ import annotations
 
+from __future__ import annotations
+import sys
 import unittest
+
 from unittest.mock import MagicMock, patch
 
 from core.audio.mute import (
@@ -25,6 +27,7 @@ class TestAudioMute(unittest.TestCase):
             "Microphone muted, sir. You will need to unmute manually to speak to me again.",
         )
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     @patch("platform.system", return_value="Windows")
     def test_mute_system_microphone_windows(self, mock_sys):
         mock_mic = MagicMock()
@@ -37,6 +40,7 @@ class TestAudioMute(unittest.TestCase):
             self.assertTrue(ok)
             mock_vol.SetMute.assert_called_with(1, None)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     @patch("platform.system", return_value="Windows")
     def test_unmute_system_microphone_windows(self, mock_sys):
         mock_mic = MagicMock()

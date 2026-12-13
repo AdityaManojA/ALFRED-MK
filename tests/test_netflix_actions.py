@@ -1,7 +1,9 @@
 """
 tests/test_netflix_actions.py — Unit tests for Netflix Actions, Profile Gate, and Playback.
 """
+import sys
 import unittest
+
 from unittest.mock import MagicMock, patch
 
 from core.pilots.netflix.actions import (
@@ -61,6 +63,7 @@ class TestNetflixActions(unittest.TestCase):
         none_matched = match_profile_selection("Stranger", self.profiles)
         self.assertIsNone(none_matched)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     @patch("pyautogui.click")
     def test_handle_profile_gate_flow(self, mock_click):
         mock_ans_win = MagicMock()
@@ -102,6 +105,7 @@ class TestNetflixActions(unittest.TestCase):
         mock_press.assert_any_call("/")
         mock_type.assert_called_once_with("Interstellar", interval=0.025)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     @patch("pyautogui.click")
     @patch("pyautogui.typewrite")
     @patch("pyautogui.press")

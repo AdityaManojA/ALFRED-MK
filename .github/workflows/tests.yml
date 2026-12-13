@@ -53,6 +53,9 @@ jobs:
           pip install --no-deps "openwakeword>=0.6.0"
           pip install tqdm scipy scikit-learn       # openwakeword's other dependencies
           pip install pytest pytest-cov
+          # openwakeword's shared models (setup.py fetches these on a real install)
+          python -c "import openwakeword.utils as u; u.download_models()"
+          mkdir -p ~/Desktop
 
       - name: Run tests
         run: python -m pytest tests -q -p no:cacheprovider --cov=. --cov-report=term --cov-report=xml

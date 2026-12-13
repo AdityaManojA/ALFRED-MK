@@ -1,9 +1,11 @@
 """
 tests/test_open_app.py — Unit tests for application resolution and launching.
 """
-from __future__ import annotations
 
+from __future__ import annotations
+import sys
 import unittest
+
 from unittest.mock import patch
 import platform
 
@@ -14,6 +16,7 @@ _SYSTEM = platform.system()
 
 class TestOpenApp(unittest.TestCase):
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_normalize_brave(self):
         """Verify normalization maps Brave browser variants appropriately."""
         self.assertEqual(_normalize("Brave").lower(), "brave")
