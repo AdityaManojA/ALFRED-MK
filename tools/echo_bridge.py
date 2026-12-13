@@ -79,12 +79,15 @@ QUIET_FRACTION = 0.15  # once talking, quieter than this share of the loudest sp
                         # quiet, so a noisy room (fan, TV) still ends the question
 PLAY_MARGIN_S = 0.4    # follow-up: the Echo's reply is taken to end this long after its audio ran out
 # Cutting in while the Echo speaks. Its mic hears its own reply, so only a clear, loud voice
-# counts: louder than BARGE_MIN and BARGE_X times what the Echo hears of itself, BARGE_RUN
-# chunks in a row (~0.3 s). Replies are sent only LEAD_S ahead, so stopping is that quick.
+# counts: louder than BARGE_MIN and BARGE_X times the loudest the Echo heard of itself, BARGE_RUN
+# chunks in a row. Replies are sent only LEAD_S ahead, so stopping is that quick.
 LEAD_S = 0.8
-BARGE_MIN = 6000
-BARGE_X = 2.5
-BARGE_RUN = 5
+# Measured 2026-12-13 (Dot 2, echo cancelling on, volume 100 %): its own 30 s reply peaked at
+# 2437, median 465; the first moments of a reply ran higher (7774) while its echo canceller settled
+BARGE_MIN = int(os.environ.get("ECHO_BARGE_MIN", "4000"))   # 99999: never (to measure)
+BARGE_SETTLE = 16       # chunks (~1 s) at a reply's start are ignored: the canceller settles
+BARGE_X = 2.0           # times the loudest the Echo has heard itself in this reply
+BARGE_RUN = 6           # ~0.4 s
 
 TOKEN_FILE = Path.home() / ".alfred_echo_bridge.json"
 
@@ -294,6 +297,7 @@ class Bridge:
         self.speaking_until = 0.0       # the Echo is saying a reply until then: listen for a cut-in
         self.reply_peaks: collections.deque = collections.deque(maxlen=300)  # its own voice, heard
         self.barge_run = 0
+        self.settle_left = 0
         self.barge_before: collections.deque = collections.deque(maxlen=2 * PREFIX_CHUNKS)
         self.barge_prefix: list[bytes] | None = None    # set: start a request with it once the old ends
         self.typed_cut = False          # the typed reply was cut off: send no more of it
@@ -314,15 +318,19 @@ class Bridge:
     def _reply_started(self) -> None:
         self.reply_peaks.clear()
         self.barge_run = 0
+        self.settle_left = BARGE_SETTLE
 
     def _barge_chunk(self, pcm: bytes) -> None:
         """The Echo's mic while it speaks: a loud voice over it stops the reply and is the next question."""
         p = peak(pcm)
         self.barge_before.append(pcm)
-        if len(self.reply_peaks) < 8:            # ~0.5 s to learn how loud it hears itself
+        if self.settle_left > 0:        # its echo canceller is still settling: ignored
+            self.settle_left -= 1
+            return
+        if len(self.reply_peaks) < 8:   # ~0.5 s to learn how loud it hears itself
             self.reply_peaks.append(p)
             return
-        own = sorted(self.reply_peaks)[int(0.9 * (len(self.reply_peaks) - 1))]
+        own = max(self.reply_peaks)     # its loudest so far: a real voice must beat that, not a typical word
         if p > max(BARGE_MIN, BARGE_X * own):
             self.barge_run += 1
         else:
@@ -358,7 +366,9 @@ class Bridge:
         url = ws_url(self.alfred, self.device_token).replace("/ws/audio?", "/ws/audio_out?")
         while True:
             try:
-                async with ws_connect(url, ssl=_ssl_for(self.alfred), max_size=None,
+                # max_queue=None: replies are paced to the Echo, so frames wait here; a bounded queue
+                # stopped reading, keepalive pongs went unread, and the link dropped mid-reply
+                async with ws_connect(url, ssl=_ssl_for(self.alfred), max_size=None, max_queue=None,
                                       ping_interval=20) as ws:
                     log.info("Replies to typed questions will play here")
                     stream_open, play_end = False, 0.0
@@ -511,7 +521,7 @@ class Bridge:
         log.info("Wake word: listening")
         self.user_talking = True
         try:
-            async with ws_connect(ws_url(self.alfred, self.device_token), ssl=_ssl_for(self.alfred),
+            async with ws_connect(ws_url(self.alfred, self.device_token), ssl=_ssl_for(self.alfred), max_queue=None,
                                   max_size=None, ping_interval=20) as ws:
                 pump = asyncio.create_task(self._pump_mic(mic, ws))
                 try:
@@ -749,8 +759,9 @@ class Bridge:
         self.played.clear()
         if len(self.reply_peaks) >= 8:          # for tuning BARGE_MIN / BARGE_X
             pk = sorted(self.reply_peaks)
-            log.info("Reply played (the Echo heard itself at %d, 90%%; max %d)",
-                     pk[int(0.9 * (len(pk) - 1))], pk[-1])
+            q = lambda f: pk[int(f * (len(pk) - 1))]
+            log.info("Reply played (the Echo heard itself: median %d, 90%% %d, 99%% %d, max %d)",
+                     q(0.5), q(0.9), q(0.99), pk[-1])
         else:
             log.info("Reply played")
 
