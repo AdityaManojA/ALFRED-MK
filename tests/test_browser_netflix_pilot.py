@@ -2,7 +2,9 @@
 tests/test_browser_netflix_pilot.py
 Master test suite for Browser Suite & Netflix Pilot.
 """
+import sys
 import unittest
+
 from unittest.mock import MagicMock, patch
 
 from core.browser.controller import (
@@ -76,6 +78,7 @@ class TestMasterBrowserSuiteAndNetflixPilot(unittest.TestCase):
         self.assertEqual(driver.get_frontmost_browser(), "Brave")
         self.assertTrue(driver.close_active_tab())
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_windows_driver_constants(self):
         driver = WinBrowserDriver()
         for expected in ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe"):
