@@ -108,14 +108,14 @@ class TestHoverHelpInWindow(unittest.TestCase):
         # Simulate mouse leave
         leave_event = QEvent(QEvent.Type.Leave)
         self.manager.eventFilter(self.btn, leave_event)
-        self.assertFalse(tooltip.isVisible())
+        self.assertTrue(tooltip.isHidden())
 
         # Re-show and simulate mouse press
         self.manager._show_for_widget(self.btn, "Help text")
         self.assertTrue(tooltip.isVisible())
         click_event = QEvent(QEvent.Type.MouseButtonPress)
         self.manager.eventFilter(self.btn, click_event)
-        self.assertFalse(tooltip.isVisible())
+        self.assertTrue(tooltip.isHidden())
 
 
 if __name__ == "__main__":

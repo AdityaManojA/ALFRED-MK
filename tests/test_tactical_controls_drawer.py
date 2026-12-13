@@ -185,9 +185,9 @@ class TestTacticalControlsDrawer(unittest.TestCase):
 
                 # Mark user moved with offset
                 drawer._user_moved = True
-                drawer._relative_offset = QPoint(300, 200)
+                drawer._relative_offset = QPoint(40, 30)     # small: stays on screen, no clamping
                 window._position_quick_drawer()
-                self.assertEqual(drawer.pos(), window.pos() + QPoint(300, 200))
+                self.assertEqual(drawer.pos(), window.pos() + QPoint(40, 30))
             else:
                 parent_w = drawer.parentWidget() or window.centralWidget() or window
                 btn_pos = window._drawer_btn.mapTo(parent_w, QPoint(0, window._drawer_btn.height() + 4))

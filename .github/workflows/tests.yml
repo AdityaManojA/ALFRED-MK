@@ -39,9 +39,14 @@ jobs:
             libfontconfig1 libglib2.0-0 xclip
 
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          # openwakeword asks for tflite-runtime, which has no Python 3.12 build; ALFRED uses its
+          # ONNX models, so it is installed without its dependencies
+          grep -v '^openwakeword' requirements.txt > ci-requirements.txt
+          pip install -r ci-requirements.txt
+          pip install --no-deps "openwakeword>=0.6.0"
           pip install pytest pytest-cov
 
       - name: Run tests

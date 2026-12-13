@@ -61,7 +61,7 @@ class TestThreadSafeSetAppIcon(unittest.TestCase):
         from ui import MainWindow
 
         # Create a mock MainWindow instance without initializing GUI widgets
-        win = object.__new__(MainWindow)
+        win = MainWindow.__new__(MainWindow)
         win._set_app_icon_sig = MagicMock()
         win._apply_app_icon_ui = MagicMock()
 

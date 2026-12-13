@@ -143,7 +143,7 @@ class TestApiSetupUI(unittest.TestCase):
         from PyQt6.QtWidgets import QPushButton
         cov = CustomizeOverlay()
         self.assertTrue(hasattr(cov, "_services_api_btn"))
-        self.assertIn("SETUP SPOTIFY, GMAIL & WORKSPACE", cov._services_api_btn.text())
+        self.assertIn("Spotify, Gmail and Workspace", cov._services_api_btn.text())
 
         signal_emitted = []
         cov.setup_api_requested.connect(lambda: signal_emitted.append(True))

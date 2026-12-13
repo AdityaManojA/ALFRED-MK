@@ -3,6 +3,7 @@ tests/test_streaming_provider_interface.py — Conformance tests for StreamingPr
 """
 import sys
 import unittest
+from pathlib import Path
 from typing import List
 
 from core.streaming.provider import (
@@ -134,8 +135,11 @@ class TestStreamingProviderInterface(unittest.TestCase):
         self.assertIn("button:has-text('Skip Intro')", skip_sel["fallbacks"])
 
     def test_importing_core_streaming_does_not_pull_playwright(self):
-        # Ensure playwright is not loaded just by importing core.streaming
-        self.assertNotIn("playwright", sys.modules)
+        # In a fresh interpreter: other tests in this run may import playwright themselves
+        import subprocess
+        out = subprocess.run([sys.executable, "-c", "import sys, core.streaming; print('playwright' in sys.modules)"],
+                             capture_output=True, text=True, cwd=str(Path(__file__).resolve().parents[1]))
+        self.assertEqual(out.stdout.strip().splitlines()[-1], "False", out.stderr[-500:])
 
 
 if __name__ == "__main__":

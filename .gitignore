@@ -94,3 +94,4 @@ config/users/Master_Wayne/protocols.yaml
 data/claude_tools.json
 # the readme's screenshots (ALFRED's own screenshots/ stay ignored)
 !docs/screenshots/
+ci-requirements.txt

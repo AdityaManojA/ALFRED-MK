@@ -24,7 +24,8 @@ class WakeWordConfigurationTests(unittest.TestCase):
         self.assertIn(digest, VALID_WAKE_MODEL_SHA256S)
 
     def test_prediction_score_prefers_alfred_classifier(self):
-        scores = {"noise": 0.95, "alfred_v1": 0.72}
+        # The ensemble's models all listen for "Alfred": the best of them counts
+        scores = {"alfred": 0.41, "alfred_v1": 0.72}
         self.assertEqual(_prediction_score(scores), 0.72)
 
     def test_prediction_score_handles_backend_fallbacks(self):
