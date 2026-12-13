@@ -124,7 +124,8 @@ from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
-    get_pc_mic_enabled,
+    get_pc_mic_enabled, get_pc_speaker_enabled, get_proactive_checkins_enabled, get_system_alerts_enabled,
+    get_wellbeing_remarks_enabled,
 )
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
@@ -567,8 +568,9 @@ TOOL_DECLARATIONS = [
         "name": "system_status",
         "description": (
             "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, "
-            "uptime, and process count. Use when the user asks about computer performance, "
-            "temperature, memory, or resource usage."
+            "uptime, process count, and ALFRED's own CPU and RAM use (alfred_*). Use only when "
+            "the user asks about computer performance, temperature, memory, or resource usage; "
+            "never bring these up unasked."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1072,6 +1074,11 @@ class AlfredLive:
         self._briefing_sent    = False          # morning briefing fires once per process
         self._briefing_tries   = 0              # ...retried once if the session dropped under it
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
+        try:  # volumes a killed previous run left lowered
+            from core.audio_ducker import restore_leftover_volumes_soon
+            restore_leftover_volumes_soon()
+        except Exception:
+            pass
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
@@ -1245,7 +1252,7 @@ class AlfredLive:
                 pass
 
     async def execute_shutdown(self) -> None:
-        """Gracefully shut down ALFRED after speaking farewell message."""
+        """Gracefully shut down ALFRED, letting any reply in progress finish."""
         if getattr(self, "_is_shutting_down", False):
             return
         self._is_shutting_down = True
@@ -1265,22 +1272,8 @@ class AlfredLive:
             except Exception:
                 pass
 
-        user_name = resolve_shutdown_username()
-        farewell_phrase = f"I am alfred your loyal butler , Hoping to be of service again {user_name} , shutting down."
-
-        self.ui.write_log(f"ALFRED: {farewell_phrase}")
-        _tlog("ALFRED", "tts", f"ALFRED: \"{farewell_phrase}\"", getattr(self, "_dashboard", None))
-        if self._dashboard:
-            try:
-                asyncio.create_task(self._dashboard.broadcast({
-                    "type": "log", "speaker": "alfred",
-                    "text": farewell_phrase,
-                    "ts": datetime.now().isoformat(),
-                }))
-            except Exception:
-                pass
-
-        # Wait for the original ALFRED voice from the live app session to speak the farewell
+        # No farewell: closing the window ends ALFRED silently (it was spoken on the PC speaker)
+        # Let a reply already being spoken (e.g. to "shut down") finish first
         start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
         received_live_audio = False
         for _ in range(start_iters):
@@ -1301,23 +1294,6 @@ class AlfredLive:
                     break
                 await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
             await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
-        else:
-            # Fallback only when Gemini Live session is absent or offline
-            loop = asyncio.get_running_loop()
-
-            def _play_fallback_farewell():
-                """Speak the farewell phrase through the local TTS engine while flagged as speaking."""
-                self.set_speaking(True)
-                try:
-                    from core.tts import get_engine
-                    engine = get_engine()
-                    engine.speak(farewell_phrase)
-                except Exception as exc:
-                    print(f"[Shutdown] TTS fallback error: {exc}")
-                finally:
-                    self.set_speaking(False)
-
-            await loop.run_in_executor(None, _play_fallback_farewell)
 
         # Save session summary if possible
         try:
@@ -2074,6 +2050,9 @@ class AlfredLive:
         if hasattr(self, "ui") and self.ui and getattr(self.ui, "muted", False):
             _tlog("TTS", "muted", "Local TTS skipped: UI is muted", getattr(self, "_dashboard", None))
             return
+        if not get_pc_speaker_enabled():   # the local engine can only play on the PC
+            _tlog("TTS", "muted", "Local TTS skipped: PC speaker off", getattr(self, "_dashboard", None))
+            return
 
         def _synth_worker():
             """Strip markdown from the text and speak it with the local TTS engine, logging progress."""
@@ -2129,8 +2108,16 @@ class AlfredLive:
         time_ctx = (
             f"[CURRENT DATE & TIME]\n"
             f"Right now it is: {time_str}\n"
-            f"Use this to calculate exact times for reminders.\n\n"
+            f"Use this to calculate exact times for reminders.\n"
         )
+        if not get_wellbeing_remarks_enabled():
+            # Knowing the hour made it volunteer "it's getting late, get some rest" mid-task
+            time_ctx += (
+                "Use the time only when it matters to the request. Do not remark on the "
+                "hour, and do not tell the user to rest, sleep, take a break or look after "
+                "their health unless they ask.\n"
+            )
+        time_ctx += "\n"
 
         # Identity injection — overrides any hardcoded name in prompt.txt
         _addr = (f"ADDRESS: Always call the user '{_user_name}'."
@@ -2525,6 +2512,14 @@ class AlfredLive:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
 
+        # These tools report what they started, not what happened: ALFRED said "Playing" and
+        # "It's open" when the video failed and the click missed
+        if name == "hud_video" and str(result).startswith("Playing "):
+            result = (f"{result} (Still loading: say you are starting it, not that it is "
+                      "playing. You will be told if it fails.)")
+        elif name == "computer_control" and str(result).startswith("Clicked "):
+            result = (f"{result} (The click was sent; you have not seen what happened. Do not "
+                      "say it opened or worked. Look at the screen first if asked.)")
         _tlog("ALFRED", "out", f"{name} → {str(result)[:80]}", self._dashboard)
 
         # Notify dashboard / phone if a screenshot was produced
@@ -2596,7 +2591,11 @@ class AlfredLive:
                 continue
             if msg.get("end"):
                 await self.session.send_realtime_input(audio_stream_end=True)
-                asyncio.create_task(self._echo_end_of_speech(time.monotonic()))
+                if not msg.get("follow_up"):
+                    # A follow-up had no wake word: if Gemini heard nothing to answer it was
+                    # noise (music, the reply's echo). Nudging it then made ALFRED answer the
+                    # nudge ("your message via the Echo is noted"), which opened another follow-up.
+                    asyncio.create_task(self._echo_end_of_speech(time.monotonic()))
                 continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
@@ -3114,10 +3113,16 @@ class AlfredLive:
         # held by the HUD or another thread, a GC pass) broke the voice mid-word.
         spk_q = self._spk_q = queue.Queue(maxsize=SPEAKER_LEAD_BATCHES)
 
+        # "pc_speaker": false → silence of the same length, so playback timing (speaking
+        # state, echo tail, ducking) is exactly as before but only the Echo is heard
+        pc_speaker = get_pc_speaker_enabled()
+        if not pc_speaker:
+            _tlog("ALFRED", "speaker", "PC speaker off: ALFRED is heard only on the Echo", self._dashboard)
+
         def _speaker_writer():
             while (data := spk_q.get()) is not None:
                 try:
-                    stream.write(data)
+                    stream.write(data if pc_speaker else bytes(len(data)))
                 except Exception as e:
                     _tlog("ALFRED", "error", f"Speaker write: {e}", self._dashboard)
                     return
@@ -3547,7 +3552,7 @@ class AlfredLive:
             if summary:
                 save_session_summary(summary, lang)
         except Exception as e:
-            print(f"[Memory] ⚠ï¸ Session summary failed: {e}")
+            print(f"[Memory] ⚠️ Session summary failed: {e}")
 
     # ── System monitor ──────────────────────────────────────────────────────────
 
@@ -3570,7 +3575,7 @@ class AlfredLive:
                 alert = await asyncio.to_thread(self._sys_monitor.check)
             except (RuntimeError, asyncio.CancelledError):
                 break
-            if not alert or not self.session or not self._awake:
+            if not alert or not self.session or not self._awake or not get_system_alerts_enabled():
                 continue
             # Don't interrupt an active conversation
             with self._speaking_lock:
@@ -3580,7 +3585,7 @@ class AlfredLive:
             try:
                 await self._send_proactive_prompt(alert)
             except Exception as e:
-                print(f"[Monitor] ⚠ï¸ Could not send alert: {e}")
+                print(f"[Monitor] ⚠️ Could not send alert: {e}")
 
     # ── Background monitor ──────────────────────────────────────────────────────
 
@@ -3613,7 +3618,7 @@ class AlfredLive:
                                     self._dashboard,
                                 )
                     except Exception as e:
-                        print(f"[Monitor] ⚠ï¸ Background check error: {e}")
+                        print(f"[Monitor] ⚠️ Background check error: {e}")
             await asyncio.sleep(1800)     # check every 30 minutes
 
     # ── Proactive mode ──────────────────────────────────────────────────────────
@@ -3627,7 +3632,7 @@ class AlfredLive:
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
 
-            if not self.session or not self._awake:
+            if not self.session or not self._awake or not get_proactive_checkins_enabled():
                 continue
 
             with self._speaking_lock:
@@ -3652,7 +3657,7 @@ class AlfredLive:
                 if await self._send_proactive_prompt(prompt):
                     _tlog("ALFRED", "proactive", "Proactive check-in.", self._dashboard)
             except Exception as e:
-                print(f"[Proactive] ⚠ï¸ {e}")
+                print(f"[Proactive] ⚠️ {e}")
 
     # ── Background GC maintenance ───────────────────────────────────────────────
 

@@ -52,6 +52,7 @@ except ImportError:                     # older websockets
     from websockets import connect as ws_connect  # type: ignore
 
 log = logging.getLogger("echo_bridge")
+ECHO_SILENT_S = 30.0    # no event from the Echo this long: the link is dead, reconnect
 
 WYOMING_VERSION = "1.5.4"
 ECHO_PORT = 16700
@@ -107,6 +108,36 @@ def wy_frame(etype: str, data: dict | None = None, payload: bytes = b"") -> byte
     if payload:
         head["payload_length"] = len(payload)
     return json.dumps(head).encode() + b"\n" + body + payload
+
+
+def other_app_playing(threshold: float = 0.01, samples: int = 20) -> str:
+    """Name of another app making sound on this PC (music, a video), or "" if none.
+    The follow-up window takes any speech-like sound as a question, so with music
+    playing it heard the song, ALFRED answered it, and the next window heard the
+    song again. ALFRED's and the bridge's own Python processes do not count."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        meters = []
+        for s in AudioUtilities.GetAllSessions():
+            if not s.Process or s.ProcessId in (0, os.getpid()) or s.State != 1:  # 1: stream running
+                continue
+            name = s.Process.name()
+            if name.lower().startswith("python"):
+                continue
+            meters.append((name, s._ctl.QueryInterface(IAudioMeterInformation)))
+        for i in range(samples):          # music has quiet moments: look a few times
+            for name, m in meters:
+                if m.GetPeakValue() > threshold:
+                    return name
+            if i < samples - 1:
+                time.sleep(0.025)
+    except Exception as e:
+        log.debug("could not check other apps' audio: %s", e)
+    return ""
 
 
 def peak(pcm: bytes) -> int:
@@ -294,8 +325,12 @@ class Bridge:
             self.recent.clear()
             self.loud = 0
             if after_reply and self.after_reply:
-                self.follow_until = time.monotonic() + self.after_reply
-                log.info("Listening %.0f s for a follow-up", self.after_reply)
+                playing = other_app_playing()
+                if playing:
+                    log.info("No follow-up: %s is playing, say 'Alfred' to ask", playing)
+                else:
+                    self.follow_until = time.monotonic() + self.after_reply
+                    log.info("Listening %.0f s for a follow-up", self.after_reply)
             log.debug("Listening for 'Alfred'")
 
     async def serve_echo(self) -> None:
@@ -308,7 +343,12 @@ class Bridge:
         await self.send("run-satellite")
         try:
             while True:
-                etype, data, payload = await wy_read(reader)
+                try:
+                    # The Echo streams or pings all the time; silence means it lost power or
+                    # Wi-Fi without closing the link, which would otherwise wait here forever
+                    etype, data, payload = await asyncio.wait_for(wy_read(reader), ECHO_SILENT_S)
+                except asyncio.TimeoutError:
+                    raise ConnectionError(f"nothing from the Echo for {ECHO_SILENT_S:.0f} s")
                 if etype == "run-pipeline" and data.get("start_stage") == "wake":
                     # -w remote: the Echo streams so the wake word is heard here. One during a reply
                     # (for a barge-in) leaves the request alone
@@ -440,7 +480,8 @@ class Bridge:
                 if not self.follow_up:          # follow-up: the stream stays open for the next question
                     await self._mic_off()
                 self.user_talking = False
-                await ws.send(json.dumps({"type": "end_of_speech"}))
+                # follow_up: no wake word started it, so it may be noise; ALFRED then answers only real speech
+                await ws.send(json.dumps({"type": "end_of_speech", "follow_up": self.live_start}))
                 return
 
     async def _follow_up_question(self, mic: asyncio.Queue, ws, play_end: float) -> bool:
@@ -483,7 +524,7 @@ class Bridge:
                 before.append(chunk)
         log.info("End of follow-up after %.1f s", listened)
         self.user_talking = False
-        await ws.send(json.dumps({"type": "end_of_speech"}))
+        await ws.send(json.dumps({"type": "end_of_speech", "follow_up": True}))
         return True
 
     async def _mic_off(self) -> None:

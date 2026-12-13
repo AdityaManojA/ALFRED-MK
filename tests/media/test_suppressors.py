@@ -104,11 +104,11 @@ def test_smtc_pause_resume_and_is_playing(smtc):
     assert s.is_playing(h) is True
 
 
-def test_smtc_failure_falls_back_to_pycaw(monkeypatch):
+def test_smtc_failure_never_falls_back_to_muting_every_app(monkeypatch):
     monkeypatch.setitem(sys.modules, "winsdk", None)  # import fails
     marker = [_WindowsHandle(object(), "pycaw")]
     monkeypatch.setattr(WindowsSuppressor, "_pycaw_sessions", lambda self: marker)
-    assert WindowsSuppressor().enumerate_players() is marker
+    assert WindowsSuppressor().enumerate_players() == []
 
 
 # ── Windows: pycaw ───────────────────────────────────────────────────────────

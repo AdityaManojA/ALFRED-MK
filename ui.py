@@ -305,21 +305,7 @@ class TronScoreBackgroundPlayer(QObject):
         self._init_playlist()
 
     def _init_playlist(self):
-        # 1. Discover default candidates
-        _candidates = [
-            BASE_DIR / "The Son of Flynn (From TRON Legacy Score).mp3",
-            Path(__file__).resolve().parent / "The Son of Flynn (From TRON Legacy Score).mp3",
-            Path.cwd() / "The Son of Flynn (From TRON Legacy Score).mp3",
-            Path(r"d:\Projects\Personal-Assistant\Mark-LIV\The Son of Flynn (From TRON Legacy Score).mp3"),
-            Path(r"d:\Projects\Alfred-Mark-II\The Son of Flynn (From TRON Legacy Score).mp3"),
-            Path(r"d:\Projects\Alfred-Mark-III\The Son of Flynn (From TRON Legacy Score).mp3"),
-            Path(r"d:\Projects\Alfred-Mark-IV\The Son of Flynn (From TRON Legacy Score).mp3"),
-        ]
-        default_track = next((p for p in _candidates if p.exists()), None)
-        if default_track:
-            self._default_tron_track = default_track
-            self._playlist.append(default_track)
-
+        # No default track: the TRON score no longer plays on its own (ALFRED makes no PC sound)
         # 2. Load saved playlist from config
         cfg_file = CONFIG_DIR / "music_playlist.json"
         last_track_str = None
@@ -328,6 +314,8 @@ class TronScoreBackgroundPlayer(QObject):
                 data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
                 for p_str in data.get("tracks", []):
                     p = Path(p_str)
+                    if "tron legacy" in p.name.lower():   # removed, also from saved playlists
+                        continue
                     if p.exists() and p not in self._playlist:
                         self._playlist.append(p)
                 last_track_str = data.get("current_track")
@@ -343,7 +331,7 @@ class TronScoreBackgroundPlayer(QObject):
         initial_track = None
         if last_track_str:
             p = Path(last_track_str)
-            if p.exists():
+            if p.exists() and p in self._playlist:
                 initial_track = p
         if not initial_track and self._playlist:
             initial_track = self._playlist[0]

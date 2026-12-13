@@ -204,3 +204,22 @@ RAM actually in use (private working set) was already small: ALFRED ~30-50 MB, b
 - Bridge CPU: the detector also ran Whisper on every burst of speech in the room (~8 a minute,
   ~1.3 cores; ALFRED's system monitor called it a runaway Python process). Off for the Echo:
   only the model's candidates are checked. Measured after: bridge ~16 % of one core, RAM 26 MB.
+
+## Quiet by default (this branch)
+
+ALFRED speaks only when asked, and only on the Echo. Settings in `config/api_keys.json`; all default to off:
+
+| Key | When `true` |
+|---|---|
+| `pc_speaker` | ALFRED's voice also plays on the PC speakers (default `true` upstream; set `false` here) |
+| `morning_brief_enabled` | A briefing at every launch |
+| `proactive_checkins` | Unprompted check-ins after a silence |
+| `system_alerts` | Spoken CPU/RAM alerts (asking "how's the system?" still works, and includes ALFRED's own use) |
+| `wellbeing_remarks` | Remarks on the hour, "get some rest", and the like |
+| `suppress_other_media` | Pause other apps' media while ALFRED's own player runs |
+
+Other apps' volume is lowered only while ALFRED speaks, and put back after. If ALFRED is killed
+mid-sentence, the volumes are saved in `data/duck_state.json` and restored at the next start.
+After a reply, the 7 s follow-up is skipped while another app plays sound (say "Alfred" instead),
+and a follow-up that held no speech gets no answer. Closing ALFRED says no goodbye, and the TRON
+background score is gone.

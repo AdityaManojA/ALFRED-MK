@@ -9,7 +9,9 @@ speaks, and restores their original volumes when speech ends or is interrupted.
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import json
 import logging
 import os
 import platform
@@ -73,6 +75,88 @@ _duck_lock = threading.Lock()
 # Maps PID -> original volume (float 0.0 - 1.0)
 _original_volumes: Dict[int, float] = {}
 _is_ducked = False
+
+# Original volumes are also kept on disk while ducked: atexit does not run when ALFRED is
+# killed, the apps then stayed at 30%, and the next duck took 30% for their real level and
+# lowered it again (100 -> 30 -> 9 -> 3 -> 0 over a few restarts). restore_leftover_volumes()
+# at startup puts them back.
+_STATE_FILE = os.environ.get("ALFRED_DUCK_STATE") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "duck_state.json")
+_names: Dict[int, str] = {}  # PID -> process name, for the state file
+
+# One worker, so duck and unduck run in the order they were asked for. With a thread
+# each, an unduck could run before the duck it was meant to undo and leave apps ducked.
+_worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="alfred-audio-duck")
+
+
+def _save_state() -> None:
+    try:
+        if _original_volumes:
+            os.makedirs(os.path.dirname(_STATE_FILE), exist_ok=True)
+            tmp = _STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({str(pid): {"name": _names.get(pid, ""), "volume": v}
+                           for pid, v in _original_volumes.items()}, f)
+            os.replace(tmp, _STATE_FILE)
+        elif os.path.exists(_STATE_FILE):
+            os.remove(_STATE_FILE)
+    except Exception as e:
+        logger.debug(f"Duck state not saved: {e}")
+
+
+def restore_leftover_volumes() -> dict[str, float]:
+    """Put back volumes a previous ALFRED lowered and never restored (it was killed while
+    speaking). Matches by process name as well as PID, since the app may have restarted."""
+    try:
+        with open(_STATE_FILE, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    by_pid = {int(k): float(v["volume"]) for k, v in saved.items()}
+    by_name = {}
+    for v in saved.values():
+        if v.get("name"):
+            by_name[v["name"]] = max(by_name.get(v["name"], 0.0), float(v["volume"]))
+    restored: dict[str, float] = {}
+    if platform.system() == "Windows":
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        try:
+            from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+            for session in AudioUtilities.GetAllSessions():
+                pid = getattr(session, "ProcessId", None)
+                try:
+                    name = session.Process.name().lower() if session.Process else ""
+                except Exception:
+                    name = ""
+                vol = by_pid.get(pid) if pid in by_pid else by_name.get(name)
+                if vol is None:
+                    continue
+                ctl = session._ctl.QueryInterface(ISimpleAudioVolume)
+                ctl.SetMasterVolume(vol if vol > 0.0 else SAFE_RESTORE_VOLUME_FACTOR, None)
+                restored[name or str(pid)] = vol
+        except Exception as e:
+            logger.debug(f"Leftover volume restore failed: {e}")
+            return restored
+    try:
+        os.remove(_STATE_FILE)
+    except OSError:
+        pass
+    if restored:
+        logger.warning(f"Restored volumes left lowered by a previous run: {restored}")
+    return restored
+
+
+def restore_leftover_volumes_soon() -> None:
+    """restore_leftover_volumes on the duck worker, so it runs before any new duck."""
+    def _job():
+        with _duck_lock:
+            restore_leftover_volumes()
+    _worker_pool.submit(_job)
+
 
 # Watchdog to guarantee ducked apps are NEVER stuck ducked permanently
 _watchdog_timer: Optional[threading.Timer] = None
@@ -172,6 +256,8 @@ def _duck_windows(volume_factor: float, targets: set[str]) -> dict[str, float]:
                             if cur_vol <= 0.0:
                                 cur_vol = SAFE_RESTORE_VOLUME_FACTOR
                             _original_volumes[pid] = cur_vol
+                            _names[pid] = pname
+                            _save_state()  # before lowering it, so a kill cannot lose it
 
                         target_vol = max(0.0, min(1.0, _original_volumes[pid] * volume_factor))
                         vol_ctrl.SetMasterVolume(target_vol, None)
@@ -280,6 +366,8 @@ def _unduck_windows(targets: set[str]) -> dict[str, float]:
         # Clear tracking if everything restored or no active sessions remain
         if not _original_volumes or len(restored_apps) > 0:
             _original_volumes.clear()
+            _names.clear()
+            _save_state()
             _is_ducked = False
             _cancel_auto_unduck_watchdog()
     except Exception as e:
@@ -477,9 +565,8 @@ def duck_media_apps(
 
     if sync:
         return _worker()
-    else:
-        threading.Thread(target=_worker, daemon=True, name="alfred-audio-duck").start()
-        return {}
+    _worker_pool.submit(_worker)
+    return {}
 
 
 def unduck_media_apps(
@@ -509,9 +596,8 @@ def unduck_media_apps(
 
     if sync:
         return _worker()
-    else:
-        threading.Thread(target=_worker, daemon=True, name="alfred-audio-unduck").start()
-        return {}
+    _worker_pool.submit(_worker)
+    return {}
 
 
 def is_ducked() -> bool:

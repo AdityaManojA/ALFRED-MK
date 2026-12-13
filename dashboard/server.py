@@ -1167,7 +1167,11 @@ class DashboardServer:
                         elif "end_of_speech" in (msg.get("text") or ""):
                             # The client (the Echo bridge) heard the user stop:
                             # main.py closes the turn so Gemini answers.
-                            item = {"end": True}
+                            try:
+                                follow_up = bool(json.loads(msg["text"]).get("follow_up"))
+                            except (ValueError, AttributeError):
+                                follow_up = False
+                            item = {"end": True, "follow_up": follow_up}
                         else:
                             continue
                         try:

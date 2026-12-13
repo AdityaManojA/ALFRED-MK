@@ -18,3 +18,15 @@ def _isolate_ui_state(tmp_path, monkeypatch):
     monkeypatch.setattr(drag_handler, "UI_STATE_FILE", tmp_path / "ui_state.json")
     monkeypatch.setattr(drag_handler, "DATA_DIR", tmp_path)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_duck_state(tmp_path, monkeypatch):
+    """The audio ducker keeps lowered volumes on disk; tests use a temp file, never data/."""
+    try:
+        import core.audio_ducker as audio_ducker
+    except Exception:
+        yield
+        return
+    monkeypatch.setattr(audio_ducker, "_STATE_FILE", str(tmp_path / "duck_state.json"))
+    yield
