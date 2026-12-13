@@ -4,10 +4,11 @@ tests/tools/test_create_desktop_shortcut.py — Tests for tools/create_desktop_s
 Desktop/known-folder lookups, COM, wscript and PowerShell are all faked, and every
 shortcut is written under tmp_path (never the real Desktop).
 """
+
 from __future__ import annotations
+import sys
 
 import ctypes
-import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,6 +73,7 @@ def test_windows_known_folder_path(monkeypatch, tmp_path):
     assert len(freed) == 1
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_windows_registry_fallback_expands_vars(monkeypatch, tmp_path):
     desk = tmp_path / "RegDesk"
     desk.mkdir()

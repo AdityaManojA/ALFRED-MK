@@ -8,9 +8,10 @@ Verifies:
 5. Graceful fallback to `App: Unknown` on permissions / handle failure.
 6. Real capture and synthetic VS Code window verification.
 """
+import sys
+
 import base64
 import os
-import sys
 import time
 import unittest
 from pathlib import Path
@@ -136,6 +137,7 @@ class TestScreenProcessorWindowContext(unittest.TestCase):
                     self.assertEqual(info["title"], "None")
                     self.assertIn("[WINDOW_CONTEXT] App: Unknown | Title: None | Monitor: 1", info["context"])
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_vscode_window_context_verification(self):
         """
         Verification Requirement:

@@ -86,7 +86,9 @@ class TestVoiceSleep(unittest.TestCase):
         """Verify _dispatch_tool('go_to_sleep') schedules sleep without terminating."""
         from main import JarvisLive
 
-        with patch.object(JarvisLive, "__init__", return_value=None):
+        import main
+        with patch.object(JarvisLive, "__init__", return_value=None), \
+             patch.object(main, "VOICE_SLEEP_WAIT_TTS_START_MAX_S", 0.2):   # it waits for no speech
             app = JarvisLive(None)
             app.ui = MagicMock()
             app._dashboard = None

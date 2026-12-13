@@ -75,3 +75,4 @@ coverage.xml
 # audio ducker: original volumes while other apps are lowered (machine-local)
 data/duck_state.json
 data/duck_state.json.tmp
+ci-requirements.txt

@@ -2,7 +2,9 @@
 tests/test_browser_controller.py
 Unit tests for core.browser.controller, platform drivers, and intent routing.
 """
+import sys
 import unittest
+
 from unittest.mock import MagicMock, patch
 
 from core.browser.controller import (
@@ -144,6 +146,7 @@ class TestPlatformDrivers(unittest.TestCase):
         ok = driver.close_active_tab()
         self.assertTrue(ok)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_win_driver_constants(self):
         driver = WinBrowserDriver()
         self.assertIn("chrome.exe", driver.KNOWN_WIN_BROWSERS)
