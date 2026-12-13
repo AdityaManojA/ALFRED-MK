@@ -456,6 +456,14 @@ class Bridge:
                 pump = asyncio.create_task(self._pump_mic(mic, ws))
                 try:
                     await self._replies(ws, mic)
+                except asyncio.CancelledError:
+                    # the Echo link died (muted, unplugged): ALFRED must not answer what it got
+                    try:
+                        await asyncio.wait_for(ws.send(json.dumps({"type": "cancel"})), 1.0)
+                        log.info("Request cut off: told ALFRED to drop it")
+                    except Exception:
+                        pass
+                    raise
                 finally:
                     pump.cancel()
         except asyncio.CancelledError:

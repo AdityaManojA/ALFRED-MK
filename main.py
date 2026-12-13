@@ -2637,6 +2637,11 @@ class AlfredLive:
 
     async def _listen_audio(self):
         """Open the shared mic stream and route captured audio to the wake detector or Gemini."""
+        if not self._pc_mic_on:
+            # "pc_mic": false: the Echo is the microphone. Its audio was already never sent,
+            # but the open stream kept Windows' mic-in-use light on: do not open it at all.
+            _tlog("ALFRED", "mic", "PC mic off: listening only through the Echo", self._dashboard)
+            return
         _tlog("ALFRED", "mic", "Mic started", self._dashboard)
         loop = asyncio.get_event_loop()
 
@@ -3719,6 +3724,16 @@ class AlfredLive:
                                       or time.monotonic() - last_chunk < 1.0)
                 continue
             last_chunk = time.monotonic()
+            if chunk.get("cancel"):
+                # The Echo was muted or lost mid-question: what it heard so far must not
+                # be answered (it was, a minute later, with the PC screen described)
+                _tlog("ALFRED", "phone", "Echo request cancelled: dropping that turn", self._dashboard)
+                try:
+                    await self.session.send_realtime_input(audio_stream_end=True)
+                except Exception:
+                    pass
+                self.interrupt()
+                continue
             if chunk.get("end"):
                 self.out_queue.put_nowait(chunk)   # after the audio already queued
                 continue

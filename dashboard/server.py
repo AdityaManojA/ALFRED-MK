@@ -1217,6 +1217,9 @@ class DashboardServer:
                         data = msg.get("bytes")
                         if data is not None:
                             item = {"data": data, "mime_type": "audio/pcm"}
+                        elif '"cancel"' in (msg.get("text") or ""):
+                            # the Echo went silent mid-request (muted, unplugged): drop the turn
+                            item = {"cancel": True}
                         elif "end_of_speech" in (msg.get("text") or ""):
                             # The client (the Echo bridge) heard the user stop:
                             # main.py closes the turn so Gemini answers.

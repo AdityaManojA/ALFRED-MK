@@ -10743,7 +10743,14 @@ class MainWindow(QMainWindow):
     def _style_mute_btn(self):
         muted = bool(self._muted)
         col = C.MUTED_C if muted else C.GREEN
-        self._mute_btn.setText("Muted" if muted else "Mic on")
+        try:
+            from memory.config_manager import get_pc_mic_enabled
+            pc_mic = get_pc_mic_enabled()
+        except Exception:
+            pc_mic = True
+        if not pc_mic:      # the Echo is the only microphone; the PC's is never opened
+            col = C.MUTED_C
+        self._mute_btn.setText(("Muted" if muted else "Mic on") if pc_mic else "PC mic off")
         self._mute_btn.setFont(ui_font(9, QFont.Weight.Medium))
         self._mute_btn.setStyleSheet(f"""
             QPushButton {{
