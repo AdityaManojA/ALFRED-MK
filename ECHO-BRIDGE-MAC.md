@@ -104,3 +104,20 @@ apps that make sound. Say "Alfred" to ask again.
 | `ALFRED: ... SSL` | No certificates: use `--alfred http://127.0.0.1:8000` when pairing |
 
 Run with `-v` for more detail. Logs from the launcher are in `logs/`.
+
+## ALFRED in the Dock
+
+```bash
+tools/build_mac_app.sh
+```
+
+This builds `~/Applications/ALFRED.app`, with ALFRED's own icon (its pixel bat in chrome on black
+glass, drawn by `tools/make_mac_icon.py`). Open it, then right-click its Dock icon and choose
+**Options > Keep in Dock**. It runs this folder's code with its `.venv`, so code changes need no
+rebuild; rebuild only if the folder moves. When the bridge is paired and the Echo's address is
+known (`data/echo_address.txt`), the app starts the bridge too.
+
+## Frosted windows
+
+`"ui_frosted": true` in `config/api_keys.json` makes ALFRED's windows see-through glass on macOS
+as on Windows. macOS draws the blur itself, so it costs ALFRED no CPU.

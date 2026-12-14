@@ -4391,8 +4391,8 @@ class LogWidget(QTextEdit):
 
 
 def _frost_enabled() -> bool:
-    """"ui_frosted": true in the config, on Windows: frosted see-through windows."""
-    return sys.platform == "win32" and bool(_read_full_config().get("ui_frosted"))
+    """"ui_frosted": true in the config, on Windows or macOS: frosted see-through windows."""
+    return sys.platform in ("win32", "darwin") and bool(_read_full_config().get("ui_frosted"))
 
 
 _URL_RE = re.compile(r"(?:Source:\s*)?(https?://[^\s<>\"]+|/[\w\-]+/v\d+/\S{20,})")
@@ -4436,6 +4436,9 @@ def _frost_window(w: QWidget, rounded: bool = False) -> None:
     so it costs ALFRED no CPU). Unlike the documented system backdrop it stays on when the window
     is not focused, which the dock never is. Needs Windows' "Transparency effects" on; without it
     the window just shows its tint. Silently nothing on failure."""
+    if sys.platform == "darwin":
+        _frost_window_mac(w, rounded)
+        return
     try:
         import ctypes
 
@@ -4454,6 +4457,42 @@ def _frost_window(w: QWidget, rounded: bool = False) -> None:
         acc = _Accent(4, 0, 0x01000000, 0)       # ACCENT_ENABLE_ACRYLICBLURBEHIND, ALFRED tints it
         data = _Data(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
         ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+    except Exception:
+        pass
+
+
+def _frost_window_mac(w: QWidget, rounded: bool = False) -> None:
+    """macOS: the system's own blur (NSVisualEffectView, composited by the window server like
+    Windows' acrylic) set behind Qt's view, which stays on top and paints the tint. Needs pyobjc;
+    silently nothing without it. Called again on every show: adds the blur view only once."""
+    from PyQt6.QtGui import QGuiApplication
+    if QGuiApplication.platformName() != "cocoa":     # offscreen (tests): winId is no NSView, reading it crashes
+        return
+    try:
+        import AppKit
+        import objc
+        view = objc.objc_object(c_void_p=int(w.winId()))
+        win = view.window()
+        if win is None:
+            return
+        frame_view = win.contentView().superview()
+        for sub in frame_view.subviews():
+            if isinstance(sub, AppKit.NSVisualEffectView) and sub.identifier() == "alfredFrost":
+                return
+        win.setOpaque_(False)
+        win.setBackgroundColor_(AppKit.NSColor.clearColor())
+        win.setAppearance_(AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameDarkAqua))
+        fx = AppKit.NSVisualEffectView.alloc().initWithFrame_(frame_view.bounds())
+        fx.setIdentifier_("alfredFrost")
+        fx.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
+        fx.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
+        fx.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
+        fx.setState_(AppKit.NSVisualEffectStateActive)     # stay frosted when not focused
+        if rounded:
+            fx.setWantsLayer_(True)
+            fx.layer().setCornerRadius_(8.0)
+            fx.layer().setMasksToBounds_(True)
+        frame_view.addSubview_positioned_relativeTo_(fx, AppKit.NSWindowBelow, win.contentView())
     except Exception:
         pass
 
@@ -10270,7 +10309,10 @@ class MainWindow(QMainWindow):
             if not ico.isNull():
                 self.setWindowIcon(ico)
                 app = QApplication.instance()
-                if app:
+                mac_icon = Path(__file__).resolve().parent / "assets" / "macos" / "ALFRED.icns"
+                if app and sys.platform == "darwin" and mac_icon.exists():
+                    app.setWindowIcon(QIcon(str(mac_icon)))   # the Dock: the glass tile, not a flat PNG
+                elif app:
                     app.setWindowIcon(ico)
 
                 # Native Win32 Taskbar icon injection with explicit 64-bit ctypes prototypes

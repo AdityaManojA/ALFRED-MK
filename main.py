@@ -4494,7 +4494,7 @@ def main():
     if any(arg in sys.argv for arg in ("--swift-orb", "--native-orb")):
         ui.enable_orb_mode(native=True)
     elif any(arg in sys.argv for arg in ("--orb", "--globe", "--mini")):
-        ui.enable_orb_mode(native=(sys.platform == "darwin"))
+        ui.enable_orb_mode(native=False)   # the themed (grayscale) Qt orb, as on Windows; --swift-orb for the Swift one
 
     def runner():
         """Wait for an API key, run AlfredLive and stop the monitor and scheduler on exit."""

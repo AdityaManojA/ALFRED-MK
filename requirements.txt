@@ -73,6 +73,9 @@ wmi;         sys_platform == "win32"
 winsdk;      sys_platform == "win32"  # SMTC session pause for exclusive playback
 pygetwindow; sys_platform == "win32"
 
+# ── macOS-only (pip skips these on Windows / Linux) ───────────────────────────
+pyobjc-framework-Cocoa>=10; sys_platform == "darwin"  # frosted windows, Dock name and icon
+
 # ── Linux-only (pip skips these automatically on Windows / macOS) ─────────────
 pulsectl;    sys_platform == "linux"
 
