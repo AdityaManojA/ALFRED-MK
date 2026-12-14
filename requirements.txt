@@ -22,6 +22,11 @@ soundfile>=0.12,<1          # wake word sample recording and the Kokoro voice
 # HTTP 403 (no speech at all), 7.3.1 is the first that works again.
 edge-tts>=7.3.1,<8
 
+# ── Echo bridge ("Alfred" wake word on the Echo) ──────────────────────────────
+# tools/echo_bridge.py --wake alfred: Whisper confirms "Alfred" was said before
+# the Echo wakes. Runs on the CPU on Windows, Apple Silicon/Intel Macs and Linux.
+faster-whisper>=1.0,<2
+
 # ── Web search & browser control ──────────────────────────────────────────────
 requests>=2.31,<3
 beautifulsoup4>=4.12,<5

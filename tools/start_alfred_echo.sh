@@ -23,7 +23,18 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SELF="$ROOT/tools/start_alfred_echo.sh"
-PY="${ALFRED_PYTHON:-$(command -v python3 || command -v python)}"
+# The repo's own venv first (run_macos.command makes .venv): macOS's /usr/bin/python3 is 3.9,
+# too old for ALFRED (3.11 or 3.12 needed)
+if [ -z "${ALFRED_PYTHON:-}" ]; then
+    for c in "$ROOT/.venv/bin/python" "$ROOT/venv/bin/python"; do
+        [ -x "$c" ] && { ALFRED_PYTHON="$c"; break; }
+    done
+fi
+PY="${ALFRED_PYTHON:-$(command -v python3.12 || command -v python3.11 || command -v python3 || command -v python)}"
+if [ "$ACTION" != uninstall ] && ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    echo "ALFRED needs Python 3.11 or 3.12; $PY is $("$PY" -V 2>&1). Run ./run_macos.command once to set it up." >&2
+    exit 1
+fi
 LABEL="com.alfred.mark-x"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DESKTOP="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/alfred-mark-x.desktop"

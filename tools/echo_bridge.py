@@ -40,7 +40,9 @@ import collections
 import json
 import logging
 import os
+import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.request
@@ -158,6 +160,8 @@ def other_app_playing(threshold: float = 0.01, samples: int = 20) -> str:
     The follow-up window takes any speech-like sound as a question, so with music
     playing it heard the song, ALFRED answered it, and the next window heard the
     song again. ALFRED's and the bridge's own Python processes do not count."""
+    if sys.platform == "darwin":
+        return _mac_app_playing()
     if sys.platform != "win32":
         return ""
     try:
@@ -180,6 +184,41 @@ def other_app_playing(threshold: float = 0.01, samples: int = 20) -> str:
                 time.sleep(0.025)
     except Exception as e:
         log.debug("could not check other apps' audio: %s", e)
+    return ""
+
+
+def _mac_app_playing() -> str:
+    """macOS: an app that is playing sound holds a sleep assertion that coreaudiod takes on
+    its behalf ("Created for PID: N"). Those PIDs, minus Python, are the apps making sound."""
+    try:
+        out = subprocess.run(["pmset", "-g", "assertions"], capture_output=True,
+                             text=True, timeout=3).stdout
+    except Exception as e:
+        log.debug("could not check other apps' audio: %s", e)
+        return ""
+    # Each assertion is a "pid N(owner): ..." line, then "Created for PID: N." and "Resources:".
+    # Apps using a microphone (audio-in) hold one too: only audio-out means making sound.
+    pids, in_audio, pid = [], False, None
+    for line in out.splitlines():
+        if re.match(r"\s*pid \d+\(", line):
+            in_audio, pid = "(coreaudiod)" in line, None
+        elif in_audio:
+            m = re.search(r"Created for PID:\s*(\d+)", line)
+            if m:
+                pid = int(m.group(1))
+            elif pid is not None and "Resources:" in line and "audio-out" in line:
+                pids.append(pid)
+    for pid in pids:
+        if pid in (0, os.getpid()):
+            continue
+        try:
+            name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True,
+                                  text=True, timeout=2).stdout.strip()
+        except Exception:
+            continue
+        name = os.path.basename(name)
+        if name and not name.lower().startswith("python"):
+            return name
     return ""
 
 
