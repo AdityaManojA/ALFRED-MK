@@ -99,6 +99,30 @@ BARGE_X = 2.0           # times the loudest the Echo has heard itself in this re
 BARGE_RUN = 6           # ~0.4 s
 
 TOKEN_FILE = Path.home() / ".alfred_echo_bridge.json"
+ECHO_PAGE_PORT = 28931      # hassmic's settings page: with ECHO_PORT, marks a hassmic Echo
+LAST_ECHO_FILE = Path(__file__).resolve().parent.parent / "data" / "echo_address.txt"
+FIND_AFTER = 3              # failed connects before looking for the Echo on the network
+
+
+async def _port_open(host: str, port: int, timeout: float = 1.5) -> bool:
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+        w.close()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+
+
+async def find_echo(near: str, port: int = ECHO_PORT) -> str | None:
+    """An Echo running hassmic on near's /24 network: after a power cut the router may give
+    it a new address. shortcut: /24 only, enough for a home network."""
+    base = near.rsplit(".", 1)[0]
+    hosts = [f"{base}.{i}" for i in range(1, 255)]
+    open_ = await asyncio.gather(*(_port_open(h, port) for h in hosts))
+    for h, ok in zip(hosts, open_):
+        if ok and await _port_open(h, ECHO_PAGE_PORT):
+            return h
+    return None
 
 
 # ── Wyoming framing (one JSON header line, then data JSON, then payload) ─────
@@ -339,6 +363,7 @@ class Bridge:
     def __init__(self, echo_host: str, echo_port: int, alfred: str, device_token: str,
                  follow_up: float = 0.0, wake: str = "alexa", cut_in: bool = False):
         self.echo_host, self.echo_port = echo_host, echo_port
+        self.connected_once = False
         # Keep a request's mic stream open through the reply, so a voice over it can cut in.
         # Needs the Echo's hassmic run with -D (duplex), or its mic is closed while it speaks
         self.cut_in = cut_in
@@ -443,11 +468,21 @@ class Bridge:
 
     async def run_forever(self) -> None:
         asyncio.ensure_future(self.typed_replies())
+        failed = 0
         while True:
             try:
                 await self.serve_echo()
+                failed = 0
             except (OSError, ConnectionError, asyncio.IncompleteReadError) as e:
                 log.warning("Echo link: %s; again in 5 s", e)
+                failed = 0 if self.connected_once else failed + 1
+                self.connected_once = False
+                if failed >= FIND_AFTER:
+                    failed = 0
+                    found = await find_echo(self.echo_host, self.echo_port)
+                    if found and found != self.echo_host:
+                        log.info("The Echo moved to %s (was %s)", found, self.echo_host)
+                        self.echo_host = found
             await asyncio.sleep(5)
 
     async def typed_replies(self) -> None:
@@ -559,8 +594,17 @@ class Bridge:
         if self.detector is not None:
             self._loop_ref[:] = [asyncio.get_running_loop()]
         self.wake_armed = self.wake_pending = False
-        reader, self.writer = await asyncio.open_connection(self.echo_host, self.echo_port)
+        try:                            # Windows waits ~21 s on an address nobody has
+            reader, self.writer = await asyncio.wait_for(
+                asyncio.open_connection(self.echo_host, self.echo_port), 5)
+        except asyncio.TimeoutError:
+            raise ConnectionError(f"no answer from {self.echo_host}") from None
         log.info("Connected to the Echo at %s:%d", self.echo_host, self.echo_port)
+        self.connected_once = True
+        try:                            # next start tries this address first
+            LAST_ECHO_FILE.write_text(self.echo_host)
+        except OSError:
+            pass
         await self.send("describe")
         await self.send("run-satellite")
         try:
@@ -902,6 +946,13 @@ def main() -> None:
         sys.exit(f"Not paired yet: run with --pair KEY first (key from ALFRED's Remote Control).")
     if not args.echo:
         sys.exit("Give the Echo's address: --echo 192.168.68.58")
+    try:
+        last = LAST_ECHO_FILE.read_text().strip()
+    except OSError:
+        last = ""
+    if last and last != args.echo:
+        log.info("Using the Echo's last address %s (given %s)", last, args.echo)
+        args.echo = last
     bridge = Bridge(args.echo, args.echo_port, args.alfred or saved["alfred"], saved["device_token"],
                     follow_up=args.follow_up, wake=args.wake, cut_in=args.cut_in)
     try:

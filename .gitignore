@@ -96,3 +96,4 @@ data/claude_tools.json
 !docs/screenshots/
 ci-requirements.txt
 data/echo_wake_rejects/
+data/echo_address.txt
