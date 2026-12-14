@@ -84,10 +84,10 @@ Mark X and is documented below.
   music or its own replies.
 - Follow-up questions: for 7 s after a reply you can just keep talking, no wake word. This is
   skipped while another app plays sound, so music doesn't trigger it.
-- Cutting in: while ALFRED speaks on the Dot, say "Alfred" (or speak over it loudly) and the
-  reply stops; what you say next is the question. Only a loud voice counts, so the Dot hearing its own speaker doesn't
-  trigger it. Needs hassmic in duplex mode (`-D`, see [Echo Dot setup](#echo-dot-setup)):
-  otherwise the Dot's mic is closed while it speaks.
+- Cutting in: while ALFRED speaks on the Dot, say "Alfred" and the reply stops; what you say
+  next is the question. Needs hassmic in duplex mode (`-D`, see [Echo Dot setup](#echo-dot-setup)),
+  otherwise the Dot's mic is closed while it speaks. Duplex is off by default: on a Dot 2 it
+  turned the voice down so far that "Alfred" was rarely heard.
 - Typed questions are answered on the Dot too.
 - If the Dot is muted or unplugged mid-question, ALFRED drops that question instead of
   answering a fragment later.
@@ -299,7 +299,9 @@ Unregister-ScheduledTask -TaskName "ALFRED with Echo"   # remove it
 
 Then say: "Alfred, what's the time in London?"
 
-**6. Optional: let yourself cut in.** To stop ALFRED mid-reply by talking over it, the Dot's
+**6. Optional, not recommended: let yourself cut in.** On a Dot 2, duplex mode's echo
+cancelling made "Alfred" too faint to be heard most of the time; leave it off unless your Dot
+still wakes reliably with it. To stop ALFRED mid-reply by talking over it, the Dot's
 mic must stay open while it speaks: hassmic's duplex mode. On the Dot's hassmic page turn on
 adb (it asks for the action button again), then from a PC with
 [Android platform-tools](https://developer.android.com/tools/releases/platform-tools):
@@ -310,7 +312,7 @@ adb shell "sed -i 's/^ARGS=\"/ARGS=\"-D /' /data/local/hassmic/hassmic.conf"
 adb reboot
 ```
 
-After a reply the bridge log then says how loud the Dot heard itself, which a cut-in must beat.
+To turn it off again, remove the `-D ` from that line the same way and reboot.
 
 To run the bridge by hand instead of the launcher, with ALFRED already running:
 
