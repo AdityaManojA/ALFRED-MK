@@ -55,6 +55,10 @@ except ImportError:                     # older websockets
 
 log = logging.getLogger("echo_bridge")
 ECHO_SILENT_S = 30.0    # no event from the Echo this long: the link is dead, reconnect
+# After a request ends (our "transcript" ends the Echo's stream) the Echo may not start listening
+# for the wake word again until it gets a fresh link (measured 2026-12-15: run-satellite, describe
+# or pong on the same link did nothing). No audio this long after a request: reconnect now
+ECHO_RESUME_S = 6.0
 
 WYOMING_VERSION = "1.5.4"
 ECHO_PORT = 16700
@@ -106,7 +110,10 @@ LAST_ECHO_FILE = Path(__file__).resolve().parent.parent / "data" / "echo_address
 FIND_AFTER = 3              # failed connects before looking for the Echo on the network
 
 
-async def _port_open(host: str, port: int, timeout: float = 1.5) -> bool:
+SCAN_CONCURRENCY = 128      # connects in flight at once: 254 together fail on a busy or small-limit host
+
+
+async def _port_open(host: str, port: int, timeout: float = 2.5) -> bool:
     try:
         _, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
         w.close()
@@ -120,10 +127,17 @@ async def find_echo(near: str, port: int = ECHO_PORT) -> str | None:
     it a new address. shortcut: /24 only, enough for a home network."""
     base = near.rsplit(".", 1)[0]
     hosts = [f"{base}.{i}" for i in range(1, 255)]
-    open_ = await asyncio.gather(*(_port_open(h, port) for h in hosts))
-    for h, ok in zip(hosts, open_):
-        if ok and await _port_open(h, ECHO_PAGE_PORT):
-            return h
+    sem = asyncio.Semaphore(SCAN_CONCURRENCY)
+
+    async def probe(h: str) -> bool:
+        async with sem:
+            return await _port_open(h, port)
+
+    for _ in range(2):          # a sleeping Wi-Fi Echo can miss the first sweep
+        open_ = await asyncio.gather(*(probe(h) for h in hosts))
+        for h, ok in zip(hosts, open_):
+            if ok and await _port_open(h, ECHO_PAGE_PORT):
+                return h
     return None
 
 
@@ -403,6 +417,7 @@ class Bridge:
                  follow_up: float = 0.0, wake: str = "alexa", cut_in: bool = False):
         self.echo_host, self.echo_port = echo_host, echo_port
         self.connected_once = False
+        self.resume_by = 0.0            # monotonic: the Echo's stream is due back by then (0: not waiting)
         # Keep a request's mic stream open through the reply, so a voice over it can cut in.
         # Needs the Echo's hassmic run with -D (duplex), or its mic is closed while it speaks
         self.cut_in = cut_in
@@ -629,10 +644,17 @@ class Bridge:
                     log.info("Listening %.0f s for a follow-up", self.after_reply)
             log.debug("Listening for 'Alfred'")
 
+    def _read_timeout(self) -> float:
+        """How long serve_echo waits for the Echo's next event: short while its stream is due back."""
+        if not self.resume_by:
+            return ECHO_SILENT_S
+        return min(ECHO_SILENT_S, max(0.1, self.resume_by - time.monotonic()))
+
     async def serve_echo(self) -> None:
         if self.detector is not None:
             self._loop_ref[:] = [asyncio.get_running_loop()]
         self.wake_armed = self.wake_pending = False
+        self.resume_by = 0.0
         try:                            # Windows waits ~21 s on an address nobody has
             reader, self.writer = await asyncio.wait_for(
                 asyncio.open_connection(self.echo_host, self.echo_port), 5)
@@ -651,9 +673,13 @@ class Bridge:
                 try:
                     # The Echo streams or pings all the time; silence means it lost power or
                     # Wi-Fi without closing the link, which would otherwise wait here forever
-                    etype, data, payload = await asyncio.wait_for(wy_read(reader), ECHO_SILENT_S)
+                    etype, data, payload = await asyncio.wait_for(wy_read(reader), self._read_timeout())
                 except asyncio.TimeoutError:
+                    if self.resume_by:
+                        raise ConnectionError("the Echo did not resume listening after the request")
                     raise ConnectionError(f"nothing from the Echo for {ECHO_SILENT_S:.0f} s")
+                if etype in ("audio-chunk", "run-pipeline"):
+                    self.resume_by = 0.0
                 if etype == "run-pipeline" and data.get("start_stage") == "wake":
                     # -w remote: the Echo streams so the wake word is heard here. One during a reply
                     # (for a barge-in) leaves the request alone
@@ -739,6 +765,8 @@ class Bridge:
                 prefix, self.barge_prefix = self.barge_prefix, None
                 self._start_request(prefix)
             else:
+                if self.writer is not None:
+                    self.resume_by = time.monotonic() + ECHO_RESUME_S
                 self._arm(after_reply=True)     # the Echo's wake word stream, if one runs already
 
     async def _pump_mic(self, mic: asyncio.Queue, ws) -> None:
