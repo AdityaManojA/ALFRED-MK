@@ -4478,6 +4478,7 @@ def _frost_window_mac(w: QWidget, rounded: bool = False) -> None:
         frame_view = win.contentView().superview()
         for sub in frame_view.subviews():
             if isinstance(sub, AppKit.NSVisualEffectView) and sub.identifier() == "alfredFrost":
+                _mac_pure_blur(sub)
                 return
         win.setOpaque_(False)
         win.setBackgroundColor_(AppKit.NSColor.clearColor())
@@ -4493,6 +4494,28 @@ def _frost_window_mac(w: QWidget, rounded: bool = False) -> None:
             fx.layer().setCornerRadius_(8.0)
             fx.layer().setMasksToBounds_(True)
         frame_view.addSubview_positioned_relativeTo_(fx, AppKit.NSWindowBelow, win.contentView())
+        fx.displayIfNeeded()
+        _mac_pure_blur(fx)
+        QTimer.singleShot(300, lambda: _mac_pure_blur(fx))   # AppKit builds the layers lazily
+    except Exception:
+        pass
+
+
+def _mac_pure_blur(fx) -> None:
+    """Make the macOS blur a plain gray blur like Windows' acrylic: drop the material's own tints
+    (fill, tone, and a tint taken from the wallpaper) and its 1.6x colour boost, which made what
+    is behind the window show through blue. ALFRED's own 45 % tint goes on top, as on Windows.
+    shortcut: relies on NSVisualEffectView's private layer names, re-check if macOS changes them."""
+    def walk(layer):
+        for sub in layer.sublayers() or []:
+            if sub.className() == "CABackdropLayer":
+                sub.setValue_forKeyPath_(0.0, "filters.colorSaturate.inputAmount")
+            elif sub.name() in ("fill", "tone", "desktop tint"):
+                sub.setHidden_(True)
+            walk(sub)
+    try:
+        if fx.layer() is not None:
+            walk(fx.layer())
     except Exception:
         pass
 
