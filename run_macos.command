@@ -32,6 +32,14 @@ find_python() {
     return 1
 }
 
+# python.org's Python trusts no certificates until its "Install Certificates" step: without
+# this, every urllib download (wake word models, updates) fails with CERTIFICATE_VERIFY_FAILED
+use_certifi() {
+    local ca
+    ca="$("$VENV/bin/python" -c 'import certifi; print(certifi.where())' 2>/dev/null)" || return 0
+    [ -n "$ca" ] && export SSL_CERT_FILE="$ca" REQUESTS_CA_BUNDLE="$ca"
+}
+
 setup_venv() {
     if [ ! -x "$VENV/bin/python" ]; then
         BASE="$(find_python)" || {
@@ -44,9 +52,16 @@ setup_venv() {
         "$BASE" -m venv "$VENV"
     fi
     echo "• Installing packages (first run takes a few minutes)"
-    "$VENV/bin/python" -m pip install --upgrade pip wheel >/dev/null
+    "$VENV/bin/python" -m pip install --upgrade pip wheel certifi >/dev/null
     "$VENV/bin/python" -m pip install -r requirements.txt
+    use_certifi
     "$VENV/bin/python" -m playwright install chromium || echo "  (browser control: playwright chromium not installed)"
+    echo "• Downloading the wake word models (the Echo bridge's 'Alfred' needs them)"
+    "$VENV/bin/python" -c "from core.wake_word import ensure_models_downloaded as d; ok, m = d(logger=print); print('  ' + str(m))" \
+        || echo "  (wake word models not downloaded; retry with --setup)"
+    echo "• Building the native orb"
+    "$VENV/bin/python" -c "from core.orb_ipc import build_native_orb_binary as b; print('  built' if b() else '  skipped (needs Xcode command line tools)')" \
+        || true
     touch "$VENV/.alfred-installed"
 }
 
@@ -54,6 +69,8 @@ if [ "$1" = "--setup" ] || [ ! -f "$VENV/.alfred-installed" ]; then
     setup_venv
     [ "$1" = "--setup" ] && { echo "Setup done."; exit 0; }
 fi
+
+use_certifi
 
 # Apple Silicon: one math thread pool each, no busy-waiting
 export PYTHONUNBUFFERED=1

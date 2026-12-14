@@ -89,6 +89,9 @@ sleep 2
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 export CT2_USE_MKL=0          # Whisper without MKL's ~720 MB reserve
 export PYTHONUNBUFFERED=1
+# python.org's Python has no CA certificates of its own: use certifi's
+CA="$("$PY" -c 'import certifi; print(certifi.where())' 2>/dev/null || true)"
+[ -n "$CA" ] && export SSL_CERT_FILE="$CA" REQUESTS_CA_BUNDLE="$CA"
 
 cd "$ROOT"
 nohup "$PY" "$ROOT/main.py" > logs/alfred.out.log 2> logs/alfred.err.log < /dev/null &
