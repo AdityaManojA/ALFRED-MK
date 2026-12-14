@@ -252,18 +252,23 @@ def _ensure_network_access(port: int) -> None:
             if "disabled" in r.stdout.lower():
                 return  # firewall off — nothing to do
 
-            py = sys.executable
+            import shlex
+            # A venv's python is a symlink and the firewall lists the resolved binary, so match on
+            # that or the dialog would reappear on every launch; it also keeps a path with spaces whole
+            py = os.path.realpath(sys.executable)
             listed = subprocess.run(
                 [fw_ctl, "--listapps"], capture_output=True, text=True, timeout=5,
             )
-            if py in listed.stdout:
+            if py in listed.stdout or sys.executable in listed.stdout:
                 return  # already allowed
 
             print("[Dashboard] One-time network setup — enter your password in the macOS dialog.")
+            qpy = shlex.quote(py)
+            shell_cmd = f"{fw_ctl} --add {qpy} && {fw_ctl} --unblockapp {qpy}"
+            shell_cmd = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')   # AppleScript string escapes
             subprocess.run(
                 ["osascript", "-e",
-                 f'do shell script "{fw_ctl} --add {py} && {fw_ctl} --unblockapp {py}"'
-                 f' with administrator privileges'],
+                 f'do shell script "{shell_cmd}" with administrator privileges'],
                 timeout=60,
             )
         except Exception:
