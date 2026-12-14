@@ -153,8 +153,9 @@ streams to the PC all the time (about 256 kbit/s on the LAN), "Alexa" no longer 
 
 ### Prerequisites
 
-- **Operating system**: Windows 10 or 11. macOS and Linux are supported for the desktop
-  build below. **The Echo bridge and the launcher are tested on Windows only.**
+- **Operating system**: Windows 10 or 11, or macOS. Linux is supported for the desktop
+  build below. **The Echo bridge and the launcher run on Windows and macOS** (macOS: see
+  [ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md)).
 - **Python**: 3.12.x recommended. 3.11 also works. 3.13 is not recommended, because of
   binary wheel and C-extension problems with PyAudio, PyQt6 and PyAutoGUI.
 - **Hardware**: standard microphone and speakers (or an Echo Dot, see below). No dedicated GPU
@@ -186,16 +187,16 @@ Then continue with [Gemini key setup](#gemini-key-setup) and, for the Echo,
 ### macOS (Apple Silicon or Intel)
 
 ```bash
-# 1. Install prerequisites via Homebrew
-brew install yt-dlp ffmpeg portaudio python-tk@3.12
+# 1. Install Python 3.12 from python.org, or: brew install python@3.12
+#    (macOS's /usr/bin/python3 is 3.9, too old)
+#    Optional, for audio/video conversion: brew install ffmpeg
 
-# 2. Clone the repository and install dependencies
+# 2. Clone the repository
 git clone https://github.com/AdityaManojA/ALFRED-MK-X.git
 cd ALFRED-MK-X
-pip install -r requirements.txt
 
-# 3. Launch ALFRED (no Ollama needed; defaults to Gemini Live)
-python main.py
+# 3. Set up once (creates .venv and installs the packages), then launch ALFRED
+./run_macos.command
 ```
 
 ### Linux (Ubuntu, Debian, Fedora, Arch)
@@ -324,7 +325,8 @@ Add `-v` for more detail. You should see `Connected to the Echo`, then for each 
 `Wake word: listening`, `ALFRED answers` and `Reply played`.
 
 More on the bridge, including the list of fixes made while testing it live, is in
-[ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md).
+[ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md). For macOS, see
+[ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md).
 
 ---
 
@@ -1661,8 +1663,8 @@ Turn on Windows **Settings > Personalization > Colors > Transparency effects**, 
   ([summary](https://creativecommons.org/licenses/by-nc/4.0/)). Plus Jakarta Sans: SIL Open
   Font Licence (`assets/fonts/OFL.txt`).
 
-More: [ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md) for the bridge's details,
-[MARK_IX_README.md](MARK_IX_README.md) for the original Mark IX readme.
+More: [ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md) and [ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md)
+for the bridge's details, [MARK_IX_README.md](MARK_IX_README.md) for the original Mark IX readme.
 
 <p align="center">
   <a href="https://buymeacoffee.com/adityamanoj" target="_blank">
