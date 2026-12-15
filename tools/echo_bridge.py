@@ -679,8 +679,9 @@ class Bridge:
             raise ConnectionError(f"no answer from {self.echo_host}") from None
         log.info("Connected to the Echo at %s:%d", self.echo_host, self.echo_port)
         self.connected_once = True
-        try:                            # next start tries this address first
-            LAST_ECHO_FILE.write_text(self.echo_host)
+        try:                            # next start tries this address first (not USB's: it moves)
+            if self.echo_host != "127.0.0.1":
+                LAST_ECHO_FILE.write_text(self.echo_host)
         except OSError:
             pass
         await self.send("describe")
@@ -1039,7 +1040,7 @@ def main() -> None:
         last = LAST_ECHO_FILE.read_text().strip()
     except OSError:
         last = ""
-    if last and last != args.echo:
+    if last and last != args.echo and args.echo != "127.0.0.1":    # 127.0.0.1: over USB (adb forward)
         log.info("Using the Echo's last address %s (given %s)", last, args.echo)
         args.echo = last
     bridge = Bridge(args.echo, args.echo_port, args.alfred or saved["alfred"], saved["device_token"],
