@@ -13,6 +13,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# py2app sets sys.frozen even in alias mode; ALFRED would then look for config/ and data/ in the
+# bundle instead of this checkout, start with defaults (blue theme, no frost, setup dialog)
+sys.__dict__.pop("frozen", None)
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
