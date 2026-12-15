@@ -106,7 +106,7 @@ def test_close_button_emits_stop_requested(surf):
 def test_show_toast_formats_centres_and_starts_timer(surf):
     s, _ = surf
     s.show_toast("volume up")
-    assert s._toast_lbl.text() == "◈  VOLUME UP  ◈"
+    assert s._toast_lbl.text() == "Volume up"
     assert not s._toast_lbl.isHidden()
     assert s._toast_lbl.width() >= 140 and s._toast_lbl.height() >= 34
     assert s._toast_lbl.x() == (s.width() - s._toast_lbl.width()) // 2
@@ -126,7 +126,7 @@ def test_show_toast_ignores_empty_text(surf):
 def test_toast_requested_signal_shows_toast(surf):
     s, ctrl = surf
     ctrl.toast_requested.emit("muted")
-    assert "MUTED" in s._toast_lbl.text()
+    assert s._toast_lbl.text() == "Muted"
 
 
 def test_show_toast_off_gui_thread_is_marshalled(surf, monkeypatch):
@@ -196,3 +196,16 @@ def test_spinner_tick_wraps_and_paints():
     sp.stop()
     assert not sp._timer.isActive()
     sp.deleteLater()
+
+
+def test_video_is_drawn_by_alfred_and_goes_fullscreen(surf):
+    """The view is not a native QVideoWidget (it covered ALFRED's panels on the Mac), and the
+    fullscreen view shares its sink and comes back on close."""
+    s, _ = surf
+    v = s.video_widget()
+    assert type(v).__name__ == "_FrameView" and v.sink is not None
+    s.toggle_fullscreen()
+    assert s._fullscreen is not None and s._fullscreen.sink is v.sink
+    assert s._fs_btn.text() == "Exit fullscreen"
+    s.toggle_fullscreen()
+    assert s._fullscreen is None and s._fs_btn.text() == "Fullscreen"

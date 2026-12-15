@@ -62,7 +62,8 @@ class LocalUrlBackend(QObject, BackendBase):
 
         self._player = QMediaPlayer(self)
         self._player.setAudioOutput(self._audio)
-        self._player.setVideoOutput(video_widget)
+        # the surface's own view hands over its sink; a plain QVideoWidget is taken as is
+        self._player.setVideoOutput(getattr(video_widget, "sink", video_widget))
 
         self._audio_player = QMediaPlayer(self)
         self._audio_player.errorOccurred.connect(self._on_audio_player_error)

@@ -1,12 +1,12 @@
 """
 core/hud_video/surface.py — HudVideoSurface widget.
 
-A QWidget that hosts QVideoWidget + on-theme loading chrome.
+A QWidget that hosts the video view (drawn by ALFRED) + on-theme loading chrome.
 Sits in slot 2 of MainWindow._hud_cam_stack.
 
 When IDLE:  invisible (stack shows HudCanvas)
 When RESOLVING / LOADING:  spinner + status text in HUD palette
-When PLAYING / PAUSED:  QVideoWidget fills the region
+When PLAYING / PAUSED:  the video view fills the region
 When ERROR:  brief error flash then IDLE
 
 Theme integration: reads C.PRI, C.PRI_DIM, C.BG, C.TEXT_DIM from ui.py
@@ -16,13 +16,14 @@ class C at construction. A theme switch triggers a stylesheet refresh.
 from __future__ import annotations
 
 import math
+import sys
 import time
 import logging
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-from PyQt6.QtMultimediaWidgets import QVideoWidget
+from PyQt6.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PyQt6.QtMultimedia import QVideoFrame, QVideoSink
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -116,13 +117,65 @@ class _SpinnerWidget(QWidget):
 # HudVideoSurface
 # ---------------------------------------------------------------------------
 
+class _FrameView(QWidget):
+    """The video, drawn by ALFRED itself from the player's frames. A native QVideoWidget
+    is a separate OS view on the Mac that covers ALFRED's panels and popups; this paints
+    like any widget, so they stack above it. Several views can share one sink (fullscreen)."""
+
+    def __init__(self, sink: QVideoSink | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.sink = sink or QVideoSink(self)
+        self._img = QImage()
+        self.sink.videoFrameChanged.connect(self._on_frame)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def _on_frame(self, frame: QVideoFrame) -> None:
+        if self.isVisible():        # shortcut: converts every frame on the CPU; fine at HUD sizes
+            self._img = frame.toImage()
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), Qt.GlobalColor.black)
+        if not self._img.isNull():
+            size = self._img.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            r = QRect(QPoint((self.width() - size.width()) // 2, (self.height() - size.height()) // 2), size)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawImage(r, self._img)
+
+
+class _FullscreenView(_FrameView):
+    """The same video filling the screen. Esc, a double-click or the button leaves."""
+
+    closed = pyqtSignal()
+
+    def __init__(self, sink: QVideoSink) -> None:
+        super().__init__(sink)
+        self.setWindowTitle("ALFRED video")
+        self.setCursor(Qt.CursorShape.BlankCursor)
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F):
+            self.close()
+        else:
+            super().keyPressEvent(e)
+
+    def mouseDoubleClickEvent(self, _e) -> None:
+        self.close()
+
+    def closeEvent(self, e) -> None:
+        self.closed.emit()
+        super().closeEvent(e)
+
+
 class HudVideoSurface(QWidget):
     """Replaces (via QStackedWidget) the HudCanvas during video playback.
 
     Layout:
         _content_stack (QStackedWidget):
             0 -> _loading_panel  (spinner + status label)
-            1 -> _video_widget   (QVideoWidget — fills region when playing)
+            1 -> _video_widget   (_FrameView — fills region when playing)
             2 -> _error_panel    (brief flash)
     """
 
@@ -145,8 +198,12 @@ class HudVideoSurface(QWidget):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._hide_toast)
 
+        self._fullscreen: _FullscreenView | None = None
         self._build_ui()
         self._connect_controller()
+        theme = getattr(sys.modules.get("ui"), "C", None)    # the active theme (it was never applied)
+        if theme is not None:
+            self.apply_theme(theme.PRI, theme.PRI_DIM, theme.BG, theme.TEXT_DIM)
 
     # ------------------------------------------------------------------
     # Public API
@@ -160,7 +217,7 @@ class HudVideoSurface(QWidget):
             return
         if not text or not self._toast_lbl or not self._toast_timer:
             return
-        self._toast_lbl.setText(f"◈  {text.upper()}  ◈")
+        self._toast_lbl.setText(text[:1].upper() + text[1:])
         self._toast_lbl.adjustSize()
         w = max(140, self._toast_lbl.width() + 32)
         h = max(34, self._toast_lbl.height() + 14)
@@ -181,9 +238,22 @@ class HudVideoSurface(QWidget):
         if self._toast_lbl:
             self._toast_lbl.hide()
 
-    def video_widget(self) -> QVideoWidget:
-        """Return the QVideoWidget for the backend to attach to."""
+    def video_widget(self) -> _FrameView:
+        """Return the video view; the backend attaches the player to its `sink`."""
         return self._video_widget
+
+    def toggle_fullscreen(self) -> None:
+        if self._fullscreen is not None:
+            self._fullscreen.close()
+            return
+        self._fullscreen = _FullscreenView(self._video_widget.sink)
+        self._fullscreen.closed.connect(self._on_fullscreen_closed)
+        self._fullscreen.showFullScreen()
+        self._fs_btn.setText("Exit fullscreen")
+
+    def _on_fullscreen_closed(self) -> None:
+        self._fullscreen = None
+        self._fs_btn.setText("Fullscreen")
 
     def apply_theme(self, pri: str, pri_dim: str, bg: str, text_dim: str) -> None:
         """Refresh theme colours. Call when theme changes mid-playback."""
@@ -219,6 +289,7 @@ class HudVideoSurface(QWidget):
             self._spinner.stop()
             self._content_stack.setCurrentIndex(1)  # video widget
             self._close_btn.show()
+            self._fs_btn.show()
             self._pause_overlay.hide()
             if hasattr(self, "_controls_strip"):
                 self._controls_strip.show()
@@ -227,6 +298,7 @@ class HudVideoSurface(QWidget):
             self._content_stack.setCurrentIndex(1)
             self._pause_overlay.show()
             self._close_btn.show()
+            self._fs_btn.show()
             if hasattr(self, "_controls_strip"):
                 self._controls_strip.show()
         elif state == VideoState.ENDED:
@@ -239,11 +311,17 @@ class HudVideoSurface(QWidget):
             self._spinner.stop()
             self._content_stack.setCurrentIndex(2)  # error panel
             self._close_btn.show()
+            self._fs_btn.hide()
+            if self._fullscreen is not None:
+                self._fullscreen.close()
             if hasattr(self, "_controls_strip"):
                 self._controls_strip.hide()
         elif state == VideoState.IDLE:
             self._spinner.stop()
             self._pause_overlay.hide()
+            self._fs_btn.hide()
+            if self._fullscreen is not None:
+                self._fullscreen.close()
             if hasattr(self, "_controls_strip"):
                 self._controls_strip.hide()
 
@@ -292,7 +370,7 @@ class HudVideoSurface(QWidget):
         self._mute_badge.hide()
 
         # Pause overlay label (absolute position)
-        self._pause_overlay = QLabel("⏸  PAUSED", self)
+        self._pause_overlay = QLabel("Paused", self)
         self._pause_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._pause_overlay.hide()
 
@@ -309,10 +387,18 @@ class HudVideoSurface(QWidget):
         row.setContentsMargins(10, 5, 10, 5)
         row.setSpacing(6)
 
-        self._title_lbl = QLabel("◈  VISUAL HUD")
+        self._title_lbl = QLabel("Visual HUD")
         self._title_lbl.setFont(self._tech_font(8, bold=True))
 
-        self._close_btn = QPushButton("✕  CLOSE")
+        self._fs_btn = QPushButton("Fullscreen")
+        self._fs_btn.setFont(self._tech_font(8))
+        self._fs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._fs_btn.setFlat(True)
+        self._fs_btn.setToolTip("Fill the screen (Esc or double-click to leave)")
+        self._fs_btn.clicked.connect(self.toggle_fullscreen)
+        self._fs_btn.hide()
+
+        self._close_btn = QPushButton("Close")
         self._close_btn.setFont(self._tech_font(8))
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setFlat(True)
@@ -321,6 +407,7 @@ class HudVideoSurface(QWidget):
 
         row.addWidget(self._title_lbl)
         row.addStretch()
+        row.addWidget(self._fs_btn)
         row.addWidget(self._close_btn)
         return row
 
@@ -342,12 +429,9 @@ class HudVideoSurface(QWidget):
         return w
 
     def _build_video_panel(self) -> QWidget:
-        """Create the QVideoWidget used as the video panel."""
-        self._video_widget = QVideoWidget()
-        self._video_widget.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        self._video_widget.setStyleSheet("background: #000000;")
+        """Create the video view (drawn by ALFRED, so panels and popups stack above it)."""
+        self._video_widget = _FrameView()
+        self._video_widget.mouseDoubleClickEvent = lambda _e: self.toggle_fullscreen()
         return self._video_widget
 
     def _build_error_panel(self) -> QWidget:
@@ -385,12 +469,13 @@ class HudVideoSurface(QWidget):
             f"color: {pri}; background: transparent;"
             f" letter-spacing: 2px;"
         )
-        self._close_btn.setStyleSheet(f"""
-            QPushButton {{
-                color: {dim}; background: transparent; border: none; padding: 2px 8px;
-            }}
-            QPushButton:hover {{ color: {pri}; }}
-        """)
+        for btn in (self._close_btn, self._fs_btn):
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    color: {dim}; background: transparent; border: none; padding: 2px 8px;
+                }}
+                QPushButton:hover {{ color: {pri}; }}
+            """)
         self._status_lbl.setStyleSheet(
             f"color: {pri}; background: transparent;"
             f" letter-spacing: 1px;"
