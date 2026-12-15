@@ -1175,7 +1175,7 @@ TOOL = {
             },
             "browser": {
                 "type": "STRING",
-                "description": "Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Omit to use the currently active browser."
+                "description": "Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Only when the user names one; omit to use their default browser."
             },
             "url": {
                 "type": "STRING",

@@ -53,25 +53,32 @@ def _running(app: str) -> bool:
         return False
 
 
+def default_browser() -> str | None:
+    """The app macOS opens web links with (System Settings > Desktop & Dock > Default web
+    browser), if it is one this module can drive."""
+    import plistlib
+    try:
+        raw = subprocess.run(["defaults", "export",
+                              "com.apple.LaunchServices/com.apple.launchservices.secure", "-"],
+                             capture_output=True, timeout=5).stdout
+        for h in plistlib.loads(raw).get("LSHandlers", []):
+            if h.get("LSHandlerURLScheme") in ("https", "http"):
+                want = h.get("LSHandlerRoleAll", "").lower()     # stored lower-case: com.brave.browser
+                return next((app for b, app in _BUNDLES.items() if b.lower() == want), None)
+    except Exception:
+        pass
+    return None         # never set: macOS uses Safari
+
+
 def pick_browser(name: str | None = None) -> str:
-    """The app to drive: the one named, else the frontmost browser, else a running one,
-    else Safari. Raises PageError for a browser that cannot be driven this way."""
+    """The app to drive: the one the user named, else their default browser (Safari when
+    none is set). Raises PageError for a browser that cannot be driven this way."""
     if name:
         app = _NAMES.get(name.lower().strip())
         if not app:
             raise PageError(f"I can drive Safari, Chrome, Brave or Edge, not {name}.")
         return app
-    try:
-        front = _osa(['tell application "System Events" to get bundle identifier of '
-                      '(first process whose frontmost is true)'])
-        if front in _BUNDLES:
-            return _BUNDLES[front]
-    except Exception:
-        pass
-    for app in _JS_VERB:
-        if _running(app):
-            return app
-    return "Safari"
+    return default_browser() or "Safari"
 
 
 def run_js(app: str, js: str) -> str:

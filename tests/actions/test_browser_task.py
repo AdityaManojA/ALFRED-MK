@@ -49,3 +49,13 @@ def test_browser_setting_off_is_told_to_the_user(page, monkeypatch):
         raise mac_page.PageError("JavaScript from Apple Events is off. In Safari: ...")
     monkeypatch.setattr(mac_page, "snapshot", off)
     assert bt.browser_task({"goal": "g"}).startswith("JavaScript from Apple Events is off")
+
+
+def test_default_browser_is_read_from_launchservices(monkeypatch):
+    import plistlib
+    from types import SimpleNamespace
+    data = plistlib.dumps({"LSHandlers": [{"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "x"},
+                                          {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.brave.browser"}]})
+    monkeypatch.setattr(mac_page.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=data))
+    assert mac_page.pick_browser() == "Brave Browser"
+    assert mac_page.pick_browser("safari") == "Safari"      # a named browser wins

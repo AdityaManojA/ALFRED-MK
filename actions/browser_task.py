@@ -122,7 +122,7 @@ TOOL = {
         "properties": {
             "goal": {"type": "STRING", "description": "The user's whole request, in their words"},
             "browser": {"type": "STRING",
-                        "description": "safari | chrome | brave | edge. Omit to use the browser in use"},
+                        "description": "safari | chrome | brave | edge. Only when the user names one; omit to use their default browser"},
         },
         "required": ["goal"],
     },
