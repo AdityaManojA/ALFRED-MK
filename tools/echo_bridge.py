@@ -223,7 +223,7 @@ def _mac_app_playing() -> str:
             elif pid is not None and "Resources:" in line and "audio-out" in line:
                 pids.append(pid)
     for pid in pids:
-        if pid in (0, os.getpid()):
+        if pid in (0, os.getpid(), os.getppid()):     # the parent: ALFRED.app, when it started this bridge
             continue
         try:
             name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True,
@@ -231,7 +231,7 @@ def _mac_app_playing() -> str:
         except Exception:
             continue
         name = os.path.basename(name)
-        if name and not name.lower().startswith("python"):
+        if name and not name.lower().startswith("python") and name.lower() != "alfred":   # ALFRED.app's own replies
             return name
     return ""
 

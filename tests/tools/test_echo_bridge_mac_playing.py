@@ -103,3 +103,9 @@ def test_pmset_exception_returns_empty(patch_run):
     assert eb._mac_app_playing() == ""
     # pmset is the only command attempted when it fails.
     assert [c[0] for c in fake.calls] == ["pmset"]
+
+
+def test_alfred_app_own_reply_returns_empty(patch_run):
+    """ALFRED.app playing its own reply is not 'another app': it blocked every follow-up."""
+    patch_run(PMSET_SAMPLE, {"23249": "/Users/x/Applications/ALFRED.app/Contents/MacOS/ALFRED"})
+    assert eb._mac_app_playing() == ""

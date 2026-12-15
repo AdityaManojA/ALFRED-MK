@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # py2app sets sys.frozen even in alias mode; ALFRED would then look for config/ and data/ in the
 # bundle instead of this checkout, start with defaults (blue theme, no frost, setup dialog)
 sys.__dict__.pop("frozen", None)
+
+# opened from the Dock, ALFRED's output went nowhere; keep it where the other launchers do
+(ROOT / "logs").mkdir(exist_ok=True)
+sys.stdout = open(ROOT / "logs" / "alfred.out.log", "a", buffering=1, encoding="utf-8")
+sys.stderr = open(ROOT / "logs" / "alfred.err.log", "a", buffering=1, encoding="utf-8")
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
