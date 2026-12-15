@@ -1,6 +1,6 @@
 """Teach the Echo the Wi-Fi networks this Mac knows, so it follows you between them.
 
-Run it yourself, while the Mac and the Echo share a network the Echo already knows:
+Run it yourself, with the Echo plugged into this Mac by a USB data cable, or while the Mac and\nthe Echo share a network the Echo already knows:
 
     .venv/bin/python tools/echo_add_wifi.py                 # every network the Mac has saved
     .venv/bin/python tools/echo_add_wifi.py "Aditya’s iphone" Hytz1
@@ -89,9 +89,14 @@ def main() -> None:
         return
 
     adb = adb_path()
-    echo = args.echo or (ROOT / "data" / "echo_address.txt").read_text().strip()
-    target = f"{echo}:5555"
-    subprocess.run([adb, "connect", target], check=True)
+    usb = [l.split()[0] for l in subprocess.run([adb, "devices"], capture_output=True, text=True)
+           .stdout.splitlines()[1:] if l.endswith("\tdevice") and ":" not in l.split()[0]]
+    if usb and not args.echo:               # plugged into this Mac: no shared Wi-Fi needed
+        target = usb[0]
+    else:
+        echo = args.echo or (ROOT / "data" / "echo_address.txt").read_text().strip()
+        target = f"{echo}:5555"
+        subprocess.run([adb, "connect", target], check=True)
 
     def sh(cmd: str) -> str:
         r = subprocess.run([adb, "-s", target, "shell", cmd], capture_output=True, text=True)
