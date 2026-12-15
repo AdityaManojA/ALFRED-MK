@@ -805,6 +805,7 @@ class Bridge:
 
         before = collections.deque(maxlen=PREFIX_CHUNKS)   # sent ahead of the question's start
         talking, loud_run, quiet_run, listened, loudest = False, 0.0, 0.0, 0.0, 0
+        peaks: list[int] = []               # the room's hiss: this Dot's mic idles at ~500-1100, not ~50
         held_q: list[bytes] | None = None   # a start not yet long enough to be the question
         short_q: list[bytes] | None = None  # a short phrase before a pause: the wake word's end, or
                                             # a short question if nothing follows it
@@ -819,7 +820,9 @@ class Bridge:
             lvl = peak(chunk)
             if talking:
                 loudest = max(loudest, lvl)
-            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION)
+            peaks.append(lvl)
+            floor = sorted(peaks)[len(peaks) // 5] if len(peaks) >= 10 else 0
+            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION, 2 * floor)   # else it never hears you stop
             loud_run = loud_run + secs if loud else 0.0
             if not talking and loud and (quiet_run >= GAP_S or loud_run >= WAKE_TAIL_S):
                 talking, held_q, spoken, short_q = True, list(before), 0.0, None
