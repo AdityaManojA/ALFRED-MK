@@ -421,6 +421,7 @@ class Bridge:
                  follow_up: float = 0.0, wake: str = "alexa", cut_in: bool = False):
         self.echo_host, self.echo_port = echo_host, echo_port
         self.connected_once = False
+        self.relink = False             # we closed the link after a request: reconnect at once
         self.resume_by = 0.0            # monotonic: the Echo's stream is due back by then (0: not waiting)
         # Keep a request's mic stream open through the reply, so a voice over it can cut in.
         # Needs the Echo's hassmic run with -D (duplex), or its mic is closed while it speaks
@@ -531,10 +532,17 @@ class Bridge:
             try:
                 await self.serve_echo()
                 failed = 0
+                if self.relink:
+                    self.relink = False
+                    continue
             except EchoNotResumed as e:
                 log.info("Echo link: %s; reconnecting now", e)
                 continue
             except (OSError, ConnectionError, asyncio.IncompleteReadError) as e:
+                if self.relink:                 # we closed it after a request: straight back
+                    self.relink = False
+                    log.info("Echo link: fresh link after the request")
+                    continue
                 log.warning("Echo link: %s; again in 5 s", e)
                 failed = 0 if self.connected_once else failed + 1
                 self.connected_once = False
@@ -774,7 +782,10 @@ class Bridge:
                 self._start_request(prefix)
             else:
                 if self.writer is not None:
-                    self.resume_by = time.monotonic() + ECHO_RESUME_S
+                    # The Echo listens again only on a fresh link, and the read waiting on this one
+                    # would sit out its full 30 s first: deaf all that time. Relink now
+                    self.relink = True
+                    self.writer.close()
                 self._arm(after_reply=True)     # the Echo's wake word stream, if one runs already
 
     async def _pump_mic(self, mic: asyncio.Queue, ws) -> None:

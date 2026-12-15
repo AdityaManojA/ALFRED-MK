@@ -2192,7 +2192,13 @@ class AlfredLive:
             "Sensitive or destructive requests originating from Alexa are strictly denied.\n\n"
         )
 
-        parts = [time_ctx, identity_ctx, heavenly_ctx, alexa_ctx]
+        # On the Echo's mic, a question starting with "Alfred" (a German name) was heard as German:
+        # answers like "Ich habe verstanden" and calls to the translator
+        lang_ctx = ("[LANGUAGE]\nThe user speaks English. Hear speech as English, "
+                    "and answer in English, unless they clearly ask for another language. "
+                    "\"Alfred\" is your name, not a sign of German. If a request is unclear, ask them to "
+                    "repeat it; never answer from an earlier question instead.\n\n")
+        parts = [time_ctx, identity_ctx, heavenly_ctx, alexa_ctx, lang_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)

@@ -12,6 +12,12 @@ import pytest
 
 from core import audio_devices as ad
 
+
+@pytest.fixture(autouse=True)
+def _probe_like_windows(monkeypatch):
+    """These tests check the open-a-stream probes, which only run on Windows."""
+    monkeypatch.setattr(ad.sys, "platform", "win32")
+
 APIS = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"}]
 MME, DS, WASAPI = 0, 1, 2
 
