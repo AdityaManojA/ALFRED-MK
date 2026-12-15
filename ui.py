@@ -5089,31 +5089,31 @@ class NotesTerminalWidget(QWidget):
         top_bar.setSpacing(6)
 
         self._count_lbl = QLabel("0 ENTRIES")
-        self._count_lbl.setFont(mono_font(8, QFont.Weight.Bold, letter_spacing=0.8))
-        self._count_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._count_lbl.setFont(ui_font(8, QFont.Weight.Medium))
+        self._count_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
         top_bar.addWidget(self._count_lbl)
         top_bar.addStretch()
 
         _BTN_SM = f"""
             QPushButton {{
-                background: rgba(255, 255, 255, 0.04);
+                background: transparent;
                 color: {C.TEXT_MED};
-                border: 1px solid rgba(0, 240, 255, 0.15);
-                border-radius: 5px;
-                padding: 2px 8px;
+                border: 1px solid {C.BORDER_A};
+                border-radius: 6px;
+                padding: 2px 10px;
             }}
             QPushButton:hover {{
-                background: rgba(0, 240, 255, 0.15);
-                color: #ffffff;
-                border-color: {C.PRI};
+                background: rgba(255, 255, 255, 0.06);
+                color: {C.TEXT_BRIGHT};
+                border-color: {C.BORDER_B};
             }}
             QPushButton:pressed {{
-                background: rgba(0, 240, 255, 0.25);
+                background: rgba(255, 255, 255, 0.10);
             }}
         """
 
-        self._copy_btn = QPushButton("📋 COPY")
-        self._copy_btn.setFont(tech_font(7, QFont.Weight.Bold))
+        self._copy_btn = QPushButton("Copy")
+        self._copy_btn.setFont(ui_font(8, QFont.Weight.Medium))
         self._copy_btn.setFixedHeight(22)
         self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._copy_btn.setStyleSheet(_BTN_SM)
@@ -5121,8 +5121,8 @@ class NotesTerminalWidget(QWidget):
         self._copy_btn.clicked.connect(self.copy_all)
         top_bar.addWidget(self._copy_btn)
 
-        self._clear_btn = QPushButton("🗑 CLEAR")
-        self._clear_btn.setFont(tech_font(7, QFont.Weight.Bold))
+        self._clear_btn = QPushButton("Clear")
+        self._clear_btn.setFont(ui_font(8, QFont.Weight.Medium))
         self._clear_btn.setFixedHeight(22)
         self._clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._clear_btn.setStyleSheet(_BTN_SM)
@@ -5140,11 +5140,10 @@ class NotesTerminalWidget(QWidget):
         self._browser.setFont(mono_font(9))
         self._browser.setStyleSheet(f"""
             QTextBrowser {{
-                background: rgba(3, 14, 26, 0.88);
+                background: transparent;
                 color: {C.TEXT};
-                border: 1px solid rgba(0, 240, 255, 0.16);
-                border-radius: 10px;
-                padding: 8px;
+                border: none;
+                padding: 4px;
                 selection-background-color: {C.PRI_GHO};
             }}
             QScrollBar:vertical {{
@@ -5154,12 +5153,12 @@ class NotesTerminalWidget(QWidget):
                 margin: 4px 2px;
             }}
             QScrollBar::handle:vertical {{
-                background: rgba(0, 240, 255, 0.28);
+                background: {C.BORDER_A};
                 border-radius: 3px;
                 min-height: 24px;
             }}
             QScrollBar::handle:vertical:hover {{
-                background: rgba(0, 240, 255, 0.65);
+                background: {C.BORDER_B};
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0; border: none;
@@ -5189,11 +5188,10 @@ class NotesTerminalWidget(QWidget):
     def _render_empty(self):
         self._count_lbl.setText("0 ENTRIES")
         self._browser.setHtml(f"""
-            <div style="font-family: sans-serif; color: rgba(0, 240, 255, 0.45); text-align: center; margin-top: 40px;">
-                <div style="font-size: 22px; margin-bottom: 8px;">📝</div>
-                <div style="font-size: 11px; font-weight: bold; letter-spacing: 1px;">INTEL & NOTES VAULT READY</div>
-                <div style="font-size: 10px; color: rgba(255,255,255,0.4); margin-top: 6px; line-height: 1.4;">
-                    Special notes, research links, URLs, and code snippets provided by Alfred will appear here directly.
+            <div style="font-family: {UI_FONT_CSS}; color: {C.TEXT_MED}; text-align: center; margin-top: 40px;">
+                <div style="font-size: 12px; font-weight: 600;">No notes yet</div>
+                <div style="font-size: 10px; color: {C.TEXT_DIM}; margin-top: 6px; line-height: 1.4;">
+                    Links, research and code snippets ALFRED saves appear here.
                 </div>
             </div>
         """)
@@ -5218,9 +5216,9 @@ class NotesTerminalWidget(QWidget):
         <head>
         <style>
             body {{ font-family: {UI_FONT_CSS}; background: transparent; margin: 0; padding: 2px; }}
-            a {{ color: #00f0ff; text-decoration: underline; }}
-            a:hover {{ color: #ffffff; text-decoration: none; }}
-            pre {{ background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(0, 240, 255, 0.15); border-radius: 6px; padding: 8px; color: #a5f3fc; font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; font-size: 11px; white-space: pre-wrap; }}
+            a {{ color: {C.TEXT_BRIGHT}; text-decoration: underline; }}
+            a:hover {{ color: {C.TEXT_MED}; text-decoration: none; }}
+            pre {{ background: rgba(255, 255, 255, 0.04); border: 1px solid {C.BORDER_A}; border-radius: 6px; padding: 8px; color: {C.TEXT}; font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; font-size: 11px; white-space: pre-wrap; }}
         </style>
         </head>
         <body>
@@ -5237,19 +5235,14 @@ class NotesTerminalWidget(QWidget):
         content = item.get("content", "")
         t_str = item.get("time", "")
 
-        type_cfg = {
-            "link": ("🔗 LINK", "#00f0ff", "rgba(0, 240, 255, 0.15)"),
-            "data": ("📊 DATA", "#00ff9d", "rgba(0, 255, 157, 0.15)"),
-            "code": ("💻 CODE", "#c084fc", "rgba(192, 132, 252, 0.15)"),
-            "note": ("📌 NOTE", "#ffb800", "rgba(255, 184, 0, 0.15)"),
-        }
-        badge, b_col, border_col = type_cfg.get(ntype, ("📌 NOTE", "#ffb800", "rgba(255, 184, 0, 0.15)"))
+        badge = {"link": "LINK", "data": "DATA", "code": "CODE"}.get(ntype, "NOTE")
+        b_col, border_col = C.TEXT_MED, "rgba(255, 255, 255, 0.08)"      # the theme's, not fixed colours
 
         esc_content = _html.escape(content)
         url_re = _re.compile(r"(https?://[^\s<>\"']+)")
         def _repl_url(match):
             u = match.group(1)
-            return f'<a href="{u}" style="color: #00f0ff; font-weight: bold; text-decoration: underline;">{u}</a>'
+            return f'<a href="{u}" style="color: {C.TEXT_BRIGHT}; font-weight: bold; text-decoration: underline;">{u}</a>'
         formatted_content = url_re.sub(_repl_url, esc_content)
 
         if ntype == "code" or "```" in content:
@@ -5258,7 +5251,7 @@ class NotesTerminalWidget(QWidget):
             body_html = formatted_content.replace("\n", "<br>")
 
         return f"""
-        <div style="background: rgba(4, 18, 32, 0.85); border-left: 3px solid {b_col}; border-top: 1px solid rgba(255,255,255,0.06); border-right: 1px solid rgba(255,255,255,0.06); border-bottom: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px; margin-bottom: 10px;">
+        <div style="background: rgba(255, 255, 255, 0.04); border-left: 3px solid {b_col}; border-top: 1px solid {C.BORDER_A}; border-right: 1px solid {C.BORDER_A}; border-bottom: 1px solid {C.BORDER_A}; border-radius: 8px; padding: 10px; margin-bottom: 10px;">
             <div style="display: flex; margin-bottom: 6px;">
                 <span style="background: {border_col}; color: {b_col}; font-size: 9px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-right: 8px;">{badge}</span>
                 <span style="color: rgba(255, 255, 255, 0.40); font-size: 9px;">{t_str}</span>
