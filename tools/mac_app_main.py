@@ -59,7 +59,7 @@ def start_bridge() -> None:
     log = open(ROOT / "logs" / "echo_bridge.err.log", "ab")
     proc = subprocess.Popen(
         [str(py if py.exists() else sys.executable), "-u", "tools/echo_bridge.py",
-         "--echo", "127.0.0.1" if echo_over_usb() else addr_file.read_text().strip(), "--wake", "alfred", "--follow-up", "7", "--cut-in"],
+         "--echo", "127.0.0.1" if echo_over_usb() else addr_file.read_text().strip(), "--wake", "alfred", "--follow-up", "7"],
         stdout=subprocess.DEVNULL, stderr=log, stdin=subprocess.DEVNULL)
     atexit.register(proc.terminate)
 

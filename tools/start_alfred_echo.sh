@@ -96,6 +96,6 @@ CA="$("$PY" -c 'import certifi; print(certifi.where())' 2>/dev/null || true)"
 cd "$ROOT"
 nohup "$PY" "$ROOT/main.py" > logs/alfred.out.log 2> logs/alfred.err.log < /dev/null &
 sleep 20                      # the bridge connects to ALFRED's dashboard
-nohup "$PY" -u tools/echo_bridge.py --echo "$ECHO_IP" --wake alfred --follow-up "$FOLLOW_UP" --cut-in \
+nohup "$PY" -u tools/echo_bridge.py --echo "$ECHO_IP" --wake alfred --follow-up "$FOLLOW_UP" \
     > logs/echo_bridge.out.log 2> logs/echo_bridge.err.log < /dev/null &
 echo "ALFRED and the Echo bridge started. Logs: $ROOT/logs"
