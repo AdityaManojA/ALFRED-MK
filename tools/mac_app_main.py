@@ -28,6 +28,9 @@ sys.stdout = open(ROOT / "logs" / "alfred.out.log", "a", buffering=1, encoding="
 sys.stderr = open(ROOT / "logs" / "alfred.err.log", "a", buffering=1, encoding="utf-8")
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
+# sys.executable is the bundle's stub, which has none of the .venv's packages: every
+# `sys.executable -m yt_dlp` (the in-app video player) or `-m pip` failed with "No module named"
+sys.executable = str(ROOT / ".venv" / "bin" / "python")
 
 # python.org's Python has no CA certificates of its own (see run_macos.command)
 try:
