@@ -121,7 +121,7 @@ class TestRemoteKeyOverlay(unittest.TestCase):
 
         # Check that tactical colors updated
         self.assertEqual(C.PRI, "#a8ff3e")
-        self.assertEqual(self.overlay._insignia_lbl.styleSheet(), f"color: {C.PRI};")
+        self.assertEqual(self.overlay._title_lbl.styleSheet(), f"color: {C.PRI};")
 
         # QR pixmap remains valid and intact
         self.assertFalse(self.overlay._qr_label.pixmap().isNull())

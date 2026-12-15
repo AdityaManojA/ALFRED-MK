@@ -17,6 +17,7 @@ app = QApplication.instance() or QApplication(sys.argv)
 
 from ui.overlays import plugin_settings_overlay
 from ui.overlays.plugin_settings_overlay import PluginSettingsOverlay
+from ui import C
 
 
 def _section(**overrides):
@@ -146,8 +147,8 @@ def test_save_all_persists_each_namespace_and_marks_saved(saved_configs):
     assert [ns for ns, _ in saved_configs] == ["weather", "beta"]
     assert saved_configs[0][1]["city"] == "Gotham"
     assert saved_configs[1][1] == {"k": "v"}
-    assert ov._status_labels["weather"].text() == "Saved ✓"
-    assert ov._status_labels["beta"].text() == "Saved ✓"
+    assert ov._status_labels["weather"].text() == "Saved"
+    assert ov._status_labels["beta"].text() == "Saved"
 
 
 def test_save_button_click_triggers_save(saved_configs):
@@ -209,9 +210,9 @@ def test_run_action_saves_then_reports_result(saved_configs, result, expected_ok
     lbl = ov._status_labels["weather"]
     assert lbl.text() == expected_msg
     if expected_ok:
-        assert "#ff6b6b" not in lbl.styleSheet()
+        assert C.RED not in lbl.styleSheet()
     else:
-        assert "#ff6b6b" in lbl.styleSheet()
+        assert C.RED in lbl.styleSheet()
 
 
 def test_run_action_exception_reported_as_failure(saved_configs):
@@ -222,7 +223,7 @@ def test_run_action_exception_reported_as_failure(saved_configs):
     with patch.object(plugin_settings_overlay.threading, "Thread", _SyncThread):
         ov._run_action("weather")
     assert ov._status_labels["weather"].text() == "boom"
-    assert "#ff6b6b" in ov._status_labels["weather"].styleSheet()
+    assert C.RED in ov._status_labels["weather"].styleSheet()
 
 
 def test_run_action_real_thread_delivers_result(saved_configs):

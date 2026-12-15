@@ -28,6 +28,7 @@ from ui import (
     mono_font,
     attach_hover_help,
     _read_full_config,
+    _frost_css,
 )
 
 
@@ -86,12 +87,12 @@ class SetupOverlay(QWidget):
         # Header with Title, External APIs Button, and Close Button
         hdr_row = QHBoxLayout()
         hdr_box = QVBoxLayout(); hdr_box.setSpacing(2)
-        hdr_box.addWidget(_lbl("◈  SYSTEM INITIALISATION // OPERATOR & NEURAL CONFIG", 11, True, align=Qt.AlignmentFlag.AlignLeft))
+        hdr_box.addWidget(_lbl("SYSTEM INITIALISATION // OPERATOR & NEURAL CONFIG", 11, True, align=Qt.AlignmentFlag.AlignLeft))
         hdr_box.addWidget(_lbl("Configure operator designation, neural interface backend, and credentials.", 8, color=C.PRI_DIM, align=Qt.AlignmentFlag.AlignLeft))
         hdr_row.addLayout(hdr_box)
         hdr_row.addStretch()
 
-        api_btn = QPushButton("◈  SETUP SPOTIFY, GMAIL & WORKSPACE")
+        api_btn = QPushButton("SETUP SPOTIFY, GMAIL & WORKSPACE")
         api_btn.setFixedHeight(26)
         api_btn.setFont(mono_font(7, QFont.Weight.Bold, letter_spacing=0.5))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -118,7 +119,7 @@ class SetupOverlay(QWidget):
                 border-radius: 13px;
             }}
             QPushButton:hover {{
-                background: rgba(255, 42, 85, 0.25);
+                background: {_frost_css(C.RED, 0.25)};
                 color: #ffffff;
                 border-color: {C.RED};
             }}
@@ -160,10 +161,10 @@ class SetupOverlay(QWidget):
         mode_row = QHBoxLayout(); mode_row.setSpacing(6)
         self._mode_btns: dict[str, QPushButton] = {}
         for m_key, m_label in [
-            ("gemini", "◈  GEMINI LIVE"),
-            ("ollama", "🦙  LOCAL OLLAMA"),
-            ("openai", "⚡  LM STUDIO"),
-            ("openrouter", "🌐  OPENROUTER API"),
+            ("gemini", "GEMINI LIVE"),
+            ("ollama", "LOCAL OLLAMA"),
+            ("openai", "LM STUDIO"),
+            ("openrouter", "OPENROUTER API"),
         ]:
             b = QPushButton(m_label)
             b.setFont(tech_font(8, QFont.Weight.Bold, 30))
@@ -192,7 +193,7 @@ class SetupOverlay(QWidget):
         self._key_input.setFixedHeight(30)
         self._key_input.setStyleSheet(_inp_style)
         gemini_lay.addWidget(self._key_input)
-        gemini_hint = QLabel("⚡ Cloud Multimodal WebSocket — Zero local compute/Ollama required. Recommended for macOS & all platforms.")
+        gemini_hint = QLabel("Cloud Multimodal WebSocket — Zero local compute/Ollama required. Recommended for macOS & all platforms.")
         gemini_hint.setFont(tech_font(7))
         gemini_hint.setStyleSheet(f"color: {C.TEXT_MUTED}; background: transparent;")
         gemini_lay.addWidget(gemini_hint)
@@ -234,7 +235,7 @@ class SetupOverlay(QWidget):
                     background: {C.PANEL2}; color: {C.TEXT_MED};
                     border: 1px solid {C.BORDER_A}; border-radius: 2px; padding: 0 6px;
                 }}
-                QPushButton:hover {{ border-color: {C.PRI}; color: #ffffff; background: rgba(142, 155, 255, 0.10); }}
+                QPushButton:hover {{ border-color: {C.PRI}; color: #ffffff; background: {_frost_css(C.PRI, 0.10)}; }}
             """)
             cb.clicked.connect(lambda _, m=chip_name: self._ollama_model.setText(m))
             chip_row.addWidget(cb)
@@ -242,7 +243,7 @@ class SetupOverlay(QWidget):
         ollama_lay.addLayout(chip_row)
 
         probe_row = QHBoxLayout(); probe_row.setSpacing(8)
-        self._probe_btn = QPushButton("◈  PROBE STATUS")
+        self._probe_btn = QPushButton("PROBE STATUS")
         self._probe_btn.setFixedHeight(24)
         self._probe_btn.setFont(tech_font(7, QFont.Weight.Bold))
         self._probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -339,7 +340,7 @@ class SetupOverlay(QWidget):
                     background: {C.PANEL2}; color: {C.TEXT_MED};
                     border: 1px solid {C.BORDER_A}; border-radius: 2px; padding: 0 5px;
                 }}
-                QPushButton:hover {{ border-color: {C.PRI}; color: #ffffff; background: rgba(142, 155, 255, 0.10); }}
+                QPushButton:hover {{ border-color: {C.PRI}; color: #ffffff; background: {_frost_css(C.PRI, 0.10)}; }}
             """)
             cb.clicked.connect(lambda _, m=model_id: self._or_model.setText(m))
             or_chip_row.addWidget(cb)
@@ -347,7 +348,7 @@ class SetupOverlay(QWidget):
         or_lay.addLayout(or_chip_row)
 
         or_probe_row = QHBoxLayout(); or_probe_row.setSpacing(8)
-        self._or_probe_btn = QPushButton("◈  PROBE ROUTE")
+        self._or_probe_btn = QPushButton("PROBE ROUTE")
         self._or_probe_btn.setFixedHeight(24)
         self._or_probe_btn.setFont(tech_font(7, QFont.Weight.Bold))
         self._or_probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -384,7 +385,7 @@ class SetupOverlay(QWidget):
 
         os_row = QHBoxLayout(); os_row.setSpacing(6)
         self._os_btns: dict[str, QPushButton] = {}
-        for key, label in [("windows","⊞  Windows"),("mac","◈  macOS"),("linux","🐧  Linux")]:
+        for key, label in [("windows","Windows"),("mac","macOS"),("linux","Linux")]:
             btn = QPushButton(label)
             btn.setFont(tech_font(8, QFont.Weight.Bold, 30))
             btn.setFixedHeight(28)
@@ -408,7 +409,7 @@ class SetupOverlay(QWidget):
         # Bottom action bar (Initialise Systems + Discard)
         btn_row = QHBoxLayout(); btn_row.setSpacing(10)
 
-        init_btn = QPushButton("▸  INITIALISE SYSTEMS")
+        init_btn = QPushButton("INITIALISE SYSTEMS")
         init_btn.setFont(mono_font(8, QFont.Weight.Bold, letter_spacing=1.2))
         init_btn.setFixedHeight(36)
         init_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -447,10 +448,10 @@ class SetupOverlay(QWidget):
             QPushButton:hover {{
                 color: #ffffff;
                 border-color: {C.PRI};
-                background: rgba(142, 155, 255, 0.10);
+                background: {_frost_css(C.PRI, 0.10)};
             }}
             QPushButton:pressed {{
-                background: rgba(142, 155, 255, 0.20);
+                background: {_frost_css(C.PRI, 0.20)};
             }}
         """)
         cancel_btn.clicked.connect(self.hide)
@@ -477,7 +478,7 @@ class SetupOverlay(QWidget):
                         background: {C.PANEL2}; color: {C.TEXT_MED};
                         border: 1px solid {C.BORDER_A}; border-radius: 2px;
                     }}
-                    QPushButton:hover {{ color: {C.TEXT_BRIGHT}; border-color: {C.PRI}; background: rgba(142, 155, 255, 0.10); }}
+                    QPushButton:hover {{ color: {C.TEXT_BRIGHT}; border-color: {C.PRI}; background: {_frost_css(C.PRI, 0.10)}; }}
                 """)
 
     def _sel_os_btn(self, key: str):
@@ -497,7 +498,7 @@ class SetupOverlay(QWidget):
                         background: {C.PANEL2}; color: {C.TEXT_MED};
                         border: 1px solid {C.BORDER_A}; border-radius: 2px;
                     }}
-                    QPushButton:hover {{ color: {C.TEXT_BRIGHT}; border-color: {C.PRI}; background: rgba(142, 155, 255, 0.10); }}
+                    QPushButton:hover {{ color: {C.TEXT_BRIGHT}; border-color: {C.PRI}; background: {_frost_css(C.PRI, 0.10)}; }}
                 """)
 
     def _probe_ollama(self):
@@ -531,7 +532,7 @@ class SetupOverlay(QWidget):
         """Validate the OpenRouter API key against the gateway on a background thread."""
         key = self._or_key_input.text().strip()
         if not key:
-            self._or_probe_status.setText("▲ ENTER API KEY FIRST")
+            self._or_probe_status.setText("ENTER API KEY FIRST")
             self._or_probe_status.setStyleSheet(f"color: {C.RED}; background: transparent;")
             return
         self._or_probe_status.setText("Probing OpenRouter gateway...")
@@ -553,14 +554,14 @@ class SetupOverlay(QWidget):
                         data = json.loads(resp.read().decode("utf-8")).get("data", {})
                         usage = data.get("usage")
                         if usage is not None:
-                            return True, f"● ONLINE // Key Valid (Usage: ${usage:.2f})"
-                        return True, "● ONLINE // Gateway Verified"
+                            return True, f"ONLINE // Key Valid (Usage: ${usage:.2f})"
+                        return True, "ONLINE // Gateway Verified"
             except Exception as e:
                 err_msg = str(e)
                 if "401" in err_msg or "403" in err_msg:
-                    return False, "▲ INVALID API KEY (401 Unauthorized)"
-                return False, f"▲ CONNECTION FAILED ({type(e).__name__})"
-            return False, "▲ PROBE FAILED"
+                    return False, "INVALID API KEY (401 Unauthorized)"
+                return False, f"CONNECTION FAILED ({type(e).__name__})"
+            return False, "PROBE FAILED"
 
         def _worker():
             """Run the OpenRouter check and emit the probe result."""
@@ -575,13 +576,13 @@ class SetupOverlay(QWidget):
             models = list(payload or [])
             if ok:
                 found = ", ".join(models[:3]) if models else "server reachable"
-                self._probe_status.setText(f"● ONLINE // Models: {found}")
+                self._probe_status.setText(f"ONLINE // Models: {found}")
                 self._probe_status.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
             else:
                 hint = "Run 'ollama serve' in terminal"
                 if self._sel_os == "mac":
                     hint = "Run 'brew install ollama && ollama serve' (CLI works on macOS 11+)"
-                self._probe_status.setText(f"▲ OFFLINE — {hint}")
+                self._probe_status.setText(f"OFFLINE — {hint}")
                 self._probe_status.setStyleSheet(f"color: {C.RED}; background: transparent;")
             return
 

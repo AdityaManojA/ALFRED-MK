@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 from core.hud_video.layering import make_frameless_overlay, raise_overlay
 from core.integrations.alexa.policy import AlexaActionPolicy
 from core.secrets.store import SecretStore, get_secret_store
-from core.ui.themes import ThemeChrome
+from core.ui.themes import ThemeChrome, rgba
 
 
 CAPABILITY_DEFINITIONS = [
@@ -77,7 +77,7 @@ class AlexaPermissionsDialog(QDialog):
         self.setFixedSize(540, 580)
         self.setStyleSheet(f"""
             QDialog {{
-                background-color: #040c16;
+                background-color: {pal.panel};
                 border: 1px solid {pal.border_b};
                 border-radius: 8px;
             }}
@@ -90,7 +90,7 @@ class AlexaPermissionsDialog(QDialog):
         # Header
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("◈  ALEXA CAPABILITY PERMISSIONS")
+        title = QLabel("ALEXA CAPABILITY PERMISSIONS")
         title.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
         title.setStyleSheet(f"color: {pal.pri};")
         title_box.addWidget(title)
@@ -132,7 +132,7 @@ class AlexaPermissionsDialog(QDialog):
 
         for cap_id, cap_title, cap_desc, default_val in CAPABILITY_DEFINITIONS:
             row = QHBoxLayout()
-            cb = QCheckBox(f"✓  {cap_title}")
+            cb = QCheckBox(cap_title)
             cb.setFont(QFont("Consolas", 8, QFont.Weight.DemiBold))
             cb.setStyleSheet(f"""
                 QCheckBox {{
@@ -188,20 +188,20 @@ class AlexaPermissionsDialog(QDialog):
                 color: {pal.text_med};
                 border: 1px solid {pal.border_a};
             }}
-            QPushButton:hover {{ color: #ffffff; border-color: #ffaa00; }}
+            QPushButton:hover {{ color: #ffffff; border-color: {pal.acc2}; }}
         """)
         reset_btn.clicked.connect(self._reset_defaults)
         foot.addWidget(reset_btn)
 
         foot.addStretch()
 
-        save_btn = QPushButton("SAVE PERMISSIONS ❯")
+        save_btn = QPushButton("SAVE PERMISSIONS")
         save_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         save_btn.setFixedSize(140, 28)
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(142, 155, 255, 0.2);
+                background: {rgba(pal.pri, 0.2)};
                 color: {pal.pri};
                 border: 1px solid {pal.pri};
             }}
@@ -242,5 +242,5 @@ class AlexaPermissionsDialog(QDialog):
         opt = QStyleOption()
         opt.initFrom(self)
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#040c16"))
+        p.fillRect(self.rect(), QColor(ThemeChrome.get_active().palette.panel))
         self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)

@@ -55,12 +55,13 @@ from core.ui.alexa_permissions_dialog import (
     PROHIBITED_CAPABILITIES,
     AlexaPermissionsDialog,
 )
-from core.ui.themes import ThemeChrome
+from core.ui.themes import ThemeChrome, rgba
 
-COLOR_CYAN = "#00f0ff"
-COLOR_YELLOW = "#ffaa00"
-COLOR_GREEN = "#00ff66"
-COLOR_RED = "#ff2a55"
+
+
+def _pal():
+    """The active theme's palette (status colours come from it, not fixed neon hexes)."""
+    return ThemeChrome.get_active().palette
 
 
 class _TabsProxy:
@@ -150,7 +151,7 @@ class SetupApiModal(QDialog):
         self.setFixedSize(self._MODAL_W, self._MODAL_H)
         self.setStyleSheet(f"""
             QDialog {{
-                background-color: #040c16;
+                background-color: {_pal().panel};
                 border: 1px solid {pal.border_b};
                 border-radius: 8px;
             }}
@@ -165,7 +166,7 @@ class SetupApiModal(QDialog):
         hdr_box = QVBoxLayout()
         hdr_box.setSpacing(2)
 
-        hdr_title = QLabel("◈  TACTICAL API BACKEND SETUP")
+        hdr_title = QLabel("TACTICAL API BACKEND SETUP")
         hdr_title.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
         hdr_title.setStyleSheet(f"color: {pal.pri}; background: transparent;")
         hdr_box.addWidget(hdr_title)
@@ -189,7 +190,7 @@ class SetupApiModal(QDialog):
                 border-radius: 13px;
             }}
             QPushButton:hover {{
-                background: rgba(255, 42, 85, 0.25);
+                background: {rgba(_pal().red, 0.25)};
                 color: #ffffff;
                 border-color: {pal.red};
             }}
@@ -208,10 +209,10 @@ class SetupApiModal(QDialog):
         tab_row.setSpacing(8)
 
         tab_defs = [
-            ("google_workspace", "🌐  GOOGLE WORKSPACE"),
-            ("spotify", "🎵  SPOTIFY API"),
-            ("gmail", "✉  GMAIL API"),
-            ("alexa", "🎙  ALEXA"),
+            ("google_workspace", "GOOGLE WORKSPACE"),
+            ("spotify", "SPOTIFY API"),
+            ("gmail", "GMAIL API"),
+            ("alexa", "ALEXA"),
         ]
 
         for idx, (bid, title) in enumerate(tab_defs):
@@ -276,13 +277,13 @@ class SetupApiModal(QDialog):
         cancel_btn.clicked.connect(self.reject)
         foot_row.addWidget(cancel_btn)
 
-        self._save_btn = QPushButton("SAVE CONFIG ❯")
+        self._save_btn = QPushButton("SAVE CONFIG")
         self._save_btn.setFixedSize(130, 32)
         self._save_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._save_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(142, 155, 255, 0.16);
+                background: {rgba(_pal().pri, 0.16)};
                 color: {pal.pri};
                 border: 1px solid {pal.pri};
                 border-radius: 2px;
@@ -303,7 +304,7 @@ class SetupApiModal(QDialog):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pal = ThemeChrome.get_active().palette
-        bg_col = QColor("#040c16")
+        bg_col = QColor(_pal().panel)
         border_col = QColor(pal.border_b)
         painter.setBrush(bg_col)
         painter.setPen(QPen(border_col, 1))
@@ -331,7 +332,7 @@ class SetupApiModal(QDialog):
             }}
             QLineEdit:focus, QTextEdit:focus {{
                 border: 1px solid {pal.pri};
-                background: rgba(142, 155, 255, 0.08);
+                background: {rgba(_pal().pri, 0.08)};
             }}
         """
 
@@ -372,7 +373,7 @@ class SetupApiModal(QDialog):
 
         # OAuth one-click helper
         oauth_row = QHBoxLayout()
-        self._gw_auth_btn = QPushButton("⚡  AUTHORIZE WITH GOOGLE BROWSER")
+        self._gw_auth_btn = QPushButton("AUTHORIZE WITH GOOGLE BROWSER")
         self._gw_auth_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self._gw_auth_btn.setFixedHeight(30)
         self._gw_auth_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -424,7 +425,7 @@ class SetupApiModal(QDialog):
         lay.addWidget(self._spot_secret)
 
         oauth_row = QHBoxLayout()
-        self._spot_auth_btn = QPushButton("◈  AUTHORIZE SPOTIFY (CONNECT VIA BROWSER)")
+        self._spot_auth_btn = QPushButton("AUTHORIZE SPOTIFY (CONNECT VIA BROWSER)")
         self._spot_auth_btn.setFixedHeight(26)
         self._spot_auth_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self._spot_auth_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -555,26 +556,26 @@ class SetupApiModal(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("""
-            QScrollArea {
+        scroll.setStyleSheet(f"""
+            QScrollArea {{
                 background: transparent;
                 border: none;
-            }
-            QScrollBar:vertical {
+            }}
+            QScrollBar:vertical {{
                 width: 6px;
                 background: transparent;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(142, 155, 255, 0.25);
+            }}
+            QScrollBar::handle:vertical {{
+                background: {rgba(_pal().pri, 0.25)};
                 border-radius: 3px;
                 min-height: 20px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #8e9bff;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {_pal().pri};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;
-            }
+            }}
         """)
 
         w = QWidget()
@@ -610,27 +611,27 @@ class SetupApiModal(QDialog):
 
         self._alexa_status_badge = QLabel("NOT CONFIGURED")
         self._alexa_status_badge.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-        self._alexa_status_badge.setStyleSheet(f"color: {COLOR_YELLOW}; border: none; background: transparent;")
+        self._alexa_status_badge.setStyleSheet(f"color: {_pal().acc2}; border: none; background: transparent;")
         status_row.addWidget(self._alexa_status_badge)
         status_row.addStretch()
         user_lay.addLayout(status_row)
 
         # Connect / Disconnect Buttons row
         action_row = QHBoxLayout()
-        self._alexa_connect_btn = QPushButton("◈  CONNECT ALEXA")
+        self._alexa_connect_btn = QPushButton("CONNECT ALEXA")
         self._alexa_connect_btn.setFixedHeight(30)
         self._alexa_connect_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self._alexa_connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._alexa_connect_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(0, 240, 255, 0.15);
-                color: {COLOR_CYAN};
-                border: 1px solid {COLOR_CYAN};
+                background: {rgba(_pal().pri, 0.15)};
+                color: {_pal().pri};
+                border: 1px solid {_pal().pri};
                 border-radius: 2px;
                 padding: 0 14px;
             }}
             QPushButton:hover {{
-                background: {COLOR_CYAN};
+                background: {_pal().pri};
                 color: {pal.dark};
             }}
         """)
@@ -666,7 +667,7 @@ class SetupApiModal(QDialog):
         self._alexa_allowed_count_lbl.setStyleSheet(f"color: {pal.text_med}; border: none; background: transparent;")
         perms_row.addWidget(self._alexa_allowed_count_lbl)
 
-        self._alexa_perms_btn = QPushButton("⚙  MANAGE PERMISSIONS")
+        self._alexa_perms_btn = QPushButton("MANAGE PERMISSIONS")
         self._alexa_perms_btn.setFixedHeight(24)
         self._alexa_perms_btn.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
         self._alexa_perms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -696,7 +697,7 @@ class SetupApiModal(QDialog):
 
         self._alexa_link_instruct = QLabel("“Enable the ALFRED skill in the Alexa app, then link your account, sir.”")
         self._alexa_link_instruct.setFont(QFont("Consolas", 7, QFont.Weight.Medium))
-        self._alexa_link_instruct.setStyleSheet(f"color: {COLOR_CYAN}; border: none; background: transparent;")
+        self._alexa_link_instruct.setStyleSheet(f"color: {_pal().pri}; border: none; background: transparent;")
         link_lay.addWidget(self._alexa_link_instruct)
 
         qr_box = QHBoxLayout()
@@ -811,13 +812,13 @@ class SetupApiModal(QDialog):
         self._alexa_validate_btn.setStyleSheet(f"""
             QPushButton {{
                 background: {pal.panel2};
-                color: {COLOR_YELLOW};
-                border: 1px solid {COLOR_YELLOW};
+                color: {_pal().acc2};
+                border: 1px solid {_pal().acc2};
                 border-radius: 2px;
                 padding: 0 12px;
             }}
             QPushButton:hover {{
-                background: {COLOR_YELLOW};
+                background: {_pal().acc2};
                 color: {pal.dark};
             }}
         """)
@@ -866,20 +867,20 @@ class SetupApiModal(QDialog):
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
 
-        back_btn = QPushButton("❮  BACK TO OVERVIEW")
+        back_btn = QPushButton("BACK TO OVERVIEW")
         back_btn.setFixedHeight(26)
         back_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         back_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(0, 240, 255, 0.12);
-                color: {COLOR_CYAN};
-                border: 1px solid {COLOR_CYAN};
+                background: {rgba(_pal().pri, 0.12)};
+                color: {_pal().pri};
+                border: 1px solid {_pal().pri};
                 border-radius: 2px;
                 padding: 0 10px;
             }}
             QPushButton:hover {{
-                background: {COLOR_CYAN};
+                background: {_pal().pri};
                 color: {pal.dark};
             }}
         """)
@@ -888,7 +889,7 @@ class SetupApiModal(QDialog):
 
         title_box = QVBoxLayout()
         title_box.setSpacing(1)
-        title_lbl = QLabel("◈  ALEXA CAPABILITY PERMISSIONS")
+        title_lbl = QLabel("ALEXA CAPABILITY PERMISSIONS")
         title_lbl.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
         title_lbl.setStyleSheet(f"color: {pal.pri}; border: none; background: transparent;")
         title_box.addWidget(title_lbl)
@@ -905,22 +906,22 @@ class SetupApiModal(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("""
-            QScrollArea {
+        scroll.setStyleSheet(f"""
+            QScrollArea {{
                 background: transparent;
                 border: none;
-            }
-            QScrollBar:vertical {
+            }}
+            QScrollBar:vertical {{
                 width: 6px;
                 background: transparent;
-            }
-            QScrollBar::handle:vertical {
-                background: #1f364d;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {_pal().border_a};
                 border-radius: 3px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #00f0ff;
-            }
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {_pal().pri};
+            }}
         """)
 
         content = QWidget()
@@ -943,7 +944,7 @@ class SetupApiModal(QDialog):
 
         app_title = QLabel("APPROVED VOICE DIRECTIVES")
         app_title.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-        app_title.setStyleSheet(f"color: {COLOR_CYAN}; border: none; background: transparent;")
+        app_title.setStyleSheet(f"color: {_pal().pri}; border: none; background: transparent;")
         app_lay.addWidget(app_title)
 
         self._alexa_perms_checkboxes = {}
@@ -951,7 +952,7 @@ class SetupApiModal(QDialog):
             item_box = QVBoxLayout()
             item_box.setSpacing(2)
 
-            cb = QCheckBox(f"✓  {cap_title}")
+            cb = QCheckBox(cap_title)
             cb.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
             cb.setStyleSheet(f"""
                 QCheckBox {{
@@ -991,8 +992,8 @@ class SetupApiModal(QDialog):
         den_card = QFrame()
         den_card.setStyleSheet(f"""
             QFrame {{
-                background-color: rgba(255, 42, 85, 0.05);
-                border: 1px solid rgba(255, 42, 85, 0.35);
+                background-color: {rgba(_pal().red, 0.05)};
+                border: 1px solid {rgba(_pal().red, 0.35)};
                 border-radius: 4px;
             }}
         """)
@@ -1025,7 +1026,7 @@ class SetupApiModal(QDialog):
 
         # ── Footer Actions ───────────────────────────────────────────────────
         foot = QHBoxLayout()
-        reset_btn = QPushButton("↺  RESET DEFAULTS")
+        reset_btn = QPushButton("RESET DEFAULTS")
         reset_btn.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
         reset_btn.setFixedSize(130, 28)
         reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1036,26 +1037,26 @@ class SetupApiModal(QDialog):
                 border: 1px solid {pal.border_a};
                 border-radius: 2px;
             }}
-            QPushButton:hover {{ color: #ffffff; border-color: {COLOR_YELLOW}; }}
+            QPushButton:hover {{ color: #ffffff; border-color: {_pal().acc2}; }}
         """)
         reset_btn.clicked.connect(self._reset_alexa_perms_defaults)
         foot.addWidget(reset_btn)
 
         foot.addStretch()
 
-        save_btn = QPushButton("✓  SAVE & APPLY PERMISSIONS")
+        save_btn = QPushButton("SAVE & APPLY PERMISSIONS")
         save_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         save_btn.setFixedSize(190, 28)
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(0, 240, 255, 0.2);
-                color: {COLOR_CYAN};
-                border: 1px solid {COLOR_CYAN};
+                background: {rgba(_pal().pri, 0.2)};
+                color: {_pal().pri};
+                border: 1px solid {_pal().pri};
                 border-radius: 2px;
             }}
             QPushButton:hover {{
-                background: {COLOR_CYAN};
+                background: {_pal().pri};
                 color: {pal.dark};
             }}
         """)
@@ -1071,9 +1072,9 @@ class SetupApiModal(QDialog):
         snap = self._alexa_state_mgr.get_snapshot()
 
         status_map = {
-            AlexaConnectionStatus.NOT_CONFIGURED: ("NOT CONFIGURED", COLOR_YELLOW),
-            AlexaConnectionStatus.READY_TO_LINK: ("READY TO LINK", COLOR_CYAN),
-            AlexaConnectionStatus.LINK_PENDING: ("LINKING IN PROGRESS...", COLOR_CYAN),
+            AlexaConnectionStatus.NOT_CONFIGURED: ("NOT CONFIGURED", _pal().acc2),
+            AlexaConnectionStatus.READY_TO_LINK: ("READY TO LINK", _pal().pri),
+            AlexaConnectionStatus.LINK_PENDING: ("LINKING IN PROGRESS...", _pal().pri),
             AlexaConnectionStatus.CONNECTED: ("CONNECTED", pal.green),
             AlexaConnectionStatus.OFFLINE: ("OFFLINE", pal.red),
             AlexaConnectionStatus.ERROR: ("ERROR", pal.red),
@@ -1091,8 +1092,8 @@ class SetupApiModal(QDialog):
         """Initiate short-lived account linking state and display instructions/QR code."""
         cfg = load_alexa_config_from_store(self.store)
         if not cfg.is_configured() and not self._alexa_skill_id.text().strip():
-            self._status_lbl.setText("⚠ Please configure Alexa Skill ID and Relay URL first.")
-            self._status_lbl.setStyleSheet("color: #ffaa00;")
+            self._status_lbl.setText("Please configure Alexa Skill ID and Relay URL first.")
+            self._status_lbl.setStyleSheet(f"color: {_pal().acc2};")
             self._alexa_dev_widget.setVisible(True)
             self._alexa_dev_toggle_btn.setText("▾  DEVELOPER CONFIGURATION")
             return
@@ -1108,7 +1109,7 @@ class SetupApiModal(QDialog):
         self._refresh_alexa_ui_state()
 
         self._status_lbl.setText("Account linking initiated. Enable the skill and link your Echo account.")
-        self._status_lbl.setStyleSheet(f"color: {COLOR_CYAN};")
+        self._status_lbl.setStyleSheet(f"color: {_pal().pri};")
 
         import webbrowser
         try:
@@ -1143,7 +1144,7 @@ class SetupApiModal(QDialog):
         self._alexa_link_container.setVisible(False)
         self._refresh_alexa_ui_state()
         self._status_lbl.setText("Alexa connection unlinked and local tokens revoked.")
-        self._status_lbl.setStyleSheet(f"color: {COLOR_YELLOW};")
+        self._status_lbl.setStyleSheet(f"color: {_pal().acc2};")
 
     def _toggle_alexa_dev_panel(self) -> None:
         """Toggle collapsed developer panel."""
@@ -1337,12 +1338,12 @@ class SetupApiModal(QDialog):
         cid = self._gw_cid.text().strip()
         csecret = self._gw_secret.text().strip()
         if not cid or not csecret:
-            self._status_lbl.setText("⚠ Please enter Google Client ID and Secret first.")
-            self._status_lbl.setStyleSheet("color: #ffaa00;")
+            self._status_lbl.setText("Please enter Google Client ID and Secret first.")
+            self._status_lbl.setStyleSheet(f"color: {_pal().acc2};")
             return
 
         self._status_lbl.setText("Opening browser for Google authorization...")
-        self._status_lbl.setStyleSheet(f"color: {COLOR_CYAN};")
+        self._status_lbl.setStyleSheet(f"color: {_pal().pri};")
 
         def worker():
             """Persist the Google credentials to the store and API config, run the OAuth flow and emit the result."""
@@ -1373,12 +1374,12 @@ class SetupApiModal(QDialog):
         cid = self._spot_cid.text().strip()
         csecret = self._spot_secret.text().strip()
         if not cid or not csecret:
-            self._status_lbl.setText("⚠ Please enter Spotify Client ID and Secret first.")
-            self._status_lbl.setStyleSheet("color: #ffaa00;")
+            self._status_lbl.setText("Please enter Spotify Client ID and Secret first.")
+            self._status_lbl.setStyleSheet(f"color: {_pal().acc2};")
             return
 
         self._status_lbl.setText("Opening browser for Spotify authorization...")
-        self._status_lbl.setStyleSheet(f"color: {COLOR_CYAN};")
+        self._status_lbl.setStyleSheet(f"color: {_pal().pri};")
 
         def worker():
             """Apply the credentials to the Spotify client, run user authorization and emit the result."""

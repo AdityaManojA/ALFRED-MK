@@ -53,7 +53,7 @@ class BeyondRetinalVisual(SlotVisual):
         """Draw the header and target-lock brackets around the lock point."""
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_target)
-        painter.drawText(self.rect_hdr, Qt.AlignmentFlag.AlignLeft, "● ● ●  CYBER-OPTIC RETINAL // HUD")
+        painter.drawText(self.rect_hdr, Qt.AlignmentFlag.AlignLeft, "CYBER-OPTIC RETINAL // HUD")
 
         # Target lock brackets around lock_x, lock_y
         arm = 6.0

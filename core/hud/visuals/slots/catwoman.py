@@ -68,7 +68,7 @@ class CatwomanSonarVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_laser)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  ROOFTOP SONAR // EAST END")
+                         Qt.AlignmentFlag.AlignLeft, "ROOFTOP SONAR // EAST END")
 
         # Laser scan bar
         painter.setBrush(self.brush_laser)

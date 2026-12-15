@@ -44,7 +44,7 @@ class WatchtowerFluxRingVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_ring)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  ORBITAL FLUX RING // OMNI")
+                         Qt.AlignmentFlag.AlignLeft, "ORBITAL FLUX RING // OMNI")
         cx = self.rect_inner.x() + self.rect_inner.width() / 2.0
         cy = self.rect_inner.y() + self.rect_inner.height() / 2.0
         r = min(self.rect_inner.width(), self.rect_inner.height()) * 0.38

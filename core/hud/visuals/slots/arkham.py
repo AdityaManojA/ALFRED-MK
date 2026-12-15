@@ -54,7 +54,7 @@ class ArkhamFloorplanVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_wall)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  CELL-BLOCK FLOORPLAN // BLOCK B")
+                         Qt.AlignmentFlag.AlignLeft, "CELL-BLOCK FLOORPLAN // BLOCK B")
         for cell in self.cells:
             painter.drawRect(cell)
         painter.setPen(self.pen_light)

@@ -1238,6 +1238,11 @@ _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 DEFAULT_UI_COLOR = "#5cc8ff"
 
 
+def _sync_c_aliases() -> None:
+    """C.WARN, C.CYAN and C.TEXT_MUTED are not palette keys; keep them on the theme's colours."""
+    C.WARN, C.CYAN, C.TEXT_MUTED = C.ACC2, C.PRI, C.TEXT_DIM
+
+
 def apply_ui_accent(accent_hex: str) -> bool:
     """
     Applies structured theme from ThemeRegistry matching the given hex or id,
@@ -1270,6 +1275,7 @@ def apply_ui_accent(accent_hex: str) -> bool:
         for k, v in matched_theme.palette.to_dict().items():
             if hasattr(C, k):
                 setattr(C, k, v)
+        _sync_c_aliases()
         ThemeChrome.set_active(matched_theme)
         try:
             TacticalHoverHelpManager.instance().update_theme()
@@ -1300,6 +1306,7 @@ def apply_ui_accent(accent_hex: str) -> bool:
         r, g, b = colorsys.hsv_to_rgb((h + dh) % 1.0, s, v)
         setattr(C, key, "#{:02x}{:02x}{:02x}".format(
             int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5)))
+    _sync_c_aliases()
     try:
         TacticalHoverHelpManager.instance().update_theme()
     except Exception:
@@ -2916,38 +2923,38 @@ class HudCanvas(QWidget):
             time_str = f"{mins:02d}:{secs:02d}"
 
             if foc.paused:
-                txt = f"⏸  FOCUS PAUSED [{time_str}] // RESUME WHEN READY"
+                txt = f"FOCUS PAUSED [{time_str}] // RESUME WHEN READY"
                 bar_col = qcol(C.MUTED_C)
             elif foc.drifting:
-                txt = f"⚠  FOCUS DRIFTING [{time_str}] // RETURN TO TARGET SURFACE"
+                txt = f"FOCUS DRIFTING [{time_str}] // RETURN TO TARGET SURFACE"
                 bar_col = qcol(C.RED)
             elif foc.deferred_lock:
-                txt = f"◉  FOCUS INITIALIZED [{time_str}] // AWAITING TARGET LOCK"
+                txt = f"FOCUS INITIALIZED [{time_str}] // AWAITING TARGET LOCK"
                 bar_col = qcol(C.CYAN)
             else:
-                txt = f"◉  FOCUS MODE ACTIVE [{time_str}] // ON TARGET"
+                txt = f"FOCUS MODE ACTIVE [{time_str}] // ON TARGET"
                 bar_col = qcol(C.CYAN)
 
         elif mon and mon.active:
             if mon.waiting_for_answer:
-                txt = "◈  SENTRY MONITOR ACTIVE // AWAITING TARGET SPECIFICATION"
+                txt = "SENTRY MONITOR ACTIVE // AWAITING TARGET SPECIFICATION"
                 bar_col = qcol(C.ACC2)
             else:
                 label_txt = f" ({mon.label})" if mon.label else ""
-                txt = f"◈  SCREEN MONITOR ACTIVE{label_txt.upper()}"
+                txt = f"SCREEN MONITOR ACTIVE{label_txt.upper()}"
                 bar_col = qcol(C.GREEN)
 
         elif self.muted:
-            txt = "⊘  SILENCE PROTOCOL ENGAGED // ACOUSTICS MUTED"
+            txt = "SILENCE PROTOCOL ENGAGED // ACOUSTICS MUTED"
             bar_col = qcol(C.MUTED_C)
         elif self.speaking:
-            txt = "●  REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-X"
+            txt = "REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-X"
             bar_col = main
         elif self.state in ("THINKING", "PROCESSING"):
             txt = "NEURAL INFERENCE ACTIVE // PROCESSING DIRECTIVE"
             bar_col = qcol(C.ACC2)
         elif self.state == "LISTENING":
-            txt = "●  REACTIVE HUD // LISTENING ACTIVE // DIRECTIVE READY"
+            txt = "REACTIVE HUD // LISTENING ACTIVE // DIRECTIVE READY"
             bar_col = main
         else:
             txt = "PROTECTING YOUR PRIVACY IS ALFRED'S DIRECTIVE."
@@ -3137,7 +3144,7 @@ class HudCanvas(QWidget):
                     if getattr(self, "is_orb_hovered", False):
                         hover_r = orb_r + 14
                         p.setPen(self._get_pen(self._blend(main, 0.22), 1.0, Qt.PenStyle.DashLine))
-                        p.setBrush(QBrush(QColor(0, 240, 255, 6)))
+                        p.setBrush(QBrush(qcol(C.PRI, 6)))
                         p.drawEllipse(QPointF(cx, cy), hover_r, hover_r)
 
                         # Subtle tactical corner brackets showing the padded boundary
@@ -3156,9 +3163,9 @@ class HudCanvas(QWidget):
 
                     # 1. Translucent Cyber Radial Core Background
                     grad = QRadialGradient(cx, cy, orb_r)
-                    grad.setColorAt(0.0, QColor(8, 20, 36, 130))
-                    grad.setColorAt(0.65, QColor(4, 12, 24, 95))
-                    grad.setColorAt(0.88, QColor(2, 8, 16, 45))
+                    grad.setColorAt(0.0, qcol(C.PANEL, 130))
+                    grad.setColorAt(0.65, qcol(C.PANEL, 95))
+                    grad.setColorAt(0.88, qcol(C.PANEL, 45))
                     grad.setColorAt(1.0, QColor(0, 0, 0, 0))
                     p.setBrush(QBrush(grad))
                     p.setPen(Qt.PenStyle.NoPen)
@@ -3232,10 +3239,10 @@ class HudCanvas(QWidget):
                         st_col = main
                     elif self.state in ("LISTENING", "HEARING"):
                         st_text = "LISTENING"
-                        st_col = qcol("#ffaa00")
+                        st_col = qcol(C.WARN)
                     elif self.state in ("THINKING", "PROCESSING"):
                         st_text = "THINKING"
-                        st_col = qcol("#a070ff")
+                        st_col = qcol(C.ACC)
                     elif _is_sleeping:
                         st_text = "SLEEPING"
                         st_col = self._blend(main, 0.45)
@@ -3249,7 +3256,7 @@ class HudCanvas(QWidget):
                     pill_w = max(56.0, float(tw + 10))
                     pill_h = 13.0
                     pill_rect = QRectF(cx - pill_w / 2, cy + orb_r - 20, pill_w, pill_h)
-                    p.setBrush(QBrush(QColor(4, 16, 28, 200)))
+                    p.setBrush(QBrush(qcol(C.PANEL, 200)))
                     p.setPen(self._get_pen(self._blend(st_col, 0.50), 1.0))
                     p.drawRoundedRect(pill_rect, 3, 3)
                     p.setPen(st_col)
@@ -3687,7 +3694,7 @@ class _VolumeSliderPopup(QFrame):
         # Header Row
         hdr_row = QHBoxLayout()
         hdr_row.setContentsMargins(0, 0, 0, 0)
-        lbl = QLabel("◈ MASTER GAIN MATRIX")
+        lbl = QLabel("MASTER GAIN MATRIX")
         lbl.setFont(mono_font(7, QFont.Weight.Bold, letter_spacing=0.8))
         lbl.setStyleSheet(f"color: {C.PRI}; border: none; background: transparent;")
         hdr_row.addWidget(lbl)
@@ -3700,7 +3707,7 @@ class _VolumeSliderPopup(QFrame):
             QPushButton {{
                 color: {C.TEXT_DIM}; border: none; background: transparent;
             }}
-            QPushButton:hover {{ color: #ff5577; }}
+            QPushButton:hover {{ color: {C.RED}; }}
         """)
         close_btn.clicked.connect(self.close)
         hdr_row.addWidget(close_btn)
@@ -3768,7 +3775,7 @@ class _VolumeSliderPopup(QFrame):
                 QPushButton:hover {{
                     color: #ffffff;
                     border-color: {C.PRI};
-                    background: rgba(142, 155, 255, 0.15);
+                    background: {_frost_css(C.PRI, 0.15)};
                 }}
             """)
             pb.clicked.connect(lambda _, v=pct: self._set_preset(v))
@@ -3991,7 +3998,7 @@ class TacticalAudioPlayerWidget(QWidget):
         self._load_btn.setToolTip("Add or update music files (MP3, WAV, OGG, M4A, FLAC)")
         self._load_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(0, 240, 255, 0.08);
+                background: {_frost_css(C.PRI, 0.08)};
                 color: {C.PRI};
                 border: 1px solid {C.BORDER_B};
                 border-radius: 2px;
@@ -4078,8 +4085,8 @@ class TacticalAudioPlayerWidget(QWidget):
             self._vol_btn.setStyleSheet(f"""
                 QPushButton {{
                     color: {C.GREEN if self._engine.is_playing() else C.TEXT_DIM};
-                    background: rgba(78, 242, 187, 0.08);
-                    border: 1px solid rgba(78, 242, 187, 0.45);
+                    background: {_frost_css(C.GREEN, 0.08)};
+                    border: 1px solid {_frost_css(C.GREEN, 0.45)};
                     border-radius: 2px;
                     padding: 1px 4px;
                 }}
@@ -4105,16 +4112,16 @@ class TacticalAudioPlayerWidget(QWidget):
             """)
         elif is_ducked:
             self._vol_btn.setText(f"DUCK {int(self._engine.base_volume() * 50)}%")
-            self._vol_btn.setStyleSheet("""
+            self._vol_btn.setStyleSheet(f"""
                 QPushButton {{
-                    color: #ff5577;
-                    background: rgba(255, 85, 119, 0.15);
-                    border: 1px solid #ff5577;
+                    color: {C.RED};
+                    background: {_frost_css(C.RED, 0.15)};
+                    border: 1px solid {C.RED};
                     border-radius: 2px;
                     padding: 1px 4px;
                 }}
                 QPushButton:hover {{
-                    background: rgba(255, 85, 119, 0.25);
+                    background: {_frost_css(C.RED, 0.25)};
                 }}
             """)
         else:
@@ -4123,14 +4130,14 @@ class TacticalAudioPlayerWidget(QWidget):
             self._vol_btn.setStyleSheet(f"""
                 QPushButton {{
                     color: {C.GREEN};
-                    background: rgba(78, 242, 187, 0.08);
-                    border: 1px solid rgba(78, 242, 187, 0.45);
+                    background: {_frost_css(C.GREEN, 0.08)};
+                    border: 1px solid {_frost_css(C.GREEN, 0.45)};
                     border-radius: 2px;
                     padding: 1px 4px;
                 }}
                 QPushButton:hover {{
                     border-color: {C.GREEN};
-                    background: rgba(78, 242, 187, 0.20);
+                    background: {_frost_css(C.GREEN, 0.20)};
                 }}
             """)
 
@@ -4141,12 +4148,12 @@ class TacticalAudioPlayerWidget(QWidget):
         # If Spotify is active, add it to the top of the selector
         if self._engine.source_mode() == "spotify" and self._engine.spotify_track():
             stitle = self._engine.current_track_stem()
-            self._combo.addItem(f"◈ {stitle}", "spotify:current")
+            self._combo.addItem(stitle, "spotify:current")
 
         plist = self._engine.playlist()
         curr_idx = 0
         for idx, p in enumerate(plist):
-            label = "◈ TRON Legacy Score" if "The Son of Flynn" in p.stem else p.stem
+            label = "TRON Legacy Score" if "The Son of Flynn" in p.stem else p.stem
             self._combo.addItem(label, str(p.resolve()))
             if self._engine.source_mode() != "spotify" and self._engine._current_path and p.resolve() == self._engine._current_path.resolve():
                 curr_idx = self._combo.count() - 1
@@ -4864,21 +4871,21 @@ class BatGlobeOrb(QWidget):
         self._close_btn.setFixedSize(24, 24)
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setToolTip("Hide Bat Globe Orb")
-        self._close_btn.setStyleSheet("""
-            QPushButton {
-                background: rgba(4, 16, 28, 0.92);
-                color: #8899aa;
-                border: 1px solid rgba(0, 240, 255, 0.35);
+        self._close_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {_frost_css(C.PANEL, 0.92)};
+                color: {C.TEXT_MED};
+                border: 1px solid {_frost_css(C.PRI, 0.35)};
                 border-radius: 12px;
                 font-size: 11px;
                 font-weight: bold;
                 padding: 0;
-            }
-            QPushButton:hover {
-                background: rgba(255, 60, 80, 0.85);
+            }}
+            QPushButton:hover {{
+                background: {_frost_css(C.RED, 0.85)};
                 color: #ffffff;
-                border: 1px solid #ff3c50;
-            }
+                border: 1px solid {C.RED};
+            }}
         """)
         self._close_btn.clicked.connect(self.hide)
         c_lay.addWidget(self._close_btn)
@@ -4890,21 +4897,21 @@ class BatGlobeOrb(QWidget):
         self._expand_btn.setFixedSize(24, 24)
         self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._expand_btn.setToolTip("Expand to Full Tactical HUD (Double-click orb)")
-        self._expand_btn.setStyleSheet("""
-            QPushButton {
-                background: rgba(4, 16, 28, 0.92);
-                color: #00f0ff;
-                border: 1px solid rgba(0, 240, 255, 0.35);
+        self._expand_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {_frost_css(C.PANEL, 0.92)};
+                color: {C.PRI};
+                border: 1px solid {_frost_css(C.PRI, 0.35)};
                 border-radius: 12px;
                 font-size: 12px;
                 font-weight: bold;
                 padding: 0;
-            }
-            QPushButton:hover {
-                background: rgba(0, 240, 255, 0.65);
+            }}
+            QPushButton:hover {{
+                background: {_frost_css(C.PRI, 0.25)};
                 color: #ffffff;
-                border: 1px solid #00f0ff;
-            }
+                border: 1px solid {C.PRI};
+            }}
         """)
         self._expand_btn.clicked.connect(self.restore_full_hud)
         c_lay.addWidget(self._expand_btn)
@@ -5011,30 +5018,30 @@ class BatGlobeOrb(QWidget):
 
     def contextMenuEvent(self, e):
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background: rgba(3, 14, 26, 0.95);
-                color: #e0f0ff;
-                border: 1px solid rgba(0, 240, 255, 0.4);
+        menu.setStyleSheet(f"""
+            QMenu {{
+                background: {_frost_css(C.PANEL, 0.95)};
+                color: {C.TEXT};
+                border: 1px solid {_frost_css(C.PRI, 0.4)};
                 border-radius: 4px;
                 padding: 4px;
                 font-family: 'Plus Jakarta Sans', 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
                 font-size: 11px;
-            }
-            QMenu::item {
+            }}
+            QMenu::item {{
                 padding: 6px 20px;
                 border-radius: 2px;
-            }
-            QMenu::item:selected {
-                background: rgba(0, 240, 255, 0.25);
+            }}
+            QMenu::item:selected {{
+                background: {_frost_css(C.PRI, 0.25)};
                 color: #ffffff;
-            }
+            }}
         """)
-        act_expand = menu.addAction("◈  Expand to Full HUD")
-        act_ptt = menu.addAction("🎙️  Push-to-Talk (Listen)")
-        act_mute = menu.addAction("🔇  Toggle Mute")
+        act_expand = menu.addAction("Expand to Full HUD")
+        act_ptt = menu.addAction("Push-to-Talk (Listen)")
+        act_mute = menu.addAction("Toggle Mute")
         menu.addSeparator()
-        act_close = menu.addAction("✕  Exit ALFRED")
+        act_close = menu.addAction("Exit ALFRED")
 
         action = menu.exec(e.globalPos())
         if action == act_expand:
@@ -5304,17 +5311,13 @@ class NotesTerminalWidget(QWidget):
         text = "\n".join(lines)
         QApplication.clipboard().setText(text)
         old_txt = self._copy_btn.text()
-        self._copy_btn.setText("✓ COPIED")
+        self._copy_btn.setText("Copied")
         QTimer.singleShot(1500, lambda: self._copy_btn.setText(old_txt))
 
 
-_FILE_ICONS = {
-    "image":   ("🖼", "#00d4ff"), "video":   ("🎬", "#ff6b00"),
-    "audio":   ("🎵", "#cc44ff"), "pdf":     ("📄", "#ff4444"),
-    "word":    ("📝", "#4488ff"), "excel":   ("📊", "#44bb44"),
-    "code":    ("💻", "#ffcc00"), "archive": ("📦", "#ff8844"),
-    "pptx":    ("📊", "#ff6622"), "text":    ("📃", "#aaaaaa"),
-    "data":    ("🔧", "#88ddff"), "unknown": ("📎", "#888888"),
+_FILE_ICONS = {      # a short type tag drawn in the theme colour (these were coloured emoji)
+    "image": "IMG", "video": "VID", "audio": "AUD", "pdf": "PDF", "word": "DOC", "excel": "XLS",
+    "code": "CODE", "archive": "ZIP", "pptx": "PPT", "text": "TXT", "data": "DATA", "unknown": "FILE",
 }
 _EXT_TO_CAT = {
     **dict.fromkeys(["jpg","jpeg","png","gif","webp","bmp","tiff","svg","ico"], "image"),
@@ -5510,13 +5513,13 @@ class _DropCanvas(QWidget):
     def _paint_file(self, p, W, H):
         path = Path(self._z._current_file)
         cat  = _file_category(path)
-        icon, icon_col = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
+        icon = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size_str = _fmt_size(path.stat().st_size)
         ext_str  = path.suffix.upper().lstrip(".") or "FILE"
 
         block_x, block_w = 10, 60
-        p.setFont(QFont("Segoe UI Emoji", 22) if _OS == "Windows" else QFont("Arial", 22))
-        p.setPen(QPen(qcol(icon_col), 1))
+        p.setFont(ui_font(11, QFont.Weight.Bold))
+        p.setPen(QPen(qcol(C.PRI), 1))
         p.drawText(QRectF(block_x, 0, block_w, H), Qt.AlignmentFlag.AlignCenter, icon)
 
         tx = block_x + block_w + 6
@@ -5575,7 +5578,7 @@ class _CameraPreview(QWidget):
         lay.setSpacing(4)
 
         hdr = QHBoxLayout()
-        title = QLabel("◈  OPTICAL SENSOR FEED")
+        title = QLabel("OPTICAL SENSOR FEED")
         title.setFont(tech_font(8, QFont.Weight.Bold, 60))
         title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         hdr.addWidget(title)
@@ -5747,7 +5750,7 @@ class CapabilitiesOverlay(QWidget):
                 border-radius: 14px;
             }}
             QPushButton:hover {{
-                background: rgba(255, 42, 85, 0.25);
+                background: {_frost_css(C.RED, 0.25)};
                 color: #ffffff;
                 border-color: {C.RED};
             }}
@@ -5779,7 +5782,7 @@ class CapabilitiesOverlay(QWidget):
             }}
             QLineEdit:focus {{
                 border: 1px solid {C.PRI};
-                background: rgba(142, 155, 255, 0.08);
+                background: {_frost_css(C.PRI, 0.08)};
             }}
         """)
         self._search.textChanged.connect(self._filter_cards)
@@ -5819,7 +5822,7 @@ class CapabilitiesOverlay(QWidget):
         self._populate_capabilities()
 
         from core.ui.themes import ThemeChrome
-        self._empty_lbl = QLabel(f"◈  {ThemeChrome.chrome().empty_archive.upper()}  ◈")
+        self._empty_lbl = QLabel(ThemeChrome.chrome().empty_archive.upper())
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_lbl.setFont(mono_font(9, QFont.Weight.Bold, letter_spacing=1.0))
         self._empty_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; padding: 40px; background: transparent;")
@@ -5860,50 +5863,51 @@ class CapabilitiesOverlay(QWidget):
 
     def _populate_capabilities(self):
         cats = [
-            ("FILES & FOLDER EXPLORER", "#00f0ff", [
+            ("FILES & FOLDER EXPLORER", [
                 ("Open Native Files", "Opens documents, PDFs, pictures, audio, spreadsheets in default OS apps ('open report.pdf')."),
                 ("Explore Folders", "Opens and highlights directories or files in Windows File Explorer ('explore my downloads')."),
                 ("Drive System Search", "Locates files across all system drives (C:, D:, Desktop, Documents) by name or extension."),
                 ("File Management", "Create, read, write, copy, move, and rename files with built-in undo protection."),
                 ("Desktop Organizer", "Automatically cleans and sorts scattered desktop files into organized category folders."),
             ]),
-            ("GMAIL & COMMUNICATIONS", "#4488ff", [
+            ("GMAIL & COMMUNICATIONS", [
                 ("Read Unread Emails", "Fetches and summarizes recent unread emails with sender and subject priority."),
                 ("Compose & Send Drafts", "Drafts and sends emails directly through your authenticated Google account."),
                 ("Daily Email Briefing", "Delivers a morning summary of emails and calendar events during startup brief."),
                 ("Messaging Automation", "Automates message sending to WhatsApp, Telegram, or Discord via PyAutoGUI."),
             ]),
-            ("INTEL & NOTES TERMINAL", "#ffb800", [
+            ("INTEL & NOTES TERMINAL", [
                 ("Special Notes Terminal", "Saves research notes, key takeaways, and references into your dedicated side terminal."),
                 ("Interactive Link Vault", "Stores clickable URLs and hyperlinks that launch in your default web browser."),
                 ("Data & Code Logging", "Formats code blocks, tables, and structured data cleanly without crowding chat."),
                 ("Clipboard Copy & Export", "One-click copy of all saved notes and persistent storage across reboots."),
             ]),
-            ("WEB INTEL & MEDIA", "#00ff9d", [
+            ("WEB INTEL & MEDIA", [
                 ("Live Google Grounding", "Real-time Google search for breaking news, up-to-date facts, and current events."),
                 ("Article & Doc Extraction", "Extracts readable text from URLs and documentation pages."),
                 ("YouTube Playback", "Searches and launches YouTube videos or audio tracks in your browser."),
                 ("Weather & Atmosphere", "Current conditions, temperature forecasts, and air quality telemetry."),
             ]),
-            ("SYSTEM CONTROLS & TELEMETRY", "#ff6b00", [
+            ("SYSTEM CONTROLS & TELEMETRY", [
                 ("Telemetry Matrix", "Real-time telemetry tracking CPU, RAM, Network, GPU, and Core temperatures."),
                 ("Acoustic Sensor Control", "Mute/unmute microphone listening, audio level HUD, and push-to-talk mode."),
                 ("Desktop Deployment", "Deploy desktop shortcuts and configure auto-start on Windows boot."),
                 ("Remote Neural Link", "Pair with companion mobile or browser interface for remote teleoperation."),
             ]),
-            ("VISUAL RECON & MULTIMODAL", "#c084fc", [
+            ("VISUAL RECON & MULTIMODAL", [
                 ("Screen Capture Recon", "Captures active monitor screen and provides instant visual analysis and debugging."),
                 ("Live Webcam Stream", "Inspects webcam feed in the HUD or overlay for pair-programming and visual tasks."),
                 ("Interactive Doc Review", "Provides structured document audits with severity markers (serious, caution, note)."),
             ]),
-            ("⏰  ALARMS, TIMERS & SYNAPSE", "#ff5577", [
+            ("ALARMS, TIMERS & SYNAPSE", [
                 ("Natural Speech Timers", "Set countdown timers and alarms ('set a timer for 15 minutes')."),
                 ("Scheduled Reminders", "Set reminders that notify you at specific times or intervals."),
                 ("Synapse Long-Term Memory", "Remembers your preferences, habits, instructions, and name across all sessions."),
             ]),
         ]
 
-        for cat_title, color, items in cats:
+        color = C.PRI      # one accent for every card (each had its own fixed neon colour)
+        for cat_title, items in cats:
             card = QWidget()
             card.setStyleSheet(f"""
                 QWidget {{
@@ -5929,7 +5933,7 @@ class CapabilitiesOverlay(QWidget):
                 b_lbl = QLabel(f"• <b>{title}</b>: <span style='color: {C.TEXT_MED};'>{desc}</span>")
                 b_lbl.setTextFormat(Qt.TextFormat.RichText)
                 b_lbl.setFont(tech_font(8, letter_spacing=0.2))
-                b_lbl.setStyleSheet("background: transparent; border: none;")
+                b_lbl.setStyleSheet(f"color: {C.TEXT}; background: transparent; border: none;")
                 b_lbl.setWordWrap(True)
                 row.addWidget(b_lbl)
                 c_lay.addLayout(row)
@@ -5985,7 +5989,7 @@ class PluginManagerOverlay(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
 
-        hdr = QLabel("🧩  TACTICAL EXTENSIONS")
+        hdr = QLabel("TACTICAL EXTENSIONS")
         hdr.setFont(tech_font(12, QFont.Weight.Bold, 60))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
@@ -6021,7 +6025,7 @@ class PluginManagerOverlay(QWidget):
     def _build_row(self, p: dict) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(8)
 
-        label_text = p["name"] if p["valid"] else f"{p['name']}  (⚠ {p['file']})"
+        label_text = p["name"] if p["valid"] else f"{p['name']}  ({p['file']})"
         lbl = QLabel(label_text)
         lbl.setFont(tech_font(9))
         lbl.setStyleSheet(f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;")
@@ -6053,10 +6057,10 @@ class PluginManagerOverlay(QWidget):
             btn.setText("ACTIVE")
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: rgba(0, 255, 157, 0.15); color: {C.GREEN};
+                    background: {_frost_css(C.GREEN, 0.15)}; color: {C.GREEN};
                     border: 1px solid {C.GREEN}; border-radius: 4px;
                 }}
-                QPushButton:hover {{ background: rgba(0, 255, 157, 0.25); }}
+                QPushButton:hover {{ background: {_frost_css(C.GREEN, 0.25)}; }}
             """)
         else:
             btn.setText("OFF")
@@ -6115,8 +6119,8 @@ class ConfirmBanner(_HudOverlay):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
             ConfirmBanner {{
-                background: rgba(22, 6, 2, 0.96);
-                border: 1px solid rgba(255, 115, 0, 0.45);
+                background: {_frost_css(C.PANEL, 0.96)};
+                border: 1px solid {_frost_css(C.ACC, 0.45)};
                 border-radius: 14px;
             }}
         """)
@@ -6126,7 +6130,7 @@ class ConfirmBanner(_HudOverlay):
         lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(10)
 
-        hdr = QLabel("⚠  TACTICAL OVERRIDE CONFIRMATION")
+        hdr = QLabel("TACTICAL OVERRIDE CONFIRMATION")
         hdr.setFont(tech_font(11, QFont.Weight.Bold, 60))
         hdr.setStyleSheet(f"color: {C.ACC}; background: transparent;")
         lay.addWidget(hdr)
@@ -6146,15 +6150,15 @@ class ConfirmBanner(_HudOverlay):
 
         row = QHBoxLayout(); row.setSpacing(10)
 
-        yes = QPushButton("▸  CONFIRM ACTION")
+        yes = QPushButton("CONFIRM ACTION")
         yes.setFixedHeight(36)
         yes.setFont(tech_font(9, QFont.Weight.Bold, 50))
         yes.setCursor(Qt.CursorShape.PointingHandCursor)
         yes.setStyleSheet(f"""
-            QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(255, 115, 0, 0.35), stop:1 rgba(255, 60, 0, 0.20)); color: #ffffff;
+            QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.ACC, 0.35)}, stop:1 {_frost_css(C.ACC, 0.20)}); color: #ffffff;
                 border: 1px solid {C.ACC}; border-radius: 9px; }}
-            QPushButton:hover {{ background: rgba(255, 115, 0, 0.50); color: {C.WHITE}; border-color: #ffffff; }}
-            QPushButton:pressed {{ background: rgba(255, 115, 0, 0.20); }}
+            QPushButton:hover {{ background: {_frost_css(C.ACC, 0.50)}; color: {C.WHITE}; border-color: #ffffff; }}
+            QPushButton:pressed {{ background: {_frost_css(C.ACC, 0.20)}; }}
         """)
         yes.clicked.connect(lambda: self.answered.emit(True))
         row.addWidget(yes)
@@ -6166,7 +6170,7 @@ class ConfirmBanner(_HudOverlay):
         no.setStyleSheet(f"""
             QPushButton {{ background: rgba(255, 255, 255, 0.04); color: {C.TEXT_MED};
                 border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 9px; }}
-            QPushButton:hover {{ color: {C.WHITE}; border-color: rgba(255, 115, 0, 0.4); background: rgba(255, 255, 255, 0.08); }}
+            QPushButton:hover {{ color: {C.WHITE}; border-color: {_frost_css(C.ACC, 0.4)}; background: rgba(255, 255, 255, 0.08); }}
             QPushButton:pressed {{ background: rgba(255, 255, 255, 0.02); }}
         """)
         no.clicked.connect(lambda: self.answered.emit(False))
@@ -6209,7 +6213,7 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.setContentsMargins(22, 18, 22, 18)
         lay.setSpacing(8)
 
-        hdr = QLabel("🎧  ACOUSTIC ROUTING MATRIX")
+        hdr = QLabel("ACOUSTIC ROUTING MATRIX")
         hdr.setFont(tech_font(12, QFont.Weight.Bold, 60))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
@@ -6219,10 +6223,10 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.addWidget(sep)
 
         _combo_css = (
-            f"QComboBox {{ background: rgba(3, 14, 25, 0.85); color: {C.TEXT}; "
+            f"QComboBox {{ background: {_frost_css(C.PANEL, 0.85)}; color: {C.TEXT}; "
             f"border: 1px solid {C.BORDER_B}; border-radius: 5px; padding: 4px 10px; }}"
             f"QComboBox:hover {{ border-color: {C.PRI_DIM}; }}"
-            f"QComboBox QAbstractItemView {{ background: #030e19; color: {C.TEXT}; "
+            f"QComboBox QAbstractItemView {{ background: {C.PANEL}; color: {C.TEXT}; "
             f"selection-background-color: {C.PRI_GHO}; border: 1px solid {C.BORDER_B}; }}"
         )
 
@@ -6261,18 +6265,18 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.addWidget(note)
 
         row = QHBoxLayout(); row.setSpacing(8)
-        ok = QPushButton("▸  APPLY ROUTING")
+        ok = QPushButton("APPLY ROUTING")
         ok.setFixedHeight(34)
         ok.setFont(tech_font(9, QFont.Weight.Bold, 50))
         ok.setCursor(Qt.CursorShape.PointingHandCursor)
         ok.setStyleSheet(f"""
             QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0,240,255,0.15), stop:1 rgba(0,180,255,0.06));
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.PRI, 0.15)}, stop:1 {_frost_css(C.PRI, 0.06)});
                 color: {C.PRI};
                 border: 1px solid {C.PRI}; border-radius: 5px;
             }}
             QPushButton:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0,240,255,0.28), stop:1 rgba(0,200,255,0.12));
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.PRI, 0.28)}, stop:1 {_frost_css(C.PRI, 0.12)});
                 color: {C.TEXT_BRIGHT}; border-color: {C.TEXT_BRIGHT};
             }}
         """)
@@ -6390,7 +6394,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  NEURAL SYNAPSE ARCHIVE")
+        hdr = QLabel("NEURAL SYNAPSE ARCHIVE")
         hdr.setFont(tech_font(12, QFont.Weight.Bold, 60))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -6421,7 +6425,7 @@ class MemoryOverlay(_HudOverlay):
                 QScrollArea {{
                     border: 1px solid {C.BORDER};
                     border-radius: 6px;
-                    background: rgba(3, 14, 25, 0.60);
+                    background: {_frost_css(C.PANEL, 0.60)};
                 }}
             """)
             inner = QWidget()
@@ -6451,7 +6455,7 @@ class MemoryOverlay(_HudOverlay):
                 rm.setStyleSheet(f"""
                     QPushButton {{ background: transparent; color: {C.TEXT_DIM};
                         border: 1px solid {C.BORDER}; border-radius: 4px; }}
-                    QPushButton:hover {{ color: {C.RED}; border-color: {C.RED}; background: rgba(255, 51, 85, 0.15); }}
+                    QPushButton:hover {{ color: {C.RED}; border-color: {C.RED}; background: {_frost_css(C.RED, 0.15)}; }}
                 """)
                 rm.clicked.connect(
                     lambda _=False, c=r["category"], k=r["key"]: self._forget(c, k))
@@ -6514,7 +6518,7 @@ class ClipboardPanel(QWidget):
         lay.setSpacing(5)
 
         hdr = QHBoxLayout(); hdr.setSpacing(6)
-        icon_lbl = QLabel("◈  CLIPBOARD STREAM INTERCEPTED")
+        icon_lbl = QLabel("CLIPBOARD STREAM INTERCEPTED")
         icon_lbl.setFont(tech_font(8, QFont.Weight.Bold, 40))
         icon_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent;")
         hdr.addWidget(icon_lbl); hdr.addStretch()
@@ -6530,7 +6534,7 @@ class ClipboardPanel(QWidget):
         self._preview = QLabel()
         self._preview.setFont(mono_font(8))
         self._preview.setStyleSheet(f"""
-            color: {C.TEXT}; background: rgba(3, 14, 25, 0.80);
+            color: {C.TEXT}; background: {_frost_css(C.PANEL, 0.80)};
             border: 1px solid {C.BORDER_B}; border-radius: 4px; padding: 4px 8px;
         """)
         self._preview.setWordWrap(False)
@@ -6538,9 +6542,9 @@ class ClipboardPanel(QWidget):
         lay.addWidget(self._preview)
 
         btn_row = QHBoxLayout(); btn_row.setSpacing(6)
-        _bs = (f"QPushButton {{ background: rgba(0, 240, 255, 0.08); color: {C.TEXT}; "
+        _bs = (f"QPushButton {{ background: {_frost_css(C.PRI, 0.08)}; color: {C.TEXT}; "
                f"border: 1px solid {C.BORDER}; border-radius: 4px; }}"
-               f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; background: rgba(0, 240, 255, 0.16); }}")
+               f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; background: {_frost_css(C.PRI, 0.16)}; }}")
         for label, cmd_fmt in [
             ("TRANSLATE", "Translate this text to English: {text}"),
             ("SUMMARISE", "Summarise this: {text}"),
@@ -6643,10 +6647,6 @@ class RemoteKeyOverlay(_HudOverlay):
         hdr_lay.setContentsMargins(4, 2, 4, 4)
         hdr_lay.setSpacing(8)
 
-        # Tactical Insignia
-        self._insignia_lbl = QLabel("◈")
-        self._insignia_lbl.setFont(tech_font(12, QFont.Weight.Bold))
-        hdr_lay.addWidget(self._insignia_lbl)
 
         # Title & Sub-status
         title_box = QVBoxLayout()
@@ -6830,7 +6830,7 @@ class RemoteKeyOverlay(_HudOverlay):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
 
-        self._open_btn = QPushButton("↗ OPEN IN BROWSER")
+        self._open_btn = QPushButton("OPEN IN BROWSER")
         self._open_btn.setFixedHeight(34)
         self._open_btn.setFont(tech_font(8, QFont.Weight.Bold, letter_spacing=0.8))
         self._open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6874,7 +6874,7 @@ class RemoteKeyOverlay(_HudOverlay):
                 padding-bottom: 4px;
             }}
             QFrame#qrChassis {{
-                background: rgba(3, 8, 18, 0.92);
+                background: {_frost_css(C.PANEL, 0.92)};
                 border: 1px solid {C.BORDER_B};
                 border-radius: 4px;
             }}
@@ -6903,22 +6903,22 @@ class RemoteKeyOverlay(_HudOverlay):
             }}
             QPushButton#closeButton:hover, QPushButton#uplinkCloseBtn:hover {{
                 color: {C.RED};
-                background: rgba(255, 42, 85, 0.16);
+                background: {_frost_css(C.RED, 0.16)};
                 border-color: {C.RED};
             }}
             QPushButton#tacticalCopyBtn {{
-                background: rgba(142, 155, 255, 0.08);
+                background: {_frost_css(C.PRI, 0.08)};
                 color: {C.TEXT_MED};
                 border: 1px solid {C.BORDER_A};
                 border-radius: 2px;
             }}
             QPushButton#tacticalCopyBtn:hover {{
-                background: rgba(142, 155, 255, 0.22);
+                background: {_frost_css(C.PRI, 0.22)};
                 color: #ffffff;
                 border-color: {C.PRI};
             }}
             QPushButton#primaryActionButton {{
-                background: rgba(142, 155, 255, 0.16);
+                background: {_frost_css(C.PRI, 0.16)};
                 color: {C.PRI};
                 border: 1px solid {C.PRI};
                 border-radius: 3px;
@@ -6943,7 +6943,7 @@ class RemoteKeyOverlay(_HudOverlay):
             QPushButton#secondaryActionButton:hover {{
                 color: #ffffff;
                 border-color: {C.PRI};
-                background: rgba(142, 155, 255, 0.12);
+                background: {_frost_css(C.PRI, 0.12)};
             }}
             QPushButton#ghostActionButton {{
                 background: transparent;
@@ -6959,7 +6959,6 @@ class RemoteKeyOverlay(_HudOverlay):
             }}
         """)
 
-        self._insignia_lbl.setStyleSheet(f"color: {C.PRI};")
         self._title_lbl.setStyleSheet(f"color: {C.PRI};")
         self._status_line_lbl.setStyleSheet(f"color: {C.TEXT_DIM};")
         self._scan_lbl.setStyleSheet(f"color: {C.TEXT_DIM};")
@@ -7044,7 +7043,7 @@ class RemoteKeyOverlay(_HudOverlay):
         if cb:
             cb.setText(text)
         if flash_lbl:
-            flash_lbl.setText("COPIED ✓")
+            flash_lbl.setText("COPIED")
             flash_lbl.setStyleSheet(f"color: {C.GREEN};")
             flash_lbl.show()
             timer_id = str(id(flash_lbl))
@@ -7135,7 +7134,7 @@ class RemoteKeyOverlay(_HudOverlay):
         self._key_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; letter-spacing: 2px;")
         self._key_frame.setStyleSheet(f"""
             QFrame#keyChassis {{
-                background: rgba(34, 197, 94, 0.14);
+                background: {_frost_css(C.GREEN, 0.14)};
                 border: 1px solid {C.GREEN};
                 border-radius: 4px;
             }}
@@ -7143,7 +7142,7 @@ class RemoteKeyOverlay(_HudOverlay):
         self._qr_label.setText("✓")
         self._qr_label.setFont(tech_font(48, QFont.Weight.Bold))
         self._qr_label.setStyleSheet(
-            f"color: {C.GREEN}; background: rgba(3, 14, 25, 0.95); border-radius: 4px;"
+            f"color: {C.GREEN}; background: {_frost_css(C.PANEL, 0.95)}; border-radius: 4px;"
         )
         self._timer_lbl.setText("Device paired — telemetry uplink active")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
@@ -7606,12 +7605,12 @@ class MainWindow(QMainWindow):
         _cam_v.setSpacing(0)
         _cam_hdr = QHBoxLayout()
         _cam_hdr.setContentsMargins(10, 6, 10, 6)
-        _cam_title = QLabel("◈  OPTICAL RECON FEED // LIVE")
+        _cam_title = QLabel("OPTICAL RECON FEED // LIVE")
         _cam_title.setFont(tech_font(8, QFont.Weight.Bold, 60))
         _cam_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         _cam_hdr.addWidget(_cam_title)
         _cam_hdr.addStretch()
-        _cam_x = QPushButton("✕  CLOSE")
+        _cam_x = QPushButton("CLOSE")
         _cam_x.setFont(tech_font(8, QFont.Weight.Bold))
         _cam_x.setCursor(Qt.CursorShape.PointingHandCursor)
         _cam_x.setStyleSheet(f"""
@@ -9163,7 +9162,7 @@ class MainWindow(QMainWindow):
         w.setObjectName("ContentPanel")
         w.setStyleSheet(f"""
             QWidget#ContentPanel {{
-                background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
+                background: {self._bg_css(0.40, C.PANEL)};
                 border-top: 1px solid {C.BORDER};
             }}
         """)
@@ -9176,10 +9175,6 @@ class MainWindow(QMainWindow):
         # ── header row ───────────────────────────────────────────────────────
         hdr = QHBoxLayout(); hdr.setSpacing(8)
 
-        dot = QLabel("◈")
-        dot.setFont(tech_font(9, QFont.Weight.Bold))
-        dot.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        hdr.addWidget(dot)
 
         self._content_title_lbl = QLabel("INTEL & BRIEFING")
         self._content_title_lbl.setFont(tech_font(8, QFont.Weight.Bold, letter_spacing=1.5))
@@ -9194,16 +9189,16 @@ class MainWindow(QMainWindow):
         self._content_ts_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         hdr.addWidget(self._content_ts_lbl)
 
-        dismiss = QPushButton("DISMISS  ✕")
+        dismiss = QPushButton("DISMISS")
         dismiss.setFont(tech_font(7, QFont.Weight.Bold))
         dismiss.setFixedHeight(22)
         dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
         dismiss.setStyleSheet(f"""
             QPushButton {{
                 background: rgba(255, 255, 255, 0.04); color: {C.TEXT_DIM};
-                border: 1px solid rgba(0, 240, 255, 0.15); border-radius: 6px; padding: 0 10px;
+                border: 1px solid {_frost_css(C.PRI, 0.15)}; border-radius: 6px; padding: 0 10px;
             }}
-            QPushButton:hover {{ color: #ffffff; border-color: {C.PRI}; background: rgba(0, 240, 255, 0.12); }}
+            QPushButton:hover {{ color: #ffffff; border-color: {C.PRI}; background: {_frost_css(C.PRI, 0.12)}; }}
         """)
         dismiss.clicked.connect(w.hide)
         hdr.addWidget(dismiss)
@@ -9211,7 +9206,7 @@ class MainWindow(QMainWindow):
 
         # ── separator ─────────────────────────────────────────────────────────
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color: rgba(0, 240, 255, 0.15);"); lay.addWidget(sep)
+        sep.setStyleSheet(f"color: {_frost_css(C.PRI, 0.15)};"); lay.addWidget(sep)
 
         # ── text display ──────────────────────────────────────────────────────
         self._content_display = QTextBrowser()
@@ -9223,9 +9218,9 @@ class MainWindow(QMainWindow):
         )
         self._content_display.setStyleSheet(f"""
             QTextBrowser {{
-                background: {self._bg_css(0.30, C.PANEL2, "rgba(3, 12, 22, 0.88)")};
+                background: {self._bg_css(0.30, C.PANEL2)};
                 color: {C.TEXT};
-                border: 1px solid rgba(0, 240, 255, 0.15);
+                border: 1px solid {_frost_css(C.PRI, 0.15)};
                 border-radius: 8px;
                 padding: 10px 12px;
                 selection-background-color: {C.PRI_GHO};
@@ -9234,10 +9229,10 @@ class MainWindow(QMainWindow):
                 background: transparent; width: 6px; border: none; margin: 4px 2px;
             }}
             QScrollBar::handle:vertical {{
-                background: rgba(0, 240, 255, 0.25); border-radius: 3px; min-height: 20px;
+                background: {_frost_css(C.PRI, 0.25)}; border-radius: 3px; min-height: 20px;
             }}
             QScrollBar::handle:vertical:hover {{
-                background: rgba(0, 240, 255, 0.60);
+                background: {_frost_css(C.PRI, 0.60)};
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0; border: none;
@@ -9364,22 +9359,22 @@ class MainWindow(QMainWindow):
         if primary:
             b.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0, 240, 255, 0.35), stop:1 rgba(0, 180, 255, 0.20));
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.PRI, 0.35)}, stop:1 {_frost_css(C.PRI, 0.20)});
                     color: #ffffff;
                     border: 1px solid {C.PRI}; border-radius: 8px;
                     padding: 4px 12px; text-align: left; font-weight: bold;
                 }}
-                QPushButton:hover {{ background: rgba(0, 240, 255, 0.50); border-color: #ffffff; color: #ffffff; }}
+                QPushButton:hover {{ background: {_frost_css(C.PRI, 0.50)}; border-color: #ffffff; color: #ffffff; }}
                 QPushButton:disabled {{ color: {C.TEXT_DIM}; border-color: rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.02); }}
             """)
         else:
             b.setStyleSheet(f"""
                 QPushButton {{
                     background: rgba(255, 255, 255, 0.04); color: {C.TEXT};
-                    border: 1px solid rgba(0, 240, 255, 0.14); border-radius: 8px;
+                    border: 1px solid {_frost_css(C.PRI, 0.14)}; border-radius: 8px;
                     padding: 4px 12px; text-align: left;
                 }}
-                QPushButton:hover {{ color: #ffffff; border-color: {C.PRI}; background: rgba(0, 240, 255, 0.12); }}
+                QPushButton:hover {{ color: #ffffff; border-color: {C.PRI}; background: {_frost_css(C.PRI, 0.12)}; }}
                 QPushButton:disabled {{ color: {C.TEXT_DIM}; border-color: rgba(255, 255, 255, 0.06); }}
             """)
         return b
@@ -9389,7 +9384,7 @@ class MainWindow(QMainWindow):
         w.setObjectName("QuizPanel")
         w.setStyleSheet(f"""
             QWidget#QuizPanel {{
-                background: {self._bg_css(0.40, C.PANEL, "rgba(4, 14, 25, 0.94)")};
+                background: {self._bg_css(0.40, C.PANEL)};
                 border-top: 1px solid {C.BORDER};
             }}
         """)
@@ -9400,10 +9395,6 @@ class MainWindow(QMainWindow):
         lay.setSpacing(6)
 
         hdr = QHBoxLayout(); hdr.setSpacing(6)
-        dot = QLabel("◈")
-        dot.setFont(tech_font(9, QFont.Weight.Bold))
-        dot.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        hdr.addWidget(dot)
 
         self._quiz_title_lbl = QLabel("TACTICAL EVALUATION")
         self._quiz_title_lbl.setFont(tech_font(8, QFont.Weight.Bold, 60))
@@ -9417,7 +9408,7 @@ class MainWindow(QMainWindow):
         self._quiz_count_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         hdr.addWidget(self._quiz_count_lbl)
 
-        quit_btn = QPushButton("DISMISS  ✕")
+        quit_btn = QPushButton("DISMISS")
         quit_btn.setFont(tech_font(7, QFont.Weight.Bold))
         quit_btn.setFixedHeight(20)
         quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -9565,13 +9556,13 @@ class MainWindow(QMainWindow):
                 wdg.setEnabled(False)
 
         if verdict is True:
-            mark, colour = "✓  correct", C.GREEN
+            mark, colour = "Correct", C.GREEN
         elif verdict is False:
-            mark, colour = "✕  " + str(q.get("answer", "")), C.RED
+            mark, colour = "Answer: " + str(q.get("answer", "")), C.RED
         else:
             # Open answers and near-miss gap-fills are ALFRED's to judge. Saying
             # so is honest; marking it wrong here would be a guess.
-            mark, colour = "…  noted — I'll go over this one with you", C.ACC2
+            mark, colour = "Noted — I'll go over this one with you", C.ACC2
         note = q.get("note") or ""
         self._quiz_note_lbl.setText(mark + (("\n" + note) if note else ""))
         self._quiz_note_lbl.setStyleSheet(f"color: {colour}; background: transparent;")
@@ -9661,9 +9652,8 @@ class MainWindow(QMainWindow):
         self._current_file = path
         p    = Path(path)
         cat  = _file_category(p)
-        icon, _ = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size = _fmt_size(p.stat().st_size)
-        self._file_hint.setText(f"{icon}  {p.name}  ·  {size}  ·  Tell {self._assistant_name} what to do with it")
+        self._file_hint.setText(f"{p.name}  ·  {size}  ·  Tell {self._assistant_name} what to do with it")
         self._log.append_log(f"FILE: {p.name} ({size}) loaded")
         if self.on_text_command:
             msg = (
@@ -10111,7 +10101,7 @@ class MainWindow(QMainWindow):
         """Display toast notification on HUD log."""
         try:
             if hasattr(self, "_log") and self._log:
-                self._log.append(f"◈ {text}")
+                self._log.append(text)
         except Exception:
             pass
 
@@ -10841,7 +10831,7 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
             }}
             QMenu::item:selected {{
-                background-color: rgba(142, 155, 255, 0.22);
+                background-color: {_frost_css(C.PRI, 0.22)};
                 color: #ffffff;
             }}
         """)
@@ -10850,18 +10840,18 @@ class MainWindow(QMainWindow):
 
         # MONITOR options
         if snap.monitor.active:
-            mon_act = menu.addAction("[ ◈ ] MONITOR (ON) ▸ Stop")
+            mon_act = menu.addAction("MONITOR (ON) — Stop")
             mon_act.triggered.connect(lambda: self._toggle_monitor_mode(stop_only=True))
         else:
-            mon_screen_act = menu.addAction("[ ◈ ] MONITOR (Screen) ▸ Start")
+            mon_screen_act = menu.addAction("MONITOR (Screen) — Start")
             mon_screen_act.triggered.connect(lambda: self._toggle_monitor_mode(goal="screen"))
-            mon_custom_act = menu.addAction("[ ▣ ] MONITOR (Custom / Ask) ▸ Start")
+            mon_custom_act = menu.addAction("MONITOR (Custom / Ask) — Start")
             mon_custom_act.triggered.connect(lambda: self._toggle_monitor_mode(goal=""))
 
         menu.addSeparator()
 
         # FOCUS option
-        foc_label = f"[ ◉ ] FOCUS (ON) ▸ Stop" if snap.focus.active else f"[ ○ ] FOCUS (OFF) ▸ Start"
+        foc_label = "FOCUS (ON) — Stop" if snap.focus.active else "FOCUS (OFF) — Start"
         foc_act = menu.addAction(foc_label)
         foc_act.triggered.connect(self._toggle_focus_mode)
 

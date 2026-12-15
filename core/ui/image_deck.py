@@ -48,7 +48,9 @@ class ImageDeckPanel(QFrame):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self._drag_offset = None
         self._pool = QThreadPool.globalInstance()
-        self.setStyleSheet("QFrame { background: #06111f; border: 1px solid #00f0ff; } QLabel { color: #b8c9ff; border: none; } QPushButton { color: #00f0ff; background: transparent; border: none; }")
+        from core.ui.themes import ThemeChrome
+        pal = ThemeChrome.get_active().palette
+        self.setStyleSheet(f"QFrame {{ background: {pal.panel}; border: 1px solid {pal.border_b}; }} QLabel {{ color: {pal.text}; border: none; }} QPushButton {{ color: {pal.pri}; background: transparent; border: none; }}")
         layout = QVBoxLayout(self); layout.setContentsMargins(IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN)
         header = QHBoxLayout(); header.addWidget(QLabel("IMG DECK")); header.addStretch()
         close = QPushButton("×"); close.clicked.connect(self.hide); header.addWidget(close); layout.addLayout(header)

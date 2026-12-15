@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication(sys.argv)
 
 import core.ui.setup_api_modal as modal_mod
-from core.ui.setup_api_modal import SetupApiModal, _TabsProxy, COLOR_YELLOW, COLOR_CYAN
+from core.ui.setup_api_modal import SetupApiModal, _TabsProxy, _pal
 from core.integrations.alexa.state import AlexaConnectionStatus
 from core.ui.alexa_permissions_dialog import CAPABILITY_DEFINITIONS
 
@@ -339,7 +339,7 @@ def test_start_linking_builds_url_and_opens_browser(cfg_paths):
     cfg_paths["browser"].assert_called_once_with(url)
     assert m._alexa_state_mgr.get_snapshot().status == AlexaConnectionStatus.LINK_PENDING
     assert m._alexa_status_badge.text() == "LINKING IN PROGRESS..."
-    assert COLOR_CYAN in m._status_lbl.styleSheet()
+    assert _pal().pri in m._status_lbl.styleSheet()
     # QR rendered either as a pixmap (qrcode installed) or fallback text.
     lbl = m._alexa_qr_label
     assert (lbl.pixmap() is not None and not lbl.pixmap().isNull()) or lbl.text() == "[QR Code]"
@@ -368,7 +368,7 @@ def test_disconnect_revokes_tokens_only(cfg_paths):
     assert store.get("alexa.skill_id") == VALID_SKILL
     assert m._alexa_state_mgr.get_snapshot().linked is False
     assert m._alexa_status_badge.text() == "READY TO LINK"
-    assert COLOR_YELLOW in m._status_lbl.styleSheet()
+    assert _pal().acc2 in m._status_lbl.styleSheet()
 
 
 @pytest.mark.parametrize("status, text", [

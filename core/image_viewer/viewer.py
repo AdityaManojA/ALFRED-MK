@@ -42,13 +42,12 @@ VIEWER_HEADER_H: int = 34
 VIEWER_CAPTION_H: int = 28
 VIEWER_BORDER_PX: int = 1
 
-# Color Tokens
-C_BG: str = "#000308"
-C_PANEL: str = "#050b14"
-C_PRI: str = "#00D4FF"
-C_PRI_DIM: str = "#007A9A"
-C_TEXT_DIM: str = "#405060"
-C_WHITE: str = "#FFFFFF"
+
+
+def _pal():
+    """The active theme's palette (the viewer used fixed cyan/navy tokens before)."""
+    from core.ui.themes import ThemeChrome
+    return ThemeChrome.get_active().palette
 
 
 class _ImageCanvas(QWidget):
@@ -60,9 +59,9 @@ class _ImageCanvas(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         # Prebuilt painting tools (zero allocations in paintEvent)
-        self._bg_brush = QBrush(QColor(C_BG))
+        self._bg_brush = QBrush(QColor(_pal().bg))
         self._bg_pen = QPen(Qt.PenStyle.NoPen)
-        self._border_pen = QPen(QColor(C_PRI_DIM))
+        self._border_pen = QPen(QColor(_pal().pri_dim))
         self._border_pen.setWidth(1)
 
         self._raw_image: QImage | None = None
@@ -188,8 +187,8 @@ class ImageViewerWindow(QWidget):
 
         self.setStyleSheet(f"""
             ImageViewerWindow {{
-                background: {C_BG};
-                border: 1px solid {C_PRI_DIM};
+                background: {_pal().bg};
+                border: 1px solid {_pal().pri_dim};
                 border-radius: 3px;
             }}
         """)
@@ -197,14 +196,14 @@ class ImageViewerWindow(QWidget):
         # 1. Header Bar
         header = QFrame(self)
         header.setFixedHeight(VIEWER_HEADER_H)
-        header.setStyleSheet(f"background: {C_PANEL}; border-bottom: 1px solid {C_PRI_DIM};")
+        header.setStyleSheet(f"background: {_pal().panel}; border-bottom: 1px solid {_pal().pri_dim};")
         h_lay = QHBoxLayout(header)
         h_lay.setContentsMargins(10, 0, 8, 0)
         h_lay.setSpacing(6)
 
-        self._title_lbl = QLabel("◈  IMAGE VIEWER")
+        self._title_lbl = QLabel("IMAGE VIEWER")
         self._title_lbl.setFont(self._font_title)
-        self._title_lbl.setStyleSheet(f"color: {C_PRI}; background: transparent; letter-spacing: 1.5px;")
+        self._title_lbl.setStyleSheet(f"color: {_pal().pri}; background: transparent; letter-spacing: 1.5px;")
         h_lay.addWidget(self._title_lbl)
 
         h_lay.addStretch()
@@ -215,8 +214,8 @@ class ImageViewerWindow(QWidget):
         self._prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._prev_btn.setToolTip("Previous candidate image [P]")
         self._prev_btn.setStyleSheet(f"""
-            QPushButton {{ color: {C_TEXT_DIM}; background: transparent; border: 1px solid {C_TEXT_DIM}; border-radius: 2px; }}
-            QPushButton:hover {{ color: {C_PRI}; border-color: {C_PRI}; }}
+            QPushButton {{ color: {_pal().text_dim}; background: transparent; border: 1px solid {_pal().text_dim}; border-radius: 2px; }}
+            QPushButton:hover {{ color: {_pal().pri}; border-color: {_pal().pri}; }}
         """)
         self._prev_btn.clicked.connect(self.prev_requested.emit)
         h_lay.addWidget(self._prev_btn)
@@ -227,8 +226,8 @@ class ImageViewerWindow(QWidget):
         self._next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._next_btn.setToolTip("Next candidate image [N]")
         self._next_btn.setStyleSheet(f"""
-            QPushButton {{ color: {C_TEXT_DIM}; background: transparent; border: 1px solid {C_TEXT_DIM}; border-radius: 2px; }}
-            QPushButton:hover {{ color: {C_PRI}; border-color: {C_PRI}; }}
+            QPushButton {{ color: {_pal().text_dim}; background: transparent; border: 1px solid {_pal().text_dim}; border-radius: 2px; }}
+            QPushButton:hover {{ color: {_pal().pri}; border-color: {_pal().pri}; }}
         """)
         self._next_btn.clicked.connect(self.next_requested.emit)
         h_lay.addWidget(self._next_btn)
@@ -239,8 +238,8 @@ class ImageViewerWindow(QWidget):
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setToolTip("Close viewer [Esc]")
         self._close_btn.setStyleSheet(f"""
-            QPushButton {{ color: {C_TEXT_DIM}; background: transparent; border: none; }}
-            QPushButton:hover {{ color: #FF4444; }}
+            QPushButton {{ color: {_pal().text_dim}; background: transparent; border: none; }}
+            QPushButton:hover {{ color: {_pal().red}; }}
         """)
         self._close_btn.clicked.connect(self.close_viewer)
         h_lay.addWidget(self._close_btn)
@@ -254,21 +253,21 @@ class ImageViewerWindow(QWidget):
         # 3. Caption Strip (strictly below image, never floating over it)
         caption_bar = QFrame(self)
         caption_bar.setFixedHeight(VIEWER_CAPTION_H)
-        caption_bar.setStyleSheet(f"background: {C_PANEL}; border-top: 1px solid {C_PRI_DIM};")
+        caption_bar.setStyleSheet(f"background: {_pal().panel}; border-top: 1px solid {_pal().pri_dim};")
         c_lay = QHBoxLayout(caption_bar)
         c_lay.setContentsMargins(10, 0, 10, 0)
         c_lay.setSpacing(6)
 
         self._host_lbl = QLabel("")
         self._host_lbl.setFont(self._font_caption)
-        self._host_lbl.setStyleSheet(f"color: {C_PRI}; background: transparent;")
+        self._host_lbl.setStyleSheet(f"color: {_pal().pri}; background: transparent;")
         c_lay.addWidget(self._host_lbl)
 
         c_lay.addStretch()
 
         self._size_lbl = QLabel("")
         self._size_lbl.setFont(self._font_caption)
-        self._size_lbl.setStyleSheet(f"color: {C_TEXT_DIM}; background: transparent;")
+        self._size_lbl.setStyleSheet(f"color: {_pal().text_dim}; background: transparent;")
         c_lay.addWidget(self._size_lbl)
 
         root.addWidget(caption_bar, stretch=0)
@@ -303,9 +302,9 @@ class ImageViewerWindow(QWidget):
         # Format host and attribution for caption (privacy-safe: host only)
         display_host = host or "Local File"
         if candidate_info:
-            self._host_lbl.setText(f"◈  {display_host.upper()}  [{candidate_info}]")
+            self._host_lbl.setText(f"{display_host.upper()}  [{candidate_info}]")
         else:
-            self._host_lbl.setText(f"◈  {display_host.upper()}")
+            self._host_lbl.setText(display_host.upper())
 
         self._size_lbl.setText(f"{qimg.width()} × {qimg.height()} px")
 

@@ -23,6 +23,7 @@ app = QApplication.instance() or QApplication(sys.argv)
 from ui.overlays import customize_overlay
 from ui.overlays.customize_overlay import CustomizeOverlay, HueWheel
 from core.ui.themes import ThemeRegistry
+from ui import C
 
 
 class _FakeCap:
@@ -193,8 +194,8 @@ def test_engine_pick_jarvis_blocked_when_unusable(env):
     ov = _make()
     ov._on_engine_pick("jarvis")
     assert ov._sel_voice_engine == "default"
-    assert ov._lbl_engine_status.text() == "⚠ JARVIS BLOCKED: CUDA MISSING"
-    assert "#ffaa00" in ov._lbl_engine_status.styleSheet()
+    assert ov._lbl_engine_status.text() == "JARVIS BLOCKED: CUDA MISSING"
+    assert C.WARN in ov._lbl_engine_status.styleSheet()
 
 
 def test_engine_pick_jarvis_accepted_when_usable(env):
@@ -204,8 +205,8 @@ def test_engine_pick_jarvis_accepted_when_usable(env):
     assert ov._sel_voice_engine == "jarvis"
     assert ov._engine_btns["jarvis"].isChecked()
     assert not ov._engine_btns["default"].isChecked()
-    assert ov._lbl_engine_status.text() == "● ACTIVE: Jarvis Voice (READY)"
-    assert "#00f0ff" in ov._lbl_engine_status.styleSheet()
+    assert ov._lbl_engine_status.text() == "ACTIVE: Jarvis Voice (READY)"
+    assert C.PRI in ov._lbl_engine_status.styleSheet()
 
 
 def test_hex_edit_valid_updates_color_and_previews(env):

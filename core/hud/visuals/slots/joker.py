@@ -52,7 +52,7 @@ class JokerCardScatterVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_card)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  ENTROPY CARD // SCATTER")
+                         Qt.AlignmentFlag.AlignLeft, "ENTROPY CARD // SCATTER")
         painter.setBrush(self.brush_card)
         for card in self.cards:
             painter.drawRect(card)
