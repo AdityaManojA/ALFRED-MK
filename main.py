@@ -2587,6 +2587,13 @@ class AlfredLive:
         if not self.ui.muted and name not in ("go_to_sleep", "sleep", "sleep_mode", "shutdown_alfred", "shutdown_jarvis"):
             self.ui.set_state("LISTENING")
 
+        if name == "spotify_control":
+            from actions.spotify_control import is_quiet_success
+            if is_quiet_success(str(result)):
+                # the music is the answer: the spoken "Playing X, sir" talked over it
+                self._quiet_until = time.monotonic() + 15.0
+                result = f"{result} (Done. Say nothing.)"
+
         _sched = (self._action_registry.scheduling(name)
                   or self._plugin_registry.scheduling(name))
         _extra = {"scheduling": _sched} if _sched else {}
@@ -2890,6 +2897,8 @@ class AlfredLive:
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
+                        elif time.monotonic() < getattr(self, "_quiet_until", 0.0):
+                            self._quiet_dropped = True  # discard: reply to a Spotify command that worked
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
@@ -2955,9 +2964,12 @@ class AlfredLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._quiet_until = 0.0     # the user spoke again: answer them
 
                         if sc.turn_complete:
                             self._turn_open = False
+                            if getattr(self, "_quiet_dropped", False):   # the muted reply is over
+                                self._quiet_until, self._quiet_dropped = 0.0, False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
                             if self._dashboard:

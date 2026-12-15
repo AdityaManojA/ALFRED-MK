@@ -809,6 +809,16 @@ class SpotifyClient:
 
 # ── Module-level convenience functions ────────────────────────────────────────
 
+_QUIET_OK = ("Playing ", "Spotify playback paused", "Audio Core paused", "Resuming Spotify",
+             "Audio Core resumed", "Skipped to next", "Returning to previous", "Added track",
+             "Spotify volume set", "Spotify shuffle", "Spotify repeat")
+
+
+def is_quiet_success(result: str) -> bool:
+    """A Spotify command that worked, which ALFRED does without a spoken reply."""
+    return result.startswith(_QUIET_OK)
+
+
 def get_spotify_client() -> SpotifyClient:
     """Returns the shared SpotifyClient instance."""
     return SpotifyClient.get_instance()
