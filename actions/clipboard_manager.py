@@ -477,7 +477,7 @@ def clipboard_manager_action(parameters: dict, player=None, speak=None, **kwargs
         if parameters.get("auto_paste"):
             try:
                 import pyautogui
-                pyautogui.hotkey("ctrl", "v")
+                pyautogui.hotkey("command" if sys.platform == "darwin" else "ctrl", "v")
             except Exception:
                 pass
         return f"Active clipboard restored to: '{item.get('preview', '')}'"

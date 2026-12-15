@@ -251,7 +251,7 @@ def _launch_windows(app_name: str) -> bool:
 
 def _launch_macos(app_name: str) -> bool:
     """Launch an app on macOS via open -a, a PATH binary, or Spotlight search.
-    Returns True if any method appears to succeed.
+    Returns True if any method appears to succeed (Spotlight: only if that app came to the front).
     """
 
     try:
@@ -297,7 +297,13 @@ def _launch_macos(app_name: str) -> bool:
         time.sleep(0.8)
         pyautogui.press("enter")
         time.sleep(1.5)
-        return True
+        # Spotlight's top hit may be a document, a web search or another app: only the app counts
+        from AppKit import NSWorkspace
+        front = (NSWorkspace.sharedWorkspace().frontmostApplication().localizedName() or "").lower()
+        want = app_name.lower()
+        if front and (want in front or front in want):
+            return True
+        print(f"[open_app] Spotlight opened {front!r}, not {app_name!r}")
     except Exception as e:
         print(f"[open_app] Spotlight failed: {e}")
 
