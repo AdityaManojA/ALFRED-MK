@@ -34,12 +34,13 @@ Steps you can take:
 {{"do":"done","say":"..."}}                      the goal is reached: say, in a sentence or two, what you did or found
 {{"do":"ask","say":"..."}}                       you need the user: a choice, a login, or a confirmation
 
-Rules: stop with "ask" before anything that buys, pays, books, sends a message or email,
+Rules: reply "done" as soon as the goal is met; do not open or click more than it asks.
+Stop with "ask" before anything that buys, pays, books, sends a message or email,
 posts, deletes, or types a password. Never repeat a step that just failed the same way.
 Answer from the page when the goal is a question."""
 
 
-def _mac(goal: str, browser: str | None, log) -> str:
+def _mac(goal: str, browser: str | None, log, start_url: str = "") -> str:
     from core import gemini
     from core.browser.platform import mac_page as page
 
@@ -52,6 +53,11 @@ def _mac(goal: str, browser: str | None, log) -> str:
     except (page.PageError, OSError) as e:
         return f"I could not open a tab in {app}: {e}"
     done: list[str] = []
+    if start_url:       # saves the first model call (2-3 s) when the start is obvious
+        try:
+            done.append(f"0. opened {start_url} -> {page.goto(app, start_url)}")
+        except (page.PageError, OSError) as e:
+            done.append(f"0. opening {start_url} failed: {e}")
     for n in range(MAX_STEPS):
         try:
             snap = page.snapshot(app)
@@ -103,7 +109,7 @@ def browser_task(parameters: dict | None = None, player=None, **_) -> str:
 
     if sys.platform != "darwin":    # shortcut: Mac only; Windows still has browser_control's steps
         return "Multi-step browser tasks work on the Mac only so far; use browser_control step by step."
-    return _mac(goal, params.get("browser"), log)
+    return _mac(goal, params.get("browser"), log, (params.get("start_url") or "").strip())
 
 
 TOOL = {
@@ -121,6 +127,9 @@ TOOL = {
         "type": "OBJECT",
         "properties": {
             "goal": {"type": "STRING", "description": "The user's whole request, in their words"},
+            "start_url": {"type": "STRING",
+                          "description": "The page to begin on when it is obvious: a site "
+                                         "(news.ycombinator.com) or a search URL (https://www.google.com/search?q=...). Omit if unsure"},
             "browser": {"type": "STRING",
                         "description": "safari | chrome | brave | edge. Only when the user names one; omit to use their default browser"},
         },

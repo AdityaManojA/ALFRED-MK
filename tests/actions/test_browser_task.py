@@ -59,3 +59,9 @@ def test_default_browser_is_read_from_launchservices(monkeypatch):
     monkeypatch.setattr(mac_page.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=data))
     assert mac_page.pick_browser() == "Brave Browser"
     assert mac_page.pick_browser("safari") == "Safari"      # a named browser wins
+
+
+def test_start_url_opens_before_the_first_model_call(page, monkeypatch):
+    _plan(monkeypatch, [{"do": "done", "say": "Top story: X."}])
+    assert bt.browser_task({"goal": "g", "start_url": "news.ycombinator.com"}) == "Top story: X."
+    assert page == ["new_tab", ("goto", "news.ycombinator.com")]

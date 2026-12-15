@@ -106,15 +106,14 @@ def run_js(app: str, js: str) -> str:
 
 def wait_ready(app: str, timeout: float = 12) -> None:
     end = time.monotonic() + timeout
-    time.sleep(0.4)
     while time.monotonic() < end:
         try:
             if run_js(app, "document.readyState") == "complete":
-                time.sleep(0.4)       # late scripts often draw the page after "complete"
+                time.sleep(0.25)      # late scripts often draw the page after "complete"
                 return
         except PageError:
             pass
-        time.sleep(0.4)
+        time.sleep(0.15)
 
 
 # Numbers every visible control (data-alfred) so a step can name one; returns page state as JSON
@@ -204,7 +203,7 @@ def goto(app: str, url: str) -> str:
                 break
         except PageError:
             pass
-        time.sleep(0.3)
+        time.sleep(0.15)
     wait_ready(app)
     return f"Opened {url}"
 
@@ -219,7 +218,7 @@ def new_tab(app: str) -> str:
             if app == "Safari" else "make new tab at end of tabs of front window")
     _osa([f'tell application "{app}"', "activate",
           "if (count of windows) is 0 then make new window", make, "end tell"])
-    time.sleep(0.5)
+    time.sleep(0.2)
     return f"Opened a new tab in {app}"
 
 

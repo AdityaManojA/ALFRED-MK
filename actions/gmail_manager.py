@@ -155,11 +155,11 @@ def fetch_unread_emails(max_count: int = 5, query: Optional[str] = None) -> List
         selected_ids = msg_ids[-max_count:]
         selected_ids.reverse()
 
-        for mid in selected_ids:
-            status, data = mail.fetch(mid, "(RFC822)")
-            if status != "OK" or not data:
-                continue
-            raw_email = data[0][1]
+        # one request for all of them, and only each message's start: whole messages with
+        # their images and attachments took 6-30 s; headers and the text part come first
+        status, data = mail.fetch(b",".join(selected_ids), "(BODY.PEEK[]<0.20000>)")
+        raws = [d[1] for d in (data or []) if isinstance(d, tuple)] if status == "OK" else []
+        for raw_email in reversed(raws):    # the server answers oldest first
             msg = email.message_from_bytes(raw_email)
 
             sender = _clean_header_str(msg.get("From", "Unknown"))
