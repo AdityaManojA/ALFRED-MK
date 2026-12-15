@@ -61,6 +61,21 @@ ECHO_SILENT_S = 30.0    # no event from the Echo this long: the link is dead, re
 ECHO_RESUME_S = 2.0     # the wake word is deaf until then: keep it short
 
 
+def _keep_request(chunks: list[bytes]) -> None:
+    """The last 10 questions as sent to ALFRED, in data/echo_requests: to hear what Gemini got."""
+    try:
+        import wave
+        d = Path(__file__).resolve().parent.parent / "data" / "echo_requests"
+        d.mkdir(parents=True, exist_ok=True)
+        for old in sorted(d.glob("*.wav"))[:-9]:
+            old.unlink()
+        with wave.open(str(d / f"{time.strftime('%H%M%S')}.wav"), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(MIC_RATE)
+            w.writeframes(b"".join(chunks))
+    except Exception as e:
+        log.debug("could not keep the request: %s", e)
+
+
 class EchoNotResumed(ConnectionError):
     """The Echo's wake stream did not come back after a request: reconnect at once."""
 
@@ -803,6 +818,12 @@ class Bridge:
         pending = [held[i:i + 2048] for i in range(cut, len(held), 2048)]
         log.debug("dropped %.1f s of wake-word buffer", cut / (2 * MIC_RATE))
 
+        sent: list[bytes] = []             # what ALFRED got, kept to check what Gemini heard
+
+        async def _send(c: bytes) -> None:
+            sent.append(c)
+            await ws.send(c)
+
         before = collections.deque(maxlen=PREFIX_CHUNKS)   # sent ahead of the question's start
         talking, loud_run, quiet_run, listened, loudest = False, 0.0, 0.0, 0.0, 0
         peaks: list[int] = []               # the room's hiss: this Dot's mic idles at ~500-1100, not ~50
@@ -822,7 +843,10 @@ class Bridge:
                 loudest = max(loudest, lvl)
             peaks.append(lvl)
             floor = sorted(peaks)[len(peaks) // 5] if len(peaks) >= 10 else 0
-            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION, 2 * floor)   # else it never hears you stop
+            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION)
+            # the hiss decides only when you stop (else it ran to 10 s); deciding the start too
+            # turned the rest of a question after a pause into silence, and it was cut off
+            hushed = not loud or (talking and lvl <= 2 * floor)
             loud_run = loud_run + secs if loud else 0.0
             if not talking and loud and (quiet_run >= GAP_S or loud_run >= WAKE_TAIL_S):
                 talking, held_q, spoken, short_q = True, list(before), 0.0, None
@@ -830,17 +854,17 @@ class Bridge:
             if talking:
                 spoken += secs if loud else 0.0
                 if held_q is None:
-                    await ws.send(chunk)
+                    await _send(chunk)
                 else:
                     held_q.append(chunk)
                     if spoken >= MIN_QUESTION_S:
                         log.info("Question started")
                         for c in held_q:
-                            await ws.send(c)
+                            await _send(c)
                         held_q = None
             else:
                 before.append(chunk)
-            quiet_run = 0.0 if loud else quiet_run + secs
+            quiet_run = 0.0 if not hushed else quiet_run + secs
             log.debug("mic t=%.3f audio=%.3f peak %5d %s", time.monotonic() - start, listened,
                       lvl, "talking" if talking else "")
             if talking and held_q is not None and quiet_run >= END_SILENCE_S and listened < MAX_LISTEN_S:
@@ -854,8 +878,9 @@ class Bridge:
                 if short_done:
                     log.info("Nothing followed it: that was the question")
                 for c in (held_q or short_q or ()):     # a short question, or the limit came first
-                    await ws.send(c)
+                    await _send(c)
                 log.info("End of speech after %.1f s", listened)
+                _keep_request(sent)
                 if not self.follow_up and not self.cut_in:   # follow-up, cut-in: the stream stays open
                     await self._mic_off()
                 self.user_talking = False

@@ -40,7 +40,8 @@ def _osa(lines: list[str], *argv: str, timeout: float = 15) -> str:
     cmd = ["osascript"]
     for ln in lines:
         cmd += ["-e", ln]
-    res = subprocess.run(cmd + ["--", *argv], capture_output=True, text=True, timeout=timeout)
+    res = subprocess.run(cmd + ["--", *argv], capture_output=True, text=True, encoding="utf-8",
+                         errors="replace", timeout=timeout)   # the Dock app runs without a UTF-8 locale
     if res.returncode != 0:
         raise PageError(res.stderr.strip() or "osascript failed")
     return res.stdout.strip()

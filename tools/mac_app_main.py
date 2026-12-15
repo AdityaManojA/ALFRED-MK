@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # py2app sets sys.frozen even in alias mode; ALFRED would then look for config/ and data/ in the
 # bundle instead of this checkout, start with defaults (blue theme, no frost, setup dialog)
 sys.__dict__.pop("frozen", None)
+# A Dock launch has no LANG: Python then reads every tool's output as ASCII and fails on the
+# first "—" in a web page. The child processes (the Echo bridge) inherit it from here.
+os.environ.setdefault("LANG", "en_US.UTF-8")
+import locale
+locale.setlocale(locale.LC_CTYPE, "en_US.UTF-8")
 
 # opened from the Dock, ALFRED's output went nowhere; keep it where the other launchers do
 (ROOT / "logs").mkdir(exist_ok=True)
