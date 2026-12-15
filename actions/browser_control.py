@@ -46,12 +46,6 @@ def _user_agent() -> str:
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/124.0.0.0 Safari/537.36"
         )
-    if _OS == "Darwin":
-        return (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0.0.0 Safari/537.36"
-        )
     return (
         "Mozilla/5.0 (X11; Linux x86_64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -80,18 +74,6 @@ def _real_profile_dir(browser: str) -> str:
                          Path(local) / "Opera Software"   / "Opera Stable"],
             "operagx":  [Path(roam)  / "Opera Software"   / "Opera GX Stable",
                          Path(local) / "Opera Software"   / "Opera GX Stable"],
-        }
-        candidates = m.get(browser, [])
-
-    elif _OS == "Darwin":
-        lib = home / "Library" / "Application Support"
-        m = {
-            "chrome":   [lib / "Google"             / "Chrome"],
-            "edge":     [lib / "Microsoft Edge"],
-            "brave":    [lib / "BraveSoftware"       / "Brave-Browser"],
-            "vivaldi":  [lib / "Vivaldi"],
-            "opera":    [lib / "com.operasoftware.Opera"],
-            "operagx":  [lib / "com.operasoftware.OperaGX"],
         }
         candidates = m.get(browser, [])
 
@@ -125,8 +107,6 @@ def _firefox_profile_dir() -> Optional[str]:
 
     if _OS == "Windows":
         base = Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox"
-    elif _OS == "Darwin":
-        base = home / "Library" / "Application Support" / "Firefox"
     else:
         base = home / ".mozilla" / "firefox"
 
@@ -235,16 +215,6 @@ _BROWSER_SPECS: dict[str, dict] = {
         "vivaldi":  {"engine": "chromium", "channel": None,      "bins": ["vivaldi.exe"]},
         "safari":   None,
     },
-    "Darwin": {
-        "chrome":   {"engine": "chromium", "channel": "chrome",  "bins": []},
-        "edge":     {"engine": "chromium", "channel": "msedge",  "bins": ["microsoft-edge"]},
-        "firefox":  {"engine": "firefox",  "channel": None,      "bins": ["firefox"]},
-        "opera":    {"engine": "chromium", "channel": None,      "bins": ["opera"]},
-        "operagx":  {"engine": "chromium", "channel": None,      "bins": ["opera"]},
-        "brave":    {"engine": "chromium", "channel": None,      "bins": ["brave browser", "brave"]},
-        "vivaldi":  {"engine": "chromium", "channel": None,      "bins": ["vivaldi"]},
-        "safari":   {"engine": "webkit",   "channel": None,      "bins": []},
-    },
     "Linux": {
         "chrome":   {"engine": "chromium", "channel": None,
                      "bins": ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"]},
@@ -297,23 +267,6 @@ def _resolve_browser(name: str) -> dict | None:
         if found:
             exe = found
             break
-
-    if not exe and _OS == "Darwin":
-        app_names = {
-            "chrome":  ["Google Chrome.app"],
-            "edge":    ["Microsoft Edge.app"],
-            "firefox": ["Firefox.app"],
-            "opera":   ["Opera.app", "Opera GX.app"],
-            "brave":   ["Brave Browser.app"],
-            "vivaldi": ["Vivaldi.app"],
-        }
-        for app in app_names.get(name, []):
-            app_dir = Path("/Applications") / app / "Contents" / "MacOS"
-            if app_dir.exists():
-                found_bins = list(app_dir.iterdir())
-                if found_bins:
-                    exe = str(found_bins[0])
-                    break
 
     if not exe and _OS == "Windows" and not channel:
         exe = _find_exe_windows(name)
@@ -1106,6 +1059,11 @@ def browser_control(
         _log(player, result)
         return result
 
+    if _OS == "Darwin":     # the user's own browser and logins, not an automation copy
+        result = _mac_page_action(action, params, browser)
+        _log(player, result)
+        return result
+
     # ── Interactive actions (click/type/read…) ───────────────────────────────
     # These require a physically controllable browser; the automation window
     # only opens here, and as soon as it opens it goes to the user's last
@@ -1166,6 +1124,36 @@ def browser_control(
     return result
 
 
+def _mac_page_action(action: str, params: dict, browser: str | None) -> str:
+    from core.browser.platform import mac_page as page
+    try:
+        app = page.pick_browser(browser)
+        ref = params.get("selector") or params.get("text") or params.get("description") or ""
+        if action in ("click", "smart_click"):
+            return page.click(app, ref)
+        if action in ("type", "smart_type"):
+            return page.type_text(app, params.get("selector") or params.get("description"),
+                                  params.get("text", ""))
+        if action == "fill_form":
+            return ", ".join(page.type_text(app, k, str(v)) for k, v in (params.get("fields") or {}).items())
+        if action == "scroll":
+            return page.scroll(app, params.get("direction", "down"))
+        if action in ("get_text", "get_url"):
+            snap = page.snapshot(app)
+            return snap["text"] if action == "get_text" else snap["url"]
+        if action == "press":
+            return page.press(app, params.get("key", "Enter"))
+        if action in ("back", "forward", "reload"):
+            return page.history(app, action)
+        if action == "screenshot":
+            path = params.get("path") or str(Path.home() / "Desktop" / "alfred_browser.png")
+            subprocess.run(["screencapture", "-x", path], timeout=10)
+            return f"Screenshot saved to {path}"
+    except page.PageError as e:
+        return f"Browser: {e}"
+    return f"Unknown browser action: '{action}'"
+
+
 def _log(player, text: str):
     """Print a truncated browser log line and forward it to the player log if present."""
     short = str(text)[:80]
@@ -1177,7 +1165,7 @@ def _log(player, text: str):
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "browser_control",
-    "description": "Controls any web browser. Use for: opening websites, searching the web, clicking elements, filling forms, scrolling, screenshots, navigation, any web-based task. Simple open/search requests launch the user's own browser normally (their real profile and logged-in accounts); interactive actions (click, type, fill_form...) attach an automation browser. Always pass the 'browser' parameter when the user specifies a browser (e.g. 'open in Edge', 'use Firefox', 'open Chrome'). Multiple browsers can run simultaneously.",
+    "description": "Controls any web browser. Use for: opening websites, searching the web, clicking elements, filling forms, scrolling, screenshots, navigation, any web-based task. Simple open/search requests launch the user's own browser normally (their real profile and logged-in accounts); interactive actions (click, type, fill_form...) attach an automation browser. Always pass the 'browser' parameter when the user specifies a browser (e.g. 'open in Edge', 'use Firefox', 'open Chrome'). Multiple browsers can run simultaneously. For a job that needs several steps (search, then open, then click...), use browser_task instead: it does all of them in one go.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -57,12 +57,12 @@ def test_resolve_platform_unknown_uses_titled_app_name():
 
 # ── OS config ────────────────────────────────────────────────────────────────
 
-def test_get_os_reads_config_and_defaults(tmp_path, monkeypatch):
+def test_get_os_is_the_machine_not_the_config(tmp_path, monkeypatch):
     (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "api_keys.json").write_text('{"os_system": "windows"}', encoding="utf-8")
     monkeypatch.setattr(sm, "_base_dir", lambda: tmp_path)
-    assert _REAL_GET_OS() == "windows"  # no config file
-    (tmp_path / "config" / "api_keys.json").write_text('{"os_system": "MAC"}', encoding="utf-8")
-    assert _REAL_GET_OS() == "mac"
+    monkeypatch.setattr(sm.sys, "platform", "darwin")
+    assert _REAL_GET_OS() == "mac"          # a stale setting must not win
 
 
 # ── keyboard helpers ─────────────────────────────────────────────────────────

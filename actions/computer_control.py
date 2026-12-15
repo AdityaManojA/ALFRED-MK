@@ -57,8 +57,8 @@ def _platform_os() -> str:
     )
 
 def _get_os() -> str:
-    """Return the configured os_system override, or the detected platform name."""
-    return _load_config().get("os_system", _platform_os()).lower()
+    """The machine's OS ('windows' | 'mac' | 'linux'); see config.get_os."""
+    return _platform_os()
 
 
 def _get_api_key() -> str:

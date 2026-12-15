@@ -93,8 +93,8 @@ def _save_config_key(key: str, value) -> None:
 
 
 def _get_os() -> str:
-    """Return the configured OS name in lower case, defaulting to windows."""
-    return _load_config().get("os_system", "windows").lower()
+    """The machine's OS ('windows' | 'mac' | 'linux'); see config.get_os."""
+    return "windows" if sys.platform == "win32" else ("mac" if sys.platform == "darwin" else "linux")
 
 
 _IMG_MAX_W = 1280
