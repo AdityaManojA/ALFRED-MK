@@ -58,7 +58,11 @@ ECHO_SILENT_S = 30.0    # no event from the Echo this long: the link is dead, re
 # After a request ends (our "transcript" ends the Echo's stream) the Echo may not start listening
 # for the wake word again until it gets a fresh link (measured 2026-12-15: run-satellite, describe
 # or pong on the same link did nothing). No audio this long after a request: reconnect now
-ECHO_RESUME_S = 6.0
+ECHO_RESUME_S = 2.0     # the wake word is deaf until then: keep it short
+
+
+class EchoNotResumed(ConnectionError):
+    """The Echo's wake stream did not come back after a request: reconnect at once."""
 
 WYOMING_VERSION = "1.5.4"
 ECHO_PORT = 16700
@@ -78,7 +82,7 @@ SPEECH_MIN = 400        # speech is louder than this (s16 peak; the Echo's quiet
 BUFFER_WALL_S = 1.0     # the Echo's buffered audio has all arrived by then
 GAP_S = 0.2             # speech after this much quiet starts the question...
 WAKE_TAIL_S = 0.7       # ...as does speech longer than "Alexa" running on past the wake
-PREFIX_CHUNKS = 5       # ~0.3 s (64 ms chunks) sent from before the question's start
+PREFIX_S = 0.4          # audio sent from before the question's start (a soft "Wh..." begins quietly)
 MIN_QUESTION_S = 0.5    # less loud audio than this before a pause is the wake word's tail, not a
                         # question: held back, and the bridge keeps waiting for the question
 QUIET_FRACTION = 0.15  # once talking, quieter than this share of the loudest speech counts as
@@ -234,6 +238,14 @@ def _mac_app_playing() -> str:
         if name and not name.lower().startswith("python") and name.lower() != "alfred":   # ALFRED.app's own replies
             return name
     return ""
+
+
+def keep_last(dq: collections.deque, chunk: bytes, secs: float) -> None:
+    """Append, then drop the oldest chunks past secs of audio. The Echo's chunks vary in size
+    (64 ms buffered, 16 ms live), so a chunk count is no measure of time."""
+    dq.append(chunk)
+    while len(dq) > 1 and sum(map(len, dq)) - len(dq[0]) >= secs * 2 * MIC_RATE:
+        dq.popleft()
 
 
 def peak(pcm: bytes) -> int:
@@ -435,10 +447,11 @@ class Bridge:
         self.after_reply = follow_up if wake == "alfred" else 0.0
         self.follow_until = 0.0         # speech before this starts a request
         self.typed_until = 0.0          # the Echo is saying a reply to a typed question until then
-        self.recent: collections.deque = collections.deque(maxlen=8)   # ~0.5 s before speech began
+        self.recent: collections.deque = collections.deque(maxlen=24)  # ~1.5 s: covers the wake check's delay
         self.loud = 0                   # chunks in a row above the room's level
         self.floor = 0.0                # the room's level (peak), between requests
         self.live_start = False         # the request's first audio is the question's: drop none
+        self.local_start = False        # started here (wake word or follow-up), not by the Echo
         self.wake_armed = False         # the Echo's stream goes to the detector
         self.wake_pending = False       # the Echo has a wake word stream running
         self.alfred, self.device_token = alfred, device_token
@@ -454,7 +467,7 @@ class Bridge:
         self.reply_peaks: collections.deque = collections.deque(maxlen=300)  # its own voice, heard
         self.barge_run = 0
         self.settle_left = 0
-        self.barge_before: collections.deque = collections.deque(maxlen=2 * PREFIX_CHUNKS)
+        self.barge_before: collections.deque = collections.deque()
         self.barge_prefix: list[bytes] | None = None    # set: start a request with it once the old ends
         self.typed_cut = False          # the typed reply was cut off: send no more of it
 
@@ -487,7 +500,7 @@ class Bridge:
     def _barge_chunk(self, pcm: bytes) -> None:
         """The Echo's mic while it speaks: a loud voice over it stops the reply and is the next question."""
         p = peak(pcm)
-        self.barge_before.append(pcm)
+        keep_last(self.barge_before, pcm, 2 * PREFIX_S)
         if self.detector is not None:   # "Alfred" over the reply cuts in too (_woke)
             self.detector.feed(self.np.frombuffer(pcm, dtype=self.np.int16))
         if self.settle_left > 0:        # its echo canceller is still settling: ignored
@@ -527,6 +540,9 @@ class Bridge:
             try:
                 await self.serve_echo()
                 failed = 0
+            except EchoNotResumed as e:
+                log.info("Echo link: %s; reconnecting now", e)
+                continue
             except (OSError, ConnectionError, asyncio.IncompleteReadError) as e:
                 log.warning("Echo link: %s; again in 5 s", e)
                 failed = 0 if self.connected_once else failed + 1
@@ -596,13 +612,15 @@ class Bridge:
         if time.monotonic() < self.typed_until:  # the Echo saying a typed reply that names ALFRED
             return
         log.info("Heard 'Alfred'")
-        self._start_request()
+        # the question often starts while "Alfred" is still being checked (~1 s): keep that audio
+        self._start_request(list(self.recent), live=False)
 
-    def _start_request(self, before: list[bytes] | None = None) -> None:
+    def _start_request(self, before: list[bytes] | None = None, live: bool = True) -> None:
         """The Echo's stream becomes a request: its wake (sound, ring), then the question to ALFRED."""
         self.wake_armed = self.wake_pending = False
         self.follow_until = 0.0
-        self.live_start = bool(before)
+        self.live_start = bool(before) and live
+        self.local_start = True         # no Echo buffer burst ahead of this stream: drop none
         self.mic = asyncio.Queue(maxsize=500)
         for c in before or ():
             self.mic.put_nowait(c)
@@ -613,7 +631,6 @@ class Bridge:
     def _follow_up_chunk(self, pcm: bytes) -> None:
         """Within the follow-up window: speech clearly above the room starts a request, no wake word."""
         p = peak(pcm)
-        self.recent.append(pcm)
         if time.monotonic() >= self.follow_until:
             self.floor = 0.9 * self.floor + 0.1 * p if self.floor else p
             return
@@ -626,7 +643,7 @@ class Bridge:
         if self.loud >= 6:                      # ~0.4 s: speech, not a door or a cough
             log.info("Follow-up: you spoke within %.0f s of the reply", self.after_reply)
             self.loud = 0
-            self._start_request(list(self.recent))
+            self._start_request(list(self.recent)[-8:])     # ~0.5 s before speech began
 
     def _arm(self, after_reply: bool = False) -> None:
         """Feed the Echo's stream to the detector, from a clean start."""
@@ -676,9 +693,9 @@ class Bridge:
                     etype, data, payload = await asyncio.wait_for(wy_read(reader), self._read_timeout())
                 except asyncio.TimeoutError:
                     if self.resume_by:
-                        raise ConnectionError("the Echo did not resume listening after the request")
+                        raise EchoNotResumed("the Echo did not resume listening after the request")
                     raise ConnectionError(f"nothing from the Echo for {ECHO_SILENT_S:.0f} s")
-                if etype in ("audio-chunk", "run-pipeline"):
+                if etype == "run-pipeline":     # a new stream; audio alone may be the old one's tail
                     self.resume_by = 0.0
                 if etype == "run-pipeline" and data.get("start_stage") == "wake":
                     # -w remote: the Echo streams so the wake word is heard here. One during a reply
@@ -695,6 +712,7 @@ class Bridge:
                         self.request.cancel()
                     self.mic = asyncio.Queue(maxsize=500)
                     self.played.clear()
+                    self.local_start = False    # the Echo's own wake: its stream opens with a buffer burst
                     self.request = asyncio.create_task(self.one_request(self.mic))
                 elif etype == "audio-chunk":
                     if (self.mic is None or self.cut_in) and time.monotonic() < self.speaking_until:
@@ -705,6 +723,7 @@ class Bridge:
                         except asyncio.QueueFull:
                             pass
                     elif self.wake_armed and self.detector is not None:
+                        self.recent.append(payload)
                         self.detector.feed(self.np.frombuffer(payload, dtype=self.np.int16))
                         if self.after_reply:
                             self._follow_up_chunk(payload)
@@ -780,12 +799,13 @@ class Bridge:
         start, held = time.monotonic(), b""
         while time.monotonic() - start < BUFFER_WALL_S:
             held += await mic.get()
-        cut = 0 if self.live_start else max(0, len(held) - int((time.monotonic() - start) * MIC_RATE) * 2)
+        cut = 0 if (self.live_start or self.local_start) else max(0, len(held) - int((time.monotonic() - start) * MIC_RATE) * 2)
         pending = [held[i:i + 2048] for i in range(cut, len(held), 2048)]
         log.debug("dropped %.1f s of wake-word buffer", cut / (2 * MIC_RATE))
 
-        before = collections.deque(maxlen=PREFIX_CHUNKS)   # sent ahead of the question's start
+        before = collections.deque()   # sent ahead of the question's start
         talking, loud_run, quiet_run, listened, loudest = False, 0.0, 0.0, 0.0, 0
+        peaks: list[int] = []               # the room's hiss: the Echo's mic idles at ~500-1100, not ~50
         held_q: list[bytes] | None = None   # a start not yet long enough to be the question
         short_q: list[bytes] | None = None  # a short phrase before a pause: the wake word's end, or
                                             # a short question if nothing follows it
@@ -800,7 +820,9 @@ class Bridge:
             lvl = peak(chunk)
             if talking:
                 loudest = max(loudest, lvl)
-            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION)
+            peaks.append(lvl)
+            floor = sorted(peaks)[len(peaks) // 5] if len(peaks) >= 10 else 0
+            loud = lvl > max(SPEECH_MIN, loudest * QUIET_FRACTION, 2 * floor)
             loud_run = loud_run + secs if loud else 0.0
             if not talking and loud and (quiet_run >= GAP_S or loud_run >= WAKE_TAIL_S):
                 talking, held_q, spoken, short_q = True, list(before), 0.0, None
@@ -817,7 +839,7 @@ class Bridge:
                             await ws.send(c)
                         held_q = None
             else:
-                before.append(chunk)
+                keep_last(before, chunk, PREFIX_S)
             quiet_run = 0.0 if loud else quiet_run + secs
             log.debug("mic t=%.3f audio=%.3f peak %5d %s", time.monotonic() - start, listened,
                       lvl, "talking" if talking else "")
@@ -852,7 +874,7 @@ class Bridge:
         while not mic.empty():
             mic.get_nowait()
         log.info("Listening %.0f s for a follow-up", self.follow_up)
-        before = collections.deque(maxlen=PREFIX_CHUNKS)
+        before = collections.deque()
         deadline = time.monotonic() + self.follow_up
         talking, quiet_run, listened = False, 0.0, 0.0
         while True:
@@ -878,7 +900,7 @@ class Bridge:
                 if quiet_run >= END_SILENCE_S or listened >= MAX_LISTEN_S:
                     break
             else:
-                before.append(chunk)
+                keep_last(before, chunk, PREFIX_S)
         log.info("End of follow-up after %.1f s", listened)
         self.user_talking = False
         await ws.send(json.dumps({"type": "end_of_speech", "follow_up": True}))

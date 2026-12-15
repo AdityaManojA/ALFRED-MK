@@ -58,3 +58,11 @@ def test_read_timeout_is_short_only_while_the_stream_is_due():
     assert 0.1 <= eb.Bridge._read_timeout(b) <= eb.ECHO_RESUME_S
     b.resume_by = time.monotonic() - 5          # overdue: still a positive wait
     assert eb.Bridge._read_timeout(b) == 0.1
+
+
+def test_keep_last_measures_time_not_chunks():
+    import collections
+    dq = collections.deque()
+    for _ in range(100):
+        eb.keep_last(dq, b"\0" * 512, 0.4)          # 16 ms live chunks
+    assert sum(map(len, dq)) == int(0.4 * 2 * eb.MIC_RATE)  # 0.4 s kept, not 5 chunks (80 ms)
