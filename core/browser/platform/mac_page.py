@@ -178,6 +178,10 @@ return 'ok'}})()""")
 def goto(app: str, url: str) -> str:
     if "://" not in url:
         url = "https://" + url
+    try:
+        before = run_js(app, "location.href")
+    except PageError:
+        before = ""
     if not _running(app):
         subprocess.run(["open", "-a", app, url], timeout=10)
     else:       # AppleScript, not JavaScript: works on an empty tab too
@@ -185,6 +189,14 @@ def goto(app: str, url: str) -> str:
         _osa(["on run argv", f'tell application "{app}"',
               "if (count of windows) is 0 then make new window",
               f"set URL of {tab} of front window to (item 1 of argv)", "end tell", "end run"], url)
+    end = time.monotonic() + 6      # the old page still says "complete" until the new one starts
+    while time.monotonic() < end:
+        try:
+            if run_js(app, "location.href") != before:
+                break
+        except PageError:
+            pass
+        time.sleep(0.3)
     wait_ready(app)
     return f"Opened {url}"
 
