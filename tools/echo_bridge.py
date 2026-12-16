@@ -126,7 +126,32 @@ BARGE_RUN = 6           # ~0.4 s
 TOKEN_FILE = Path.home() / ".alfred_echo_bridge.json"
 ECHO_PAGE_PORT = 28931      # hassmic's settings page: with ECHO_PORT, marks a hassmic Echo
 LAST_ECHO_FILE = Path(__file__).resolve().parent.parent / "data" / "echo_address.txt"
-FIND_AFTER = 3              # failed connects before looking for the Echo on the network
+FIND_AFTER = 1              # failed connects before looking for the Echo on the network
+ADB = Path.home() / "Library/Android/sdk/platform-tools/adb"
+
+
+def echo_over_usb() -> bool:
+    """The Echo on this Mac's data cable: carry its link over USB (adb forward to 127.0.0.1),
+    which works on any Wi-Fi, even one the Echo has never joined."""
+    try:
+        out = subprocess.run([str(ADB), "devices"], capture_output=True, text=True, timeout=10).stdout
+        if not any(l.endswith("\tdevice") and ":" not in l for l in out.splitlines()[1:]):
+            return False
+        return subprocess.run([str(ADB), "forward", "tcp:16700", "tcp:16700"],
+                              capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _my_address() -> str | None:
+    """This Mac's address on the current network (no packet is sent)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("10.255.255.255", 1))
+            return so.getsockname()[0]
+    except OSError:
+        return None
 
 
 SCAN_CONCURRENCY = 128      # connects in flight at once: 254 together fail on a busy or small-limit host
@@ -144,8 +169,11 @@ async def _port_open(host: str, port: int, timeout: float = 2.5) -> bool:
 async def find_echo(near: str, port: int = ECHO_PORT) -> str | None:
     """An Echo running hassmic on near's /24 network: after a power cut the router may give
     it a new address. shortcut: /24 only, enough for a home network."""
-    base = near.rsplit(".", 1)[0]
-    hosts = [f"{base}.{i}" for i in range(1, 255)]
+    bases = [near.rsplit(".", 1)[0]]
+    mine = _my_address()        # a new Wi-Fi: the Echo is on the Mac's network, not the old one
+    if mine and mine.rsplit(".", 1)[0] not in bases:
+        bases.append(mine.rsplit(".", 1)[0])
+    hosts = [f"{b}.{i}" for b in bases for i in range(1, 255) if b != "127.0.0"]
     sem = asyncio.Semaphore(SCAN_CONCURRENCY)
 
     async def probe(h: str) -> bool:
@@ -561,9 +589,18 @@ class Bridge:
                 log.warning("Echo link: %s; again in 5 s", e)
                 failed = 0 if self.connected_once else failed + 1
                 self.connected_once = False
+                if await asyncio.to_thread(echo_over_usb):     # (re)makes the USB forward
+                    if self.echo_host != "127.0.0.1":
+                        log.info("The Echo is on the USB cable: linking over that")
+                        self.echo_host = "127.0.0.1"
+                    await asyncio.sleep(2)
+                    continue
                 if failed >= FIND_AFTER:
                     failed = 0
-                    found = await find_echo(self.echo_host, self.echo_port)
+                    near = self.echo_host
+                    if near == "127.0.0.1":     # the cable is out: back to Wi-Fi
+                        near = (LAST_ECHO_FILE.read_text().strip() if LAST_ECHO_FILE.exists() else "") or near
+                    found = await find_echo(near, self.echo_port)
                     if found and found != self.echo_host:
                         log.info("The Echo moved to %s (was %s)", found, self.echo_host)
                         self.echo_host = found
@@ -1067,6 +1104,9 @@ def main() -> None:
     if last and last != args.echo and args.echo != "127.0.0.1":    # 127.0.0.1: over USB (adb forward)
         log.info("Using the Echo's last address %s (given %s)", last, args.echo)
         args.echo = last
+    if args.echo != "127.0.0.1" and echo_over_usb():
+        log.info("The Echo is on the USB cable: linking over that (Wi-Fi %s as the fallback)", args.echo)
+        args.echo = "127.0.0.1"
     bridge = Bridge(args.echo, args.echo_port, args.alfred or saved["alfred"], saved["device_token"],
                     follow_up=args.follow_up, wake=args.wake, cut_in=args.cut_in)
     try:

@@ -41,21 +41,6 @@ except ImportError:
     pass
 
 
-def echo_over_usb() -> bool:
-    """The Echo plugged into this Mac by a data cable: carry its link over USB (adb forward),
-    so it works on any Wi-Fi, even one where the Mac and the Echo cannot see each other
-    (an IPv6-only hotspot, a 5 GHz-only network, guest Wi-Fi)."""
-    adb = Path.home() / "Library/Android/sdk/platform-tools/adb"
-    try:
-        out = subprocess.run([str(adb), "devices"], capture_output=True, text=True, timeout=10).stdout
-        if not any(l.endswith("\tdevice") and ":" not in l for l in out.splitlines()[1:]):
-            return False
-        return subprocess.run([str(adb), "forward", "tcp:16700", "tcp:16700"],
-                              capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
 def start_bridge() -> None:
     """The Echo bridge, when it has been paired and the Echo's address is known."""
     addr_file = ROOT / "data" / "echo_address.txt"
@@ -67,7 +52,8 @@ def start_bridge() -> None:
     log = open(ROOT / "logs" / "echo_bridge.err.log", "ab")
     proc = subprocess.Popen(
         [str(py if py.exists() else sys.executable), "-u", "tools/echo_bridge.py",
-         "--echo", "127.0.0.1" if echo_over_usb() else addr_file.read_text().strip(), "--wake", "alfred", "--follow-up", "7"],
+         # the bridge itself prefers the USB cable, then this Wi-Fi address
+         "--echo", addr_file.read_text().strip(), "--wake", "alfred", "--follow-up", "7"],
         stdout=subprocess.DEVNULL, stderr=log, stdin=subprocess.DEVNULL)
     atexit.register(proc.terminate)
 

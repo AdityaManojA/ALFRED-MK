@@ -23,6 +23,7 @@ def test_find_echo_bounds_concurrency_and_returns_hassmic_host(monkeypatch):
         return host in ("10.0.0.51", "10.0.0.77")      # .77 has 16700 but no hassmic page
 
     monkeypatch.setattr(eb, "_port_open", fake_open)
+    monkeypatch.setattr(eb, "_my_address", lambda: "10.0.0.9")
     assert asyncio.run(eb.find_echo("10.0.0.58")) == "10.0.0.51"
     assert peak <= eb.SCAN_CONCURRENCY
     assert len(seen) == 254
@@ -58,3 +59,12 @@ def test_read_timeout_is_short_only_while_the_stream_is_due():
     assert 0.1 <= eb.Bridge._read_timeout(b) <= eb.ECHO_RESUME_S
     b.resume_by = time.monotonic() - 5          # overdue: still a positive wait
     assert eb.Bridge._read_timeout(b) == 0.1
+
+
+def test_find_echo_also_scans_the_macs_new_network(monkeypatch):
+    async def fake_open(host, port, timeout=2.5):
+        return host == "192.168.1.40"
+
+    monkeypatch.setattr(eb, "_port_open", fake_open)
+    monkeypatch.setattr(eb, "_my_address", lambda: "192.168.1.7")
+    assert asyncio.run(eb.find_echo("10.0.0.51")) == "192.168.1.40"
