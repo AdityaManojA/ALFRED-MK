@@ -2653,6 +2653,11 @@ class AlfredLive:
             return
         if getattr(self, "_is_speaking", False):
             return
+        # No words heard since ALFRED last spoke: the Echo woke on music, a video or the
+        # reply's own echo. Nudged anyway, Gemini answered nothing with "your daily briefing
+        # has been delivered", and that reply opened the next wake: an endless loop.
+        if getattr(self, "_last_user_speech", 0.0) <= getattr(self, "_model_active_at", 0.0):
+            return
         try:
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text":
