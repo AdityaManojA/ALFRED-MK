@@ -30,6 +30,8 @@ setup(
             "CFBundleIdentifier": "com.alfred.mark-x",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSMicrophoneUsageDescription": "ALFRED listens for your voice when the PC microphone is on.",
+            # without it macOS kills the app the moment a tool opens the camera
+            "NSCameraUsageDescription": "ALFRED looks through the camera when you ask him what he sees.",
             "NSLocalNetworkUsageDescription": "ALFRED talks to your Echo and your phone on the local network.",
             "NSAppleEventsUsageDescription": "ALFRED controls apps such as Music and Spotify for you.",
             "NSHighResolutionCapable": True,

@@ -1046,6 +1046,16 @@ class Bridge:
                 event = json.loads(msg)
             except ValueError:
                 continue
+            if event.get("type") == "no_reply" and not answered and not speaking \
+                    and not self.user_talking:
+                # ALFRED chose not to speak (nothing heard, or the music was the answer):
+                # end now rather than sit 20 s in the Echo's thinking lights
+                log.info("ALFRED has nothing to say: ending quietly")
+                self.mic = None
+                if stream_open:
+                    await self._end_reply()
+                await self.send("error", {"text": "nothing heard", "code": "stt-no-text-recognized"})
+                return
             if event.get("type") == "turn_end" and speaking:
                 speaking = False
                 if not self.follow_up:

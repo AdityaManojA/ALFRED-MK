@@ -621,6 +621,16 @@ class DashboardServer:
         except asyncio.QueueFull:
             pass
 
+    def tell_no_reply(self) -> None:
+        """Tell /ws/audio clients that no spoken reply is coming, so the Echo stops waiting."""
+        q = self._reply_queue()
+        if q is None:
+            return
+        try:
+            q.put_nowait({"no_reply": True})
+        except asyncio.QueueFull:
+            pass
+
     def set_wake_callback(self, fn) -> None:
         """Register the callback invoked when a remote command or wake request arrives."""
         self._wake_callback = fn
@@ -1160,7 +1170,9 @@ class DashboardServer:
             async def send_replies():
                 while True:
                     item = await self._idle_audio_queue.get()
-                    if item.get("end"):
+                    if item.get("no_reply"):
+                        await websocket.send_text('{"type": "no_reply"}')
+                    elif item.get("end"):
                         await websocket.send_text('{"type": "turn_end"}')
                     else:
                         await websocket.send_bytes(item["data"])
@@ -1260,7 +1272,9 @@ class DashboardServer:
                                 self._audio_queue.get(),
                                 timeout=0.1
                             )
-                            if audio_data.get("end"):
+                            if audio_data.get("no_reply"):
+                                await websocket.send_text('{"type": "no_reply"}')
+                            elif audio_data.get("end"):
                                 await websocket.send_text('{"type": "turn_end"}')
                             else:
                                 await websocket.send_bytes(audio_data["data"])

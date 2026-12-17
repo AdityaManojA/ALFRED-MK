@@ -2624,11 +2624,11 @@ class AlfredLive:
                 continue
             if msg.get("end"):
                 await self.session.send_realtime_input(audio_stream_end=True)
-                if not msg.get("follow_up"):
-                    # A follow-up had no wake word: if Gemini heard nothing to answer it was
-                    # noise (music, the reply's echo). Nudging it then made ALFRED answer the
-                    # nudge ("your message via the Echo is noted"), which opened another follow-up.
-                    asyncio.create_task(self._echo_end_of_speech(time.monotonic()))
+                # A follow-up had no wake word: if Gemini heard nothing to answer it was
+                # noise (music, the reply's echo). Nudging it then made ALFRED answer the
+                # nudge ("your message via the Echo is noted"), which opened another follow-up.
+                asyncio.create_task(self._echo_end_of_speech(
+                    time.monotonic(), nudge=not msg.get("follow_up")))
                 continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
@@ -2642,7 +2642,7 @@ class AlfredLive:
                 )
             )
 
-    async def _echo_end_of_speech(self, ended: float) -> None:
+    async def _echo_end_of_speech(self, ended: float, nudge: bool = True) -> None:
         """The Echo bridge says the user stopped talking. Gemini usually answers
         then; if proactive audio stays quiet (it may judge speech after "Alexa"
         not meant for ALFRED), ask it to answer: the wake word said it was."""
@@ -2657,6 +2657,14 @@ class AlfredLive:
         # reply's own echo. Nudged anyway, Gemini answered nothing with "your daily briefing
         # has been delivered", and that reply opened the next wake: an endless loop.
         if getattr(self, "_last_user_speech", 0.0) <= getattr(self, "_model_active_at", 0.0):
+            # 3 s more for a late transcript or reply, then the Echo stops waiting: it sat
+            # in its thinking lights for 20 s on every wake that had nothing to answer
+            await asyncio.sleep(3.0)
+            heard = getattr(self, "_last_user_speech", 0.0) > getattr(self, "_model_active_at", 0.0)
+            if getattr(self, "_model_active_at", 0.0) < ended and not heard and self._dashboard:
+                self._dashboard.tell_no_reply()
+            return
+        if not nudge:
             return
         try:
             await self.session.send_client_content(
@@ -2976,6 +2984,8 @@ class AlfredLive:
                             self._turn_open = False
                             if getattr(self, "_quiet_dropped", False):   # the muted reply is over
                                 self._quiet_until, self._quiet_dropped = 0.0, False
+                                if self._dashboard:      # the music was the answer: the Echo stops waiting
+                                    self._dashboard.tell_no_reply()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
                             if self._dashboard:
