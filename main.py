@@ -165,7 +165,9 @@ VOICE_SLEEP_DRAIN_SETTLE_S: float = 0.5
 PREBUFFER_CUSHION_BYTES: int = 7200    # ~150 ms at 24 kHz / 16-bit mono for underrun immunity
 PREBUFFER_MAX_WAIT_S: float = 0.12     # Maximum pre-buffer wait window (120 ms)
 AUDIO_OUTPUT_LATENCY: float = 0.08     # 80 ms PortAudio ring buffer cushion against GIL jitter
-KEEPALIVE_S: float = 60.0      # PC mic off: something goes to Gemini this often (idle sessions close at ~2 min)
+# PC mic off: something goes to Gemini this often. Idle sessions close at 2 min, and with a 60 s
+# keepalive they were still aborted (1008) at 171 s every time; 20 s held for 7 min (probed 2026-12-17)
+KEEPALIVE_S: float = 20.0
 SPEAKER_LEAD_BATCHES: int = 3          # batches (<=200 ms each) queued for the speaker thread
 SPEAKER_LEAD_S: float = 0.8            # most audio that can sit ahead of the speaker, incl. the one being written
 
