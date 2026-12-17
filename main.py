@@ -3141,11 +3141,21 @@ class AlfredLive:
             # open (exclusive mode, wrong sample rate, device asleep) must not
             # cost the user their voice. Fall back to the default and say so.
             if _spk_dev is None:
-                raise
-            _tlog("ALFRED", "warn", f"Output device '{_spk_name}' failed: {_e} — using default", self._dashboard)
-            self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-            stream = _open_spk(None)
-            _tlog("TTS", "speaker", "Fallback stream opened on system default", self._dashboard)
+                # PortAudio keeps the device list from start-up: after a device comes or goes
+                # (an iPhone mic, headphones) the default no longer opens (PaErrorCode -9986).
+                # Re-reading it closes every open stream, so only when the PC mic is off.
+                # shortcut: with the PC mic on this still fails until ALFRED restarts; upgrade by reopening the mic too
+                if self._pc_mic_on:
+                    raise
+                _tlog("ALFRED", "warn", f"Speaker failed: {_e} — re-reading audio devices", self._dashboard)
+                sd._terminate()
+                sd._initialize()
+                stream = _open_spk(None)
+            else:
+                _tlog("ALFRED", "warn", f"Output device '{_spk_name}' failed: {_e} — using default", self._dashboard)
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
+                stream = _open_spk(None)
+                _tlog("TTS", "speaker", "Fallback stream opened on system default", self._dashboard)
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -4397,7 +4407,10 @@ class AlfredLive:
                     _tlog("ALFRED", "warn", "Gemini Live session reset by Google (Code 1011 / session timeout / concurrency limit) — starting fresh session.", self._dashboard)
                     self.ui.write_log("SYS: Gemini Live session refreshed (Code 1011) — reconnecting clean...")
                     self._resume_handle = None
-                    self._conn_backoff = 2.0
+                    # back off before retrying: `continue` skips the sleep at the loop's end,
+                    # and instant retries kept Google answering 1011 thousands of times
+                    self._conn_backoff = min(max(getattr(self, "_conn_backoff", 0) * 2, 2.0), RECONNECT_MAX_S)
+                    await asyncio.sleep(self._conn_backoff)
                     continue
 
                 _tlog("ALFRED", "error", f"Error ({type(e).__name__}): {e}", self._dashboard)
