@@ -2293,14 +2293,15 @@ class AlfredLive:
                 "high":   types.MediaResolution.MEDIA_RESOLUTION_HIGH,
             }[res]
 
-        # Thinking is left at the server default deliberately. Forcing the budget
-        # to zero was measured on gemini-3.1-flash-live over interleaved trials
-        # and did not make the first word arrive sooner — this model does not
-        # appear to deliberate on the Live path, so pinning the field only adds a
-        # way for a future release to behave differently. Set "thinking_enabled"
-        # in config/api_keys.json to true to let it reason instead.
+        # Thinking is held at MINIMAL unless "thinking_enabled" is true in
+        # config/api_keys.json. A server that refuses the field turns
+        # _tuned_live off and reconnects on the plain config.
         if get_thinking_enabled():
             out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
+        else:
+            # the server default still sent thought parts, so ALFRED sat in THINKING on plain
+            # questions; the planning tools do the real reasoning on their own model
+            out["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
         return out
 
