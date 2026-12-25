@@ -2145,7 +2145,7 @@ class AlfredLive:
 
         async def _say():
             """Send it once idle; if that never happens, leave it in the log."""
-            if not await self._send_proactive_prompt(f"[ANNOUNCE] {text}"):
+            if not await self._send_proactive_prompt(f"[ANNOUNCE] Tell the user this now, in one short sentence: {text}"):
                 self.ui.write_log(f"SYS: {text}")
 
         asyncio.run_coroutine_threadsafe(_say(), self._loop)
