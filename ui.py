@@ -11660,6 +11660,10 @@ class AlfredUI:
     def wake_is_ready(self, cb):
         self._win.wake_is_ready = cb
 
+    def announce(self, text: str) -> None:
+        """Replaced by AlfredLive.announce, which says it; until then it goes in the log."""
+        self.write_log(f"SYS: {text}")
+
     @property
     def request_say(self):
         return getattr(self._win, "request_say", None)
