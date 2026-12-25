@@ -780,8 +780,8 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "MARK-X"
-APP_PROTOCOL = "MARK-X"
+APP_VERSION  = "MARK-IX"
+APP_PROTOCOL = "MARK-IX"
 
 _DEFAULT_W, _DEFAULT_H = 1120, 720
 _MIN_W,     _MIN_H     = 920, 600
@@ -2948,7 +2948,7 @@ class HudCanvas(QWidget):
             txt = "SILENCE PROTOCOL ENGAGED // ACOUSTICS MUTED"
             bar_col = qcol(C.MUTED_C)
         elif self.speaking:
-            txt = "REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-X"
+            txt = "REACTIVE HUD // VOCAL SYNTHESIS ACTIVE // ALFRED MARK-IX"
             bar_col = main
         elif self.state in ("THINKING", "PROCESSING"):
             txt = "NEURAL INFERENCE ACTIVE // PROCESSING DIRECTIVE"
@@ -4524,7 +4524,7 @@ class MinimizedHudOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(420, 230)
         from core.ui.themes import ThemeChrome
-        self.setWindowTitle(f"ALFRED MARK-X // {ThemeChrome.chrome().window_title_suffix}")
+        self.setWindowTitle(f"ALFRED MARK-IX // {ThemeChrome.chrome().window_title_suffix}")
         self.setObjectName("minimizedHudOverlay")
         self._build_ui()
         self.set_assistant_name(assistant_name)
@@ -10742,14 +10742,7 @@ class MainWindow(QMainWindow):
     def _style_mute_btn(self):
         muted = bool(self._muted)
         col = C.MUTED_C if muted else C.GREEN
-        try:
-            from memory.config_manager import get_pc_mic_enabled
-            pc_mic = get_pc_mic_enabled()
-        except Exception:
-            pc_mic = True
-        if not pc_mic:      # the Echo is the only microphone; the PC's is never opened
-            col = C.MUTED_C
-        self._mute_btn.setText(("Muted" if muted else "Mic on") if pc_mic else "PC mic off")
+        self._mute_btn.setText("Muted" if muted else "Mic on")
         self._mute_btn.setFont(ui_font(9, QFont.Weight.Medium))
         self._mute_btn.setStyleSheet(f"""
             QPushButton {{

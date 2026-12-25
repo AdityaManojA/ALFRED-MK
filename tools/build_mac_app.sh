@@ -27,12 +27,12 @@ setup(
         "plist": {
             "CFBundleName": "ALFRED",
             "CFBundleDisplayName": "ALFRED",
-            "CFBundleIdentifier": "com.alfred.mark-x",
+            "CFBundleIdentifier": "com.alfred.mark-ix",
             "LSApplicationCategoryType": "public.app-category.productivity",
-            "NSMicrophoneUsageDescription": "ALFRED listens for your voice when the PC microphone is on.",
+            "NSMicrophoneUsageDescription": "ALFRED listens for your voice when the microphone is on.",
             # without it macOS kills the app the moment a tool opens the camera
             "NSCameraUsageDescription": "ALFRED looks through the camera when you ask him what he sees.",
-            "NSLocalNetworkUsageDescription": "ALFRED talks to your Echo and your phone on the local network.",
+            "NSLocalNetworkUsageDescription": "ALFRED talks to your phone on the local network.",
             "NSAppleEventsUsageDescription": "ALFRED controls apps such as Music and Spotify for you.",
             "NSHighResolutionCapable": True,
         },

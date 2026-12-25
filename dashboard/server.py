@@ -492,14 +492,11 @@ class DashboardServer:
         self._device_sessions_file        = BASE_DIR / "config" / "device_sessions.json"
         self._device_sessions: dict[str, dict] = self._load_device_sessions()
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
-        # ALFRED's spoken replies for /ws/audio clients (an Echo through
-        # tools/echo_bridge.py, or a browser): 100 ms slices at 24 kHz plus
+        # ALFRED's spoken replies for /ws/audio clients (a phone or a
+        # browser): 100 ms slices at 24 kHz plus
         # {"end": True} markers. Filled only while a client is connected.
         self._audio_queue: asyncio.Queue          = asyncio.Queue(maxsize=600)
         self._audio_listeners: int                = 0
-        # /ws/audio_out: replies nobody asked through /ws/audio for (a typed question), for the Echo
-        self._idle_audio_queue: asyncio.Queue     = asyncio.Queue(maxsize=600)
-        self._idle_listeners: int                 = 0
         self._background_tasks: dict[str, dict]   = {}
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
@@ -591,43 +588,19 @@ class DashboardServer:
         """
         if not data:
             return
-        q = self._reply_queue()
-        if q is None:
+        if self._audio_listeners <= 0:
             return
         try:
-            q.put_nowait({"data": bytes(data)})
+            self._audio_queue.put_nowait({"data": bytes(data)})
         except asyncio.QueueFull:
             pass
-
-    # Set by ALFRED for each turn: a /ws/audio_out listener (the Echo) hears only turns someone
-    # asked for (typed, phone, a reminder, a background task's result), never one ALFRED began
-    idle_reply_allowed = False
-
-    def _reply_queue(self):
-        """The /ws/audio client that asked, else a /ws/audio_out listener, else nobody."""
-        if self._audio_listeners > 0:
-            return self._audio_queue
-        if self._idle_listeners > 0 and self.idle_reply_allowed:
-            return self._idle_audio_queue
-        return None
 
     def end_assistant_turn(self) -> None:
         """Mark the end of one spoken reply for /ws/audio clients."""
-        q = self._reply_queue()
-        if q is None:
+        if self._audio_listeners <= 0:
             return
         try:
-            q.put_nowait({"end": True})
-        except asyncio.QueueFull:
-            pass
-
-    def tell_no_reply(self) -> None:
-        """Tell /ws/audio clients that no spoken reply is coming, so the Echo stops waiting."""
-        q = self._reply_queue()
-        if q is None:
-            return
-        try:
-            q.put_nowait({"no_reply": True})
+            self._audio_queue.put_nowait({"end": True})
         except asyncio.QueueFull:
             pass
 
@@ -1148,46 +1121,6 @@ class DashboardServer:
             finally:
                 self._clients.discard(websocket)
 
-        # ── Listen-only audio WebSocket ───────────────────────────────────────
-        @app.websocket("/ws/audio_out")
-        async def audio_out_ws(websocket: WebSocket, token: str = "", device_token: str = ""):
-            """ALFRED's replies while no /ws/audio client is connected (a question typed in
-            the window), as binary PCM 24 kHz s16le mono, each followed by {"type": "turn_end"}.
-            Unlike /ws/audio it neither wakes ALFRED nor sends it audio."""
-            if not _resolve_ws_auth(token, device_token):
-                try:
-                    await websocket.close(code=4001)
-                except Exception:
-                    pass
-                return
-            await websocket.accept()
-            self._idle_listeners += 1
-
-            async def drain_incoming():
-                while (await websocket.receive()).get("type") != "websocket.disconnect":
-                    pass
-
-            async def send_replies():
-                while True:
-                    item = await self._idle_audio_queue.get()
-                    if item.get("no_reply"):
-                        await websocket.send_text('{"type": "no_reply"}')
-                    elif item.get("end"):
-                        await websocket.send_text('{"type": "turn_end"}')
-                    else:
-                        await websocket.send_bytes(item["data"])
-
-            tasks = [asyncio.create_task(drain_incoming()), asyncio.create_task(send_replies())]
-            try:
-                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            except Exception:
-                pass
-            finally:
-                for t in tasks:
-                    t.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                self._idle_listeners = max(0, self._idle_listeners - 1)
-
         # ── Bidirectional audio WebSocket ─────────────────────────────────────
         @app.websocket("/ws/audio")
         async def audio_ws(websocket: WebSocket, token: str = "", device_token: str = ""):
@@ -1236,21 +1169,9 @@ class DashboardServer:
                         if msg.get("type") == "websocket.disconnect":
                             break
                         data = msg.get("bytes")
-                        if data is not None:
-                            item = {"data": data, "mime_type": "audio/pcm"}
-                        elif '"cancel"' in (msg.get("text") or ""):
-                            # the Echo went silent mid-request (muted, unplugged): drop the turn
-                            item = {"cancel": True}
-                        elif "end_of_speech" in (msg.get("text") or ""):
-                            # The client (the Echo bridge) heard the user stop:
-                            # main.py closes the turn so Gemini answers.
-                            try:
-                                follow_up = bool(json.loads(msg["text"]).get("follow_up"))
-                            except (ValueError, AttributeError):
-                                follow_up = False
-                            item = {"end": True, "follow_up": follow_up}
-                        else:
+                        if data is None:
                             continue
+                        item = {"data": data, "mime_type": "audio/pcm"}
                         try:
                             self._phone_audio_queue.put_nowait(item)
                         except asyncio.QueueFull:
@@ -1272,9 +1193,7 @@ class DashboardServer:
                                 self._audio_queue.get(),
                                 timeout=0.1
                             )
-                            if audio_data.get("no_reply"):
-                                await websocket.send_text('{"type": "no_reply"}')
-                            elif audio_data.get("end"):
+                            if audio_data.get("end"):
                                 await websocket.send_text('{"type": "turn_end"}')
                             else:
                                 await websocket.send_bytes(audio_data["data"])

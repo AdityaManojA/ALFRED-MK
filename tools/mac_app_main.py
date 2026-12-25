@@ -1,14 +1,12 @@
-"""ALFRED.app's entry point (macOS): starts the Echo bridge if it is paired, then ALFRED.
+"""ALFRED.app's entry point (macOS): starts ALFRED.
 
 The app is built by tools/build_mac_app.sh in py2app's alias mode, so it runs this checkout's
 code with its .venv: edits take effect without rebuilding.
 """
 from __future__ import annotations
 
-import atexit
 import os
 import runpy
-import subprocess
 import sys
 from pathlib import Path
 
@@ -17,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # bundle instead of this checkout, start with defaults (blue theme, no frost, setup dialog)
 sys.__dict__.pop("frozen", None)
 # A Dock launch has no LANG: Python then reads every tool's output as ASCII and fails on the
-# first "—" in a web page. The child processes (the Echo bridge) inherit it from here.
+# first "—" in a web page. Child processes inherit it from here.
 os.environ.setdefault("LANG", "en_US.UTF-8")
 import locale
 locale.setlocale(locale.LC_CTYPE, "en_US.UTF-8")
@@ -41,23 +39,5 @@ except ImportError:
     pass
 
 
-def start_bridge() -> None:
-    """The Echo bridge, when it has been paired and the Echo's address is known."""
-    addr_file = ROOT / "data" / "echo_address.txt"
-    if not (Path.home() / ".alfred_echo_bridge.json").exists() or not addr_file.exists():
-        return
-    py = ROOT / ".venv" / "bin" / "python"
-    subprocess.run(["pkill", "-f", r"echo_bridge\.py"], capture_output=True)
-    (ROOT / "logs").mkdir(exist_ok=True)
-    log = open(ROOT / "logs" / "echo_bridge.err.log", "ab")
-    proc = subprocess.Popen(
-        [str(py if py.exists() else sys.executable), "-u", "tools/echo_bridge.py",
-         # the bridge itself prefers the USB cable, then this Wi-Fi address
-         "--echo", addr_file.read_text().strip(), "--wake", "alfred", "--follow-up", "7"],
-        stdout=subprocess.DEVNULL, stderr=log, stdin=subprocess.DEVNULL)
-    atexit.register(proc.terminate)
-
-
-start_bridge()
 sys.argv = [str(ROOT / "main.py")] + sys.argv[1:]
 runpy.run_path(str(ROOT / "main.py"), run_name="__main__")

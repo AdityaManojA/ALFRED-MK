@@ -124,7 +124,7 @@ from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
-    get_pc_mic_enabled, get_pc_speaker_enabled, get_proactive_checkins_enabled, get_system_alerts_enabled,
+    get_proactive_checkins_enabled, get_system_alerts_enabled,
     get_wellbeing_remarks_enabled,
 )
 from core.plugin_loader        import discover_plugins
@@ -165,9 +165,14 @@ VOICE_SLEEP_DRAIN_SETTLE_S: float = 0.5
 PREBUFFER_CUSHION_BYTES: int = 7200    # ~150 ms at 24 kHz / 16-bit mono for underrun immunity
 PREBUFFER_MAX_WAIT_S: float = 0.12     # Maximum pre-buffer wait window (120 ms)
 AUDIO_OUTPUT_LATENCY: float = 0.08     # 80 ms PortAudio ring buffer cushion against GIL jitter
-# PC mic off: something goes to Gemini this often. Idle sessions close at 2 min, and with a 60 s
+# While nobody speaks, something goes to Gemini this often. Idle sessions close at 2 min, and with a 60 s
 # keepalive they were still aborted (1008) at 171 s every time; 20 s held for 7 min (probed 2026-12-17)
 KEEPALIVE_S: float = 20.0
+# Self-interruption guards. The server treats any input that arrives while it is
+# generating as the user cutting in, and drops the rest of the reply.
+MODEL_TURN_STALE_S: float = 20.0       # a turn with no activity for this long is treated as finished
+REPLY_INCOMING_HOLD_S: float = 0.5     # keep the mic shut this long after reply audio last arrived
+MIC_BACKLOG_MAX_CHUNKS: int = 40       # ~1.3 s of unsent mic audio (must exceed MIC_PREROLL_CHUNKS); older is dropped, not sent late
 SPEAKER_LEAD_BATCHES: int = 3          # batches (<=200 ms each) queued for the speaker thread
 SPEAKER_LEAD_S: float = 0.8            # most audio that can sit ahead of the speaker, incl. the one being written
 
@@ -955,7 +960,6 @@ class AlfredLive:
         self._speaking_lock       = threading.Lock()
         self._audio_gate          = get_audio_gate()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
-        self._pc_mic_on           = get_pc_mic_enabled()   # "pc_mic": false: the Echo is the only mic
         self._mic_preroll         = collections.deque(maxlen=MIC_PREROLL_CHUNKS)  # silence gate
         self._mic_open_until      = 0.0
         self._mic_streaming       = False
@@ -1004,6 +1008,12 @@ class AlfredLive:
         self._deliver_news_task    = None    # Task handle for Phase 2 news delivery
         self._proactive_lock       = asyncio.Lock()
         self._tool_calls_active    = 0
+        self._model_turn_active    = False   # the model is part-way through a turn (tool call, text or audio)
+        self._model_turn_touched   = 0.0     # monotonic time of that turn's last activity
+        self._tts_stream_active    = False
+        self._tts_last_data        = 0.0     # monotonic time reply audio last arrived from the server
+        self._last_mic_send        = 0.0     # monotonic time a mic chunk was last queued for the server
+        self._last_app_prompt      = 0.0     # monotonic time the app last injected a prompt of its own
         # Local audio pipeline
         self._local_pipeline       = None
         self._local_mode_config    = {}
@@ -1040,7 +1050,7 @@ class AlfredLive:
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
-        self.ui.on_interrupt      = self.interrupt
+        self.ui.on_interrupt      = lambda: self.interrupt("Stop button or Esc key")
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self.ui.on_clear_chat     = self._on_gui_clear_chat
@@ -1155,8 +1165,6 @@ class AlfredLive:
 
     def _ensure_wake_detector(self) -> bool:
         """Create + start the detector exactly once. Thread-safe, idempotent."""
-        if not self._pc_mic_on:     # nothing feeds it ("pc_mic": false): skip its ~1 GB of models
-            return False
         with self._wake_lock:
             if self._wake_detector is None:
                 def _safe_wake():
@@ -1350,7 +1358,7 @@ class AlfredLive:
     def _ui_wake_manual(self) -> None:
         """Manual sleep/wake button in the UI."""
         if self._awake:
-            self.interrupt()
+            self.interrupt("manual sleep")
             self.sleep(reason="you tapped sleep")
         else:
             self.wake(reason="you tapped wake")
@@ -1361,13 +1369,6 @@ class AlfredLive:
         # what they are waiting to see.
         return wake_install(logger=lambda m: print(f"[Wake] {m}"),
                             notify=lambda m: self.ui.write_log(f"SYS: {m}"))
-
-    def _echo_may_speak(self, allowed: bool) -> None:
-        """Whether the next turn may play on the Echo when nobody asked through it: a typed or
-        phone question, a reminder, a background task's result. Not a briefing, a check-in or
-        the model speaking up on its own: the user wants the Echo silent unless asked."""
-        if getattr(self, "_dashboard", None) is not None:
-            self._dashboard.idle_reply_allowed = allowed
 
     def plugin_say(self, instruction: str) -> None:
         """
@@ -1385,7 +1386,6 @@ class AlfredLive:
         async def _say():
             """Send the plugin instruction to the Live session as a completed user turn."""
             try:
-                self._echo_may_speak(True)
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": instruction}]},
                     turn_complete=True,
@@ -1492,7 +1492,6 @@ class AlfredLive:
             return
 
         if self.session:
-            self._echo_may_speak(True)
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -1632,7 +1631,6 @@ class AlfredLive:
             )
 
         if self.session:
-            self._echo_may_speak(True)          # sentry mode: watching was asked for
             encoded = base64.b64encode(event.observation.image_bytes).decode("ascii")
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [
@@ -1790,8 +1788,55 @@ class AlfredLive:
         except Exception:
             pass
 
-    def interrupt(self) -> None:
+    def _note_model_turn(self, active: bool) -> None:
+        """Record that the model's turn is in flight (or has completed)."""
+        self._model_turn_active = active
+        self._model_turn_touched = time.monotonic()
+
+    def _model_turn_in_flight(self) -> bool:
+        """True while the model is part-way through a turn.
+
+        Goes stale after MODEL_TURN_STALE_S without activity, so a turn_complete
+        lost to a dropped connection cannot hold back the app's own prompts forever.
+        """
+        return self._model_turn_active and time.monotonic() - self._model_turn_touched < MODEL_TURN_STALE_S
+
+    def _flush_stale_mic(self) -> int:
+        """Drop mic audio that was captured but not yet sent. Call from the event loop.
+
+        Once a reply starts playing, anything still queued predates it; sending it
+        late makes the server hear the user 'speaking' in the middle of the reply.
+        """
+        q = self.out_queue
+        if q is None or self._phone_active:
+            return 0
+        dropped, stream_end = 0, None
+        while not q.empty():
+            msg = q.get_nowait()
+            if msg.get("stream_end"):
+                stream_end = msg            # the server must still learn that the speech ended
+            else:
+                dropped += 1
+        if stream_end:
+            q.put_nowait(stream_end)
+        return dropped
+
+    def _interrupt_context(self) -> str:
+        """One-line snapshot of the audio state, logged with every interruption."""
+        now = time.monotonic()
+
+        def _ago(t: float) -> str:
+            return f"{now - t:.1f}s ago" if t else "never"
+
+        backlog = self.out_queue.qsize() if self.out_queue is not None else 0
+        return (f"speaking={self._is_speaking}, model turn in flight={self._model_turn_in_flight()}, "
+                f"mic backlog={backlog} chunks, last mic audio queued {_ago(self._last_mic_send)}, "
+                f"last app prompt {_ago(self._last_app_prompt)}")
+
+    def interrupt(self, source: str = "unspecified") -> None:
         """Stop ALFRED mid-speech: drain queued audio and open mic immediately."""
+        _tlog("ALFRED", "halt", f"Interrupt source: {source} ({self._interrupt_context()})",
+              getattr(self, "_dashboard", None))
         self._interrupted = True
         self._briefing_cancelled = True
         if hasattr(self, "_deliver_news_task") and self._deliver_news_task and not self._deliver_news_task.done():
@@ -1852,7 +1897,7 @@ class AlfredLive:
         if hasattr(self, "_bg_halt_event") and self._bg_halt_event.is_set():
             return
         try:
-            await self._send_proactive_prompt(f"[Background Task Result] {text}", echo=True)
+            await self._send_proactive_prompt(f"[Background Task Result] {text}")
         except Exception as e:
             _tlog("ALFRED", "warn", f"Could not announce background task: {e}", getattr(self, "_dashboard", None))
 
@@ -1863,14 +1908,14 @@ class AlfredLive:
             with self._speaking_lock:
                 speaking = self._is_speaking
             recently_spoke = (time.monotonic() - self._last_user_speech) < 0.25
-            if not speaking and not recently_spoke and getattr(self, "_tool_calls_active", 0) == 0:
+            if (not speaking and not recently_spoke and getattr(self, "_tool_calls_active", 0) == 0
+                    and not self._model_turn_in_flight()):
                 return True
             await asyncio.sleep(0.1)
         return False
 
-    async def _send_proactive_prompt(self, text: str, timeout: float = 120.0, echo: bool = False) -> bool:
-        """Serialize unsolicited model turns so they cannot split or overlap audio.
-        echo: may play on the Echo (a background task's result); otherwise it is shown only."""
+    async def _send_proactive_prompt(self, text: str, timeout: float = 120.0) -> bool:
+        """Serialize unsolicited model turns so they cannot split or overlap audio."""
         async with self._proactive_lock:
             if not self.session or self._interrupted:
                 return False
@@ -1880,7 +1925,8 @@ class AlfredLive:
                 return False
             if self._turn_done_event:
                 self._turn_done_event.clear()
-            self._echo_may_speak(echo)
+            self._last_app_prompt = time.monotonic()
+            self._note_model_turn(True)     # the model now owes us a turn
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
                 turn_complete=True,
@@ -2046,7 +2092,6 @@ class AlfredLive:
     def speak(self, text: str):
         """Inject text as a user turn into the Live session, or fall back to local TTS."""
         if self._loop and self.session:
-            self._echo_may_speak(True)
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -2065,10 +2110,6 @@ class AlfredLive:
         if hasattr(self, "ui") and self.ui and getattr(self.ui, "muted", False):
             _tlog("TTS", "muted", "Local TTS skipped: UI is muted", getattr(self, "_dashboard", None))
             return
-        if not get_pc_speaker_enabled():   # the local engine can only play on the PC
-            _tlog("TTS", "muted", "Local TTS skipped: PC speaker off", getattr(self, "_dashboard", None))
-            return
-
         def _synth_worker():
             """Strip markdown from the text and speak it with the local TTS engine, logging progress."""
             try:
@@ -2194,7 +2235,7 @@ class AlfredLive:
             "Sensitive or destructive requests originating from Alexa are strictly denied.\n\n"
         )
 
-        # On the Echo's mic, a question starting with "Alfred" (a German name) was heard as German:
+        # A question starting with "Alfred" (a German name) was heard as German:
         # answers like "Ich habe verstanden" and calls to the translator
         lang_ctx = ("[LANGUAGE]\nThe user speaks English. Hear speech as English, "
                     "and answer in English, unless they clearly ask for another language. "
@@ -2461,12 +2502,6 @@ class AlfredLive:
                 self._session_log.clear()
                 if self._dashboard:
                     await self._dashboard.broadcast({"type": "clear_chat"})
-            elif name in ("go_to_sleep", "sleep", "sleep_mode") and self._dashboard and self._dashboard.audio_listeners > 0:
-                # A request through the Echo: Gemini has taken "Alexa, ..." for a sleep request,
-                # and a sleeping ALFRED can only be woken by voice at the PC, never from the Echo.
-                _tlog("ALFRED", "warn", "Sleep refused: request came through the Echo", self._dashboard)
-                result = ("Not done: this request came through the Echo speaker. 'Alexa' is only its wake "
-                          "word, not a request to sleep. Stay awake and answer what was asked.")
             elif name in ("go_to_sleep", "sleep", "sleep_mode"):
                 self.ui.write_log("SYS: Sleep requested via voice directive.")
                 async def _do_voice_sleep():
@@ -2613,24 +2648,17 @@ class AlfredLive:
                 msg = await asyncio.wait_for(self.out_queue.get(), timeout=KEEPALIVE_S)
             except asyncio.TimeoutError:
                 # Gemini closes a session that gets nothing for ~2 min ("client inactivity"),
-                # and its resumption is often refused: the conversation is lost. With the PC mic
-                # off nothing else sends while it waits for the Echo. 0.1 s of silence is ~3 tokens.
-                if not self._pc_mic_on:
+                # and its resumption is often refused: the conversation is lost. The mic's
+                # silence gate sends nothing while nobody speaks. 0.1 s of silence is ~3 tokens.
+                # Never during a reply: input then counts as the user cutting in.
+                if not self._model_turn_in_flight():
                     await self.session.send_realtime_input(
                         audio=types.Blob(data=bytes(3200), mime_type="audio/pcm"))
                     await self.session.send_realtime_input(audio_stream_end=True)
                 continue
-            if msg.get("stream_end"):           # the PC mic's silence gate closed
+            if msg.get("stream_end"):           # the mic's silence gate closed
                 _tlog("ALFRED", "mic", "Silence: audio stream paused", self._dashboard)
                 await self.session.send_realtime_input(audio_stream_end=True)
-                continue
-            if msg.get("end"):
-                await self.session.send_realtime_input(audio_stream_end=True)
-                # A follow-up had no wake word: if Gemini heard nothing to answer it was
-                # noise (music, the reply's echo). Nudging it then made ALFRED answer the
-                # nudge ("your message via the Echo is noted"), which opened another follow-up.
-                asyncio.create_task(self._echo_end_of_speech(
-                    time.monotonic(), nudge=not msg.get("follow_up")))
                 continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
@@ -2644,46 +2672,8 @@ class AlfredLive:
                 )
             )
 
-    async def _echo_end_of_speech(self, ended: float, nudge: bool = True) -> None:
-        """The Echo bridge says the user stopped talking. Gemini usually answers
-        then; if proactive audio stays quiet (it may judge speech after "Alexa"
-        not meant for ALFRED), ask it to answer: the wake word said it was."""
-        # 3 s, not 1.5: a request that runs a tool (Spotify, a search) often takes longer to
-        # start, and the nudge then got a second, made-up reply after the real one
-        await asyncio.sleep(3.0)
-        if getattr(self, "_model_active_at", 0.0) >= ended or self.session is None:
-            return
-        if getattr(self, "_is_speaking", False):
-            return
-        # No words heard since ALFRED last spoke: the Echo woke on music, a video or the
-        # reply's own echo. Nudged anyway, Gemini answered nothing with "your daily briefing
-        # has been delivered", and that reply opened the next wake: an endless loop.
-        if getattr(self, "_last_user_speech", 0.0) <= getattr(self, "_model_active_at", 0.0):
-            # 3 s more for a late transcript or reply, then the Echo stops waiting: it sat
-            # in its thinking lights for 20 s on every wake that had nothing to answer
-            await asyncio.sleep(3.0)
-            heard = getattr(self, "_last_user_speech", 0.0) > getattr(self, "_model_active_at", 0.0)
-            if getattr(self, "_model_active_at", 0.0) < ended and not heard and self._dashboard:
-                self._dashboard.tell_no_reply()
-            return
-        if not nudge:
-            return
-        try:
-            await self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text":
-                    "(I said that to you through the Echo speaker. Answer it, unless you "
-                    "already did: then say nothing.)"}]},
-                turn_complete=True)
-        except Exception as e:
-            print(f"[Echo] answer nudge not sent: {e}")
-
     async def _listen_audio(self):
         """Open the shared mic stream and route captured audio to the wake detector or Gemini."""
-        if not self._pc_mic_on:
-            # "pc_mic": false: the Echo is the microphone. Its audio was already never sent,
-            # but the open stream kept Windows' mic-in-use light on: do not open it at all.
-            _tlog("ALFRED", "mic", "PC mic off: listening only through the Echo", self._dashboard)
-            return
         _tlog("ALFRED", "mic", "Mic started", self._dashboard)
         loop = asyncio.get_event_loop()
 
@@ -2709,7 +2699,7 @@ class AlfredLive:
             # Mic audio NEVER goes to Gemini while sleeping.
             # Only the local wake-word detector sees the audio.
             if not self._awake:
-                if self._audio_gate.is_reason_held(GATE_TTS) or not self._pc_mic_on:
+                if self._audio_gate.is_reason_held(GATE_TTS):
                     return
                 if getattr(self, "_wake_enabled", False) or wake_is_ready():
                     det = self._wake_detector
@@ -2728,6 +2718,11 @@ class AlfredLive:
 
             # While Alfred speaks, mic audio is NOT sent to Gemini.
             if alfred_speaking:
+                return
+
+            # Reply audio is arriving but playback has not begun yet (pre-buffer), or is
+            # between bursts: mic audio sent now is heard as the user cutting in on it.
+            if self._tts_stream_active and time.monotonic() - self._tts_last_data < REPLY_INCOMING_HOLD_S:
                 return
 
             if self._tail_active():
@@ -2757,7 +2752,7 @@ class AlfredLive:
                 if self.ui.is_hud_video_playing() and not self._ptt_held:
                     return
 
-            if not self.ui.muted and not self._phone_active and self._pc_mic_on:
+            if not self.ui.muted and not self._phone_active:
                 lvl = _pcm_level(indata)
                 now = time.monotonic()
                 if lvl > 0.04:
@@ -2782,10 +2777,15 @@ class AlfredLive:
                     """Put the captured PCM chunks on the outgoing audio queue, ignoring a full queue."""
                     for m in msgs:
                         try:
+                            # Realtime audio is only useful on time: drop the oldest rather
+                            # than deliver it seconds late, in the middle of the next reply.
+                            while self.out_queue.qsize() >= MIC_BACKLOG_MAX_CHUNKS:
+                                self.out_queue.get_nowait()
                             self.out_queue.put_nowait(m)
                         except Exception:
                             pass
                 if msgs:
+                    self._last_mic_send = now
                     loop.call_soon_threadsafe(_push_mic)
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
@@ -2908,9 +2908,9 @@ class AlfredLive:
                     _sc = getattr(response, "server_content", None)
                     if response.data or response.tool_call or (_sc is not None and (
                             getattr(_sc, "model_turn", None) or getattr(_sc, "output_transcription", None))):
-                        self._model_active_at = time.monotonic()   # see _echo_end_of_speech
-                        self._turn_open = True                     # until its turn_complete
+                        self._note_model_turn(True)        # until its turn_complete
                     if response.data:
+                        self._tts_last_data = time.monotonic()
                         if self._interrupted:
                             pass  # discard: interrupted
                         elif time.monotonic() < getattr(self, "_quiet_until", 0.0):
@@ -2930,9 +2930,8 @@ class AlfredLive:
                             _SLICE = 4800
                             for _i in range(0, len(_audio_data), _SLICE):
                                 self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
-                                # The same reply for /ws/audio clients (an Echo
-                                # through tools/echo_bridge.py), in order with
-                                # turn_complete's end marker below.
+                                # The same reply for a phone or browser on /ws/audio, in order
+                                # with turn_complete's end marker below.
                                 if self._dashboard:
                                     self._dashboard.push_assistant_audio(_audio_data[_i : _i + _SLICE])
 
@@ -2942,7 +2941,7 @@ class AlfredLive:
                         # Server-side interruption detection (Gemini VAD detected user speech)
                         if getattr(sc, "interrupted", False):
                             _tlog("ALFRED", "halt", "Server-side interruption signal received", self._dashboard)
-                            self.interrupt()
+                            self.interrupt("server voice-activity detection")
                             in_buf = []
                             out_buf = []
                             self._visemes.reset()
@@ -2983,16 +2982,13 @@ class AlfredLive:
                                 self._quiet_until = 0.0     # the user spoke again: answer them
 
                         if sc.turn_complete:
-                            self._turn_open = False
+                            self._note_model_turn(False)
                             if getattr(self, "_quiet_dropped", False):   # the muted reply is over
                                 self._quiet_until, self._quiet_dropped = 0.0, False
-                                if self._dashboard:      # the music was the answer: the Echo stops waiting
-                                    self._dashboard.tell_no_reply()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
                             if self._dashboard:
                                 self._dashboard.end_assistant_turn()
-                                self._dashboard.idle_reply_allowed = False   # until asked again
 
                             if getattr(self, "_tts_stream_active", False):
                                 self._tts_stream_active = False
@@ -3027,10 +3023,7 @@ class AlfredLive:
                                 if self._awake and is_shutdown_command(full_in):
                                     self.ui.write_log("SYS: Shutdown directive recognized in voice input.")
                                     asyncio.create_task(self.execute_shutdown())
-                                elif (self._awake and is_sleep_command(full_in)
-                                      # said to the Echo: only a voice at the PC can wake ALFRED again
-                                      and "alexa" not in full_in.lower()
-                                      and not (self._dashboard and self._dashboard.audio_listeners > 0)):
+                                elif self._awake and is_sleep_command(full_in):
                                     self.ui.write_log("SYS: Sleep directive recognized in voice input.")
                                     async def _do_stt_sleep():
                                         """Wait for the spoken reply to start and finish, drain the wake detector, then sleep."""
@@ -3119,6 +3112,7 @@ class AlfredLive:
                         await self.session.send_tool_response(
                             function_responses=list(fn_responses)
                         )
+                        self._note_model_turn(True)     # it carries on from the tool results
                         await self._flush_pending_vision()
         except Exception as e:
             if getattr(self, "_is_shutting_down", False):
@@ -3161,14 +3155,14 @@ class AlfredLive:
             if _spk_dev is None:
                 # PortAudio keeps the device list from start-up: after a device comes or goes
                 # (an iPhone mic, headphones) the default no longer opens (PaErrorCode -9986).
-                # Re-reading it closes every open stream, so only when the PC mic is off.
-                # shortcut: with the PC mic on this still fails until ALFRED restarts; upgrade by reopening the mic too
-                if self._pc_mic_on:
-                    raise
+                # Re-reading it closes every open stream, so the mic is reopened with it.
                 _tlog("ALFRED", "warn", f"Speaker failed: {_e} — re-reading audio devices", self._dashboard)
+                mic = get_shared_audio_stream()
+                mic.stop()
                 sd._terminate()
                 sd._initialize()
                 stream = _open_spk(None)
+                mic.start(device=audio_devices.resolve(get_input_device(), "input"))
             else:
                 _tlog("ALFRED", "warn", f"Output device '{_spk_name}' failed: {_e} — using default", self._dashboard)
                 self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
@@ -3193,16 +3187,10 @@ class AlfredLive:
         # held by the HUD or another thread, a GC pass) broke the voice mid-word.
         spk_q = self._spk_q = queue.Queue(maxsize=SPEAKER_LEAD_BATCHES)
 
-        # "pc_speaker": false → silence of the same length, so playback timing (speaking
-        # state, echo tail, ducking) is exactly as before but only the Echo is heard
-        pc_speaker = get_pc_speaker_enabled()
-        if not pc_speaker:
-            _tlog("ALFRED", "speaker", "PC speaker off: ALFRED is heard only on the Echo", self._dashboard)
-
         def _speaker_writer():
             while (data := spk_q.get()) is not None:
                 try:
-                    stream.write(data if pc_speaker else bytes(len(data)))
+                    stream.write(data)
                 except Exception as e:
                     _tlog("ALFRED", "error", f"Speaker write: {e}", self._dashboard)
                     return
@@ -3255,7 +3243,9 @@ class AlfredLive:
                             await asyncio.sleep(0.010)
                     if not self._interrupted:
                         self.set_speaking(True)
-                        _tlog("TTS", "playback", f"Audio playback started ({len(batch)} bytes buffered)", self._dashboard)
+                        stale = self._flush_stale_mic()
+                        _tlog("TTS", "playback", f"Audio playback started ({len(batch)} bytes buffered"
+                              + (f", {stale} stale mic chunks dropped" if stale else "") + ")", self._dashboard)
                     else:
                         continue
 
@@ -3317,7 +3307,7 @@ class AlfredLive:
                 except Exception:
                     pass
 
-                # A /ws/audio client (the Echo) is saying it: play silence of
+                # A /ws/audio client (the phone) is saying it: play silence of
                 # the same length here, so speaking state, the HUD and the
                 # mic gate keep their timing without a second voice in the room.
                 if self._dashboard and self._dashboard.audio_listeners > 0:
@@ -3642,9 +3632,7 @@ class AlfredLive:
             await asyncio.sleep(10)
             try:
                 from core.audio.mute import is_microphone_muted
-                # "pc_mic": false: the PC mic is unused, and muting it in Windows must not
-                # mute ALFRED, whose mute also stops the Echo's audio
-                hw_mic_muted = self._pc_mic_on and await asyncio.to_thread(is_microphone_muted)
+                hw_mic_muted = await asyncio.to_thread(is_microphone_muted)
                 if hasattr(self, "ui") and self.ui:
                     if hasattr(self.ui, "set_hardware_mic_muted"):
                         self.ui.set_hardware_mic_muted(hw_mic_muted)
@@ -3777,34 +3765,16 @@ class AlfredLive:
         last_chunk = 0.0
         while True:
             try:
-                # 0.1 s: the Echo's bridge connects right after its wake word, and the PC
-                # mic must go quiet at once, or Gemini hears "Alexa" from it and answers that.
+                # 0.1 s: the PC mic must go quiet as soon as the phone connects
                 chunk = await asyncio.wait_for(q.get(), timeout=0.1)
             except asyncio.TimeoutError:
                 # No audio for 1 s → phone mic inactive, give PC mic back,
-                # unless a /ws/audio client (the Echo) is connected: it is listening
+                # unless a /ws/audio client is connected: it is listening
                 # or playing the reply, and the PC mic would hear and answer either.
                 self._phone_active = (self._dashboard.audio_listeners > 0
                                       or time.monotonic() - last_chunk < 1.0)
                 continue
             last_chunk = time.monotonic()
-            if chunk.get("cancel"):
-                # The Echo was muted or lost mid-question: what it heard so far must not
-                # be answered (it was, a minute later, with the PC screen described)
-                _tlog("ALFRED", "phone", "Echo request cancelled: dropping that turn", self._dashboard)
-                try:
-                    await self.session.send_realtime_input(audio_stream_end=True)
-                except Exception:
-                    pass
-                self.interrupt()
-                if not getattr(self, "_turn_open", False):
-                    # no turn_complete is coming to clear it: left set, the flag would drop
-                    # the answer to the next question
-                    self._interrupted = False
-                continue
-            if chunk.get("end"):
-                self.out_queue.put_nowait(chunk)   # after the audio already queued
-                continue
             self._phone_active = True   # phone is streaming — silence PC mic
             with self._speaking_lock:
                 speaking = self._is_speaking
@@ -3908,7 +3878,7 @@ class AlfredLive:
                 return {"ok": True, "status": st}
 
             elif action == "interrupt":
-                self.interrupt()
+                self.interrupt("mobile dashboard")
                 if self._dashboard:
                     asyncio.create_task(self._dashboard.broadcast({
                         "type": "sys",
@@ -3970,7 +3940,6 @@ class AlfredLive:
                     self.wake(reason="remote command")
 
                 if self.session:
-                    self._echo_may_speak(True)
                     await self.session.send_client_content(
                         turns={"role": "user", "parts": [{"text": text}]},
                         turn_complete=True,
@@ -4262,7 +4231,7 @@ class AlfredLive:
             self._dashboard.set_connect_callback(self._on_phone_connected)
             self._dashboard.set_clear_chat_callback(self._on_remote_clear_chat)
             self._dashboard.set_action_callback(self._on_dashboard_action)
-            # A remote command, or the Echo opening /ws/audio, wakes ALFRED.
+            # A remote command, or a phone opening /ws/audio, wakes ALFRED.
             self._dashboard.set_wake_callback(lambda: self.wake(reason="remote"))
             asyncio.create_task(self._dashboard.serve())
             asyncio.create_task(self._process_dashboard_commands())
@@ -4317,6 +4286,8 @@ class AlfredLive:
                     self._vision_busy          = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
+                    self._model_turn_active    = False
+                    self._tts_stream_active    = False
 
                     _tlog("ALFRED", "online", "Connected.", self._dashboard)
                     if _resumed_with:
