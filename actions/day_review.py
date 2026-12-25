@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from actions import expenses
+from actions import expenses, important_dates, subscriptions
 from core import store
 from core.registry import lookup
 
@@ -14,6 +14,13 @@ def _calendar(day: date) -> list[str]:
         return [f"{e.get('time', '')} {e.get('title', '')}".strip() for e in _load_events() if e.get("date") == day.isoformat()]
     except Exception:
         return []
+
+
+def due_soon() -> str:
+    """'Today: Mum's birthday. Tomorrow: netflix 649.00 INR.' or an empty string. Also used by the briefings."""
+    rows = sorted(important_dates.coming(1) + subscriptions.coming(1))
+    parts = [(label, [text for away, text in rows if away == n]) for n, label in enumerate(("Today", "Tomorrow"))]
+    return " ".join(f"{label}: {', '.join(texts)}." for label, texts in parts if texts)
 
 
 def day_review(parameters: dict, player=None) -> str:
@@ -38,7 +45,7 @@ def day_review(parameters: dict, player=None) -> str:
 
     if had := _calendar(today):
         lines.append(f"Today's calendar: {'; '.join(had)}")
-    ahead = _calendar(tomorrow)
+    ahead = _calendar(tomorrow) + [t for away, t in important_dates.coming(1) + subscriptions.coming(1) if away == 1]
     engine = lookup("scheduler_engine")
     for task in engine.list_tasks() if engine else []:
         if task.get("status") == "pending" and str(task.get("trigger_time", "")).startswith(tomorrow.isoformat()):

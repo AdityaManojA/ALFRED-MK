@@ -136,6 +136,7 @@ def test_search_reads_inside_files(tmp_path, monkeypatch):
     (tmp_path / "a.md").write_text("The deposit is due in May", encoding="utf-8")
     (tmp_path / "deposit.md").write_text("nothing here", encoding="utf-8")
     monkeypatch.setattr(search_documents.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(search_documents, "is_safe_path", lambda p: True)     # Windows keeps its temp folder off limits
     out = search_documents.search_documents({"words": "deposit may", "folder": str(tmp_path)})
     assert "a.md" in out and "deposit.md" not in out
     assert "No document" in search_documents.search_documents({"words": "zebra", "folder": str(tmp_path)})

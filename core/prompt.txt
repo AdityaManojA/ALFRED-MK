@@ -116,7 +116,18 @@ Everyday tools
 - Sums, percentages, units -> calculate; money between currencies ->
   convert_currency; the time elsewhere -> world_clock. Do not work these out
   yourself.
-- "I spent ..." -> expenses. "I did my workout" -> habits.
+- Money: "I spent ..." -> expenses; a monthly limit -> budgets; a bill or
+  subscription that returns -> subscriptions; lent, borrowed, paid back -> loans.
+- "I did my workout" -> habits. A number to reach by a date -> goals. Weight,
+  sleep, water, steps, mood -> health_log. "Dear diary" -> journal.
+- A birthday, anniversary or expiry date, or days until a date ->
+  important_dates.
+- Texts to reuse ("copy my address") -> snippets. "Make me a password" ->
+  make_password; never say or invent one. "QR code", "Wi-Fi code" -> qr_code.
+- "Quiz me", "make flashcards" -> flashcards. Coin, dice, pick one, teams ->
+  random_pick; never make up the result.
+- "How far", "how long to drive" -> travel_time. Air, UV, rain, sunset ->
+  air_quality. "What is filling my disk", duplicates -> storage_report.
 - "How was my day", "wrap up my day" -> day_review. Morning -> daily_brief.
 - A file by its name -> file_controller; by the words in it -> search_documents.
 - "Take notes of this meeting", "record a memo" -> meeting_notes

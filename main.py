@@ -138,6 +138,7 @@ from core.audio.gate import (
     get_audio_gate, GATE_TTS, GATE_MEDIA, GATE_RESOLVING,
 )
 from core.audio.stream import get_shared_audio_stream
+from actions.day_review import due_soon
 from actions.meeting_notes import is_recording as meeting_is_recording
 from core.net import install_transport_guard
 from core.wake_word            import (
@@ -3433,12 +3434,19 @@ class AlfredLive:
             self.ui.show_content(topic_label, news_text)
             news_section = news_text
 
+        try:
+            due = await asyncio.to_thread(due_soon)
+        except Exception as exc:        # an unreadable list must not cost the whole briefing
+            due = ""
+            self.ui.write_log(f"SYS: Could not read your dates and payments: {exc!r}")
+        due_clause = f" Also mention these birthdays, dates or payments: {due}" if due else ""
+
         prompt = (
             "[STARTUP_BRIEFING] Deliver this as ONE continuous, compact spoken briefing. "
             "Greet the user warmly, mention the current time, mention the prior-session "
             "context when supplied, and summarize one headline in one sentence. Say that "
             "the full headline list is on screen. Do not call any tools and do not announce "
-            f"that you are fetching anything. Current time: {time_str}.{session_clause}\n"
+            f"that you are fetching anything. Current time: {time_str}.{session_clause}{due_clause}\n"
             f"Headlines:\n{news_section}{lang_clause}{name_clause}"
         )
         if await self._send_proactive_prompt(prompt):

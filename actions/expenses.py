@@ -52,7 +52,8 @@ def expenses(parameters: dict, player=None) -> str:
 
         store.change("expenses", [], edit, f"expense of {amount:g}")
         month, _, _ = totals("month")
-        return f"Logged {amount:,.2f} {entry['currency']} for {entry['category']}. This month so far: {money(month) or 'nothing'}."
+        from actions.budgets import warning     # budgets builds on this module
+        return f"Logged {amount:,.2f} {entry['currency']} for {entry['category']}. This month so far: {money(month) or 'nothing'}.{warning(entry['category'])}"
 
     if action == "remove_last":
         gone = store.change("expenses", [], lambda log: log.pop() if log else None, "remove last expense")

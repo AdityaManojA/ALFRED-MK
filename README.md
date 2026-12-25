@@ -72,7 +72,7 @@ talks through an Amazon Echo Dot is Mark X:
 
 ## What's new
 
-- Ten [everyday tools](#everyday-tools), from timers to meeting notes.
+- Twenty-five [everyday tools](#everyday-tools), from timers to meeting notes.
 - The grey frosted-glass window is the default. Panels dim what is behind them and close with
   `Esc`, notices are visible without the chat open, and a narrow window keeps only one side panel.
 - Reminders and plugins can be opened from **Controls**.
@@ -117,8 +117,23 @@ talks through an Amazon Echo Dot is Mark X:
 | Habits | *"I did my workout"* | Streaks |
 | Search in documents | *"Which document mentions the deposit?"* | Uses Spotlight on macOS; plain text files elsewhere |
 | Evening review | *"How was my day?"* | To-dos, habits, spending and tomorrow |
+| Birthdays, dates | *"Mum's birthday is 3 May"*, *"how many days until 20 June?"* | Mentioned in the briefing the day before and on the day |
+| Regular payments | *"Netflix is 649 a month, next on the 5th"* | Cost per month and year, and what is due. Never pays or cancels anything |
+| Budgets | *"Keep food under 6,000 a month"* | Measured against your logged expenses; warns from 80 % |
+| Money owed | *"I lent Rahul 500"*, *"Rahul paid me back"* | A record only; no money moves |
+| Goals | *"My goal is to read 12 books by December"* | How far you are and what is needed each week |
+| Health log | *"I weigh 74 kilos"*, *"how did I sleep this week?"* | Weight, sleep, water, steps, mood. Not medical advice |
+| Journal | *"Write in my journal that ..."* | Search by day or by words |
+| Saved texts | *"Copy my address"* | Puts it on the clipboard. Not for passwords |
+| Flashcards | *"Make ten flashcards about cell biology"*, *"quiz me"* | Cards you know return later, missed ones the same day |
+| Chance | *"Flip a coin"*, *"split us into two teams"* | Truly random, not made up by the model |
+| Password maker | *"Make me a password"* | Straight to the clipboard, cleared after 90 seconds, never shown, kept or sent |
+| QR codes | *"Make a QR code for my guest Wi-Fi"* | Made on this computer, saved in `Documents/Alfred QR codes`. A Wi-Fi code contains the password |
+| Driving distance | *"How long to drive from Pune to Goa?"* | OpenStreetMap data, no live traffic, no key |
+| Air, sun and rain | *"How is the air today?"*, *"when is sunset?"* | [open-meteo.com](https://open-meteo.com), no key |
+| Disk space | *"What is filling my Downloads?"* | Biggest files and exact duplicates. Deletes nothing |
 
-Lists, expenses and habits are kept in `~/.alfred` on this computer.
+Everything you log or save with these tools is kept in `~/.alfred` on this computer, as plain files.
 
 ---
 
@@ -1225,7 +1240,11 @@ computer, using your keys:
   transcribed.
 - **Your screen, camera and files**: a picture or a file's text goes to Gemini when a request needs
   it, for example *"what's on my screen"* or *"summarise this PDF"*.
+- **What you log**: ALFRED stores your lists, money, health figures and journal on your computer, but
+  in cloud mode Gemini hears you say them and receives them again when he reads them back.
 - **Connected services**: Spotify, Gmail, web search, weather and so on get what your request needs.
+  Driving distances send the two places to OpenStreetMap's Nominatim and OSRM; air quality sends the
+  city to open-meteo.com.
 
 What Google keeps, and for how long, is set by the
 [Gemini API terms](https://ai.google.dev/gemini-api/terms). To send nothing to Gemini, use
@@ -1234,8 +1253,8 @@ What Google keeps, and for how long, is set by the
 Kept on your computer, in ALFRED's folder, until you delete it:
 
 - `memory/long_term.json`: what ALFRED remembers, and short summaries of past conversations.
-- `~/.alfred/`: your lists, expenses, habits and calendar. `Documents/Alfred Meetings`: recordings
-  and notes.
+- `~/.alfred/`: what you log with the [everyday tools](#everyday-tools), and your calendar.
+  `Documents/Alfred Meetings`: recordings and notes. `Documents/Alfred QR codes`: pictures.
 - `logs/`: on a Mac, or with the start script, what was said and done, as text.
 
 ### Sentry privacy rules

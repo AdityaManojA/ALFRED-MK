@@ -268,7 +268,9 @@ def daily_brief(
         if inc_email:
             jobs["email"] = pool.submit(_get_gmail_brief)
         if inc_reminders:
+            from actions.day_review import due_soon
             jobs["reminders"] = pool.submit(_get_reminders_brief)
+            jobs["dates"] = pool.submit(due_soon)
         if inc_system:
             jobs["system"] = pool.submit(_get_system_vitals)
         jobs["market"] = pool.submit(_get_market_brief)
@@ -290,7 +292,7 @@ def daily_brief(
     pref_news = results.get("news", "")
 
     components = [greeting]
-    components.extend(text for text in (weather_text, market_text, email_text, rem_text, sys_text) if text)
+    components.extend(text for text in (weather_text, market_text, email_text, rem_text, results.get("dates"), sys_text) if text)
     if pref_news and not pref_news.startswith(("No news", "Search failed", "Please provide")):
         news_lines = [line.strip() for line in pref_news.splitlines() if line.strip()]
         headline = next(
