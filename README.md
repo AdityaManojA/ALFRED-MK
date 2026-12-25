@@ -1362,6 +1362,30 @@ py tools/train_wakeword.py --download --force
 
 ## Security and privacy
 
+### What leaves your computer
+
+ALFRED has no server of its own. In the default cloud mode it talks to these services from your
+computer, using your keys:
+
+- **Your voice**: the wake word is detected on your computer. Through the Echo, only your question
+  (after "Alfred", or a follow-up within 7 s) goes to Google's Gemini Live. With the PC mic on,
+  speech goes to Gemini whenever ALFRED is awake; if the wake word is off, that is all the time he
+  is not muted. Push-to-talk limits it to while you hold the key.
+- **Your screen, camera and files**: a picture or a file's text goes to Gemini when a request needs
+  it, for example *"what's on my screen"* or *"summarise this PDF"*.
+- **Connected services**: Spotify, Gmail, web search, weather and so on get what your request needs.
+
+What Google keeps, and for how long, is set by the
+[Gemini API terms](https://ai.google.dev/gemini-api/terms). To send nothing to Gemini, use
+[local mode](#local-and-air-gapped-mode).
+
+Kept on your computer, in ALFRED's folder, until you delete it:
+
+- `memory/long_term.json`: what ALFRED remembers, and short summaries of past conversations.
+- `data/echo_requests/`: recordings of the last 10 questions asked through the Echo.
+- `data/echo_wake_rejects/`: the last 20 sounds that were nearly taken for "Alfred".
+- `logs/`: on a Mac, or with the start script, what was said and done, as text.
+
 ### Sentry privacy rules
 
 ALFRED treats privacy in Sentry mode as a fixed rule, not a toggle:
