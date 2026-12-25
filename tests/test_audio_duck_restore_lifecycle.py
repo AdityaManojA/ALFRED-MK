@@ -9,12 +9,14 @@ Verifies:
 5. Failsafe unducking on error or watchdog expiration.
 """
 
+import importlib.util
 import unittest
 from unittest.mock import MagicMock, patch
 import os
 import core.audio_ducker as audio_ducker
 
 
+@unittest.skipUnless(importlib.util.find_spec("pycaw"), "pycaw is Windows-only")
 class TestAudioDuckRestoreLifecycle(unittest.TestCase):
     def setUp(self):
         audio_ducker._original_volumes.clear()

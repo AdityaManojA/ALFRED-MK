@@ -1,5 +1,6 @@
 """A run killed while ducked leaves its original volumes on disk; the next run restores them."""
 import json
+import importlib.util
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +17,7 @@ def _session(pid, name, vol):
     return s, ctl
 
 
+@unittest.skipUnless(importlib.util.find_spec("pycaw"), "pycaw is Windows-only")
 class DuckStateTests(unittest.TestCase):
     def setUp(self):
         audio_ducker._original_volumes.clear()
