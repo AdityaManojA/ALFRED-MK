@@ -6169,6 +6169,10 @@ class _Scrim(QWidget):
             return False
         if isinstance(top, ConfirmBanner):
             top.answered.emit(False)
+        elif isinstance(top, CustomizeOverlay):
+            top._cancel()           # undoes a previewed colour or icon
+        elif isinstance(top, RemoteKeyOverlay):
+            top._do_close()         # stops its countdown
         else:
             top.hide()
         return True

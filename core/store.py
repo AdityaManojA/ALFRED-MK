@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 from pathlib import Path
 
 from core.undo import push_undo
@@ -23,13 +24,10 @@ def load(name: str, default):
                 return data
         except FileNotFoundError:
             return copy.deepcopy(default)
-        except (OSError, ValueError):
+        except ValueError:
             pass
-        # Unreadable: keep it aside, or the next save would wipe it.
-        try:
-            path.replace(path.with_suffix(".damaged.json"))
-        except OSError:
-            pass
+        # Damaged (not merely locked: that raises): keep it aside, or the next save would wipe it.
+        path.replace(path.with_name(f"{name}.damaged-{time.time_ns()}.json"))
         return copy.deepcopy(default)
 
 

@@ -17,10 +17,10 @@ def streak(days: list[str], today: date) -> int:
 
 
 def _match(data: dict, name: str) -> str | None:
-    if name in data:
-        return name
-    hits = [h for h in data if name in h or h in name]
-    return hits[0] if len(hits) == 1 else None
+    """The habit meant by `name`: itself, else the only one holding all its words."""
+    words = set(name.split()) - {"my", "the", "a", "daily"}
+    hits = [h for h in data if words and words <= set(h.split())]
+    return name if name in data else hits[0] if len(hits) == 1 else None
 
 
 def habits(parameters: dict) -> str:
@@ -43,7 +43,7 @@ def habits(parameters: dict) -> str:
     day = today - timedelta(days=1) if p.get("yesterday") else today
 
     def edit(data):
-        key = _match(data, name)
+        key = _match(data, name) if action == "done" else name if name in data else None
         if action == "remove":
             if key:
                 del data[key]

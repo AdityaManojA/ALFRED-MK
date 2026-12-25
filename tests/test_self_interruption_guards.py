@@ -51,6 +51,24 @@ class TestModelTurnTracking(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app._model_turn_in_flight())
         self.assertTrue(await self.app._wait_for_foreground_idle(timeout=0.3))
 
+    async def test_stop_while_idle_does_not_swallow_the_next_reply(self):
+        self.app.interrupt("test")
+        self.assertFalse(self.app._interrupted)
+        self.app._note_model_turn(True)
+        self.app.interrupt("test")
+        self.assertTrue(self.app._interrupted)
+
+    async def test_announcement_waits_for_the_reply_to_end(self):
+        self.app.session = MagicMock()
+        self.app.session.send_client_content = AsyncMock()
+        self.app._note_model_turn(True)
+        self.app.announce("The tea timer is finished.")
+        await asyncio.sleep(0.4)
+        self.app.session.send_client_content.assert_not_called()
+        self.app._note_model_turn(False)
+        await asyncio.sleep(0.6)
+        self.app.session.send_client_content.assert_called_once()
+
     async def test_app_prompt_is_held_back_during_a_reply(self):
         self.app.session = MagicMock()
         self.app.session.send_client_content = AsyncMock()
@@ -105,7 +123,6 @@ class TestInterruptSourceIsLogged(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(source_lines), 1)
         self.assertIn("mic backlog=", source_lines[0])
         self.assertIn("last app prompt", source_lines[0])
-        self.assertTrue(app._interrupted)
 
 
 if __name__ == "__main__":

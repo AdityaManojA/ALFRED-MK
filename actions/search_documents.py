@@ -62,6 +62,8 @@ def search_documents(parameters: dict, player=None) -> str:
     for raw in folders:
         folder = _resolve_path(raw)
         if not is_safe_path(folder):
+            if not p.get("folder"):      # on Windows, Downloads is out of bounds
+                continue
             return f"I am not allowed to look in {folder}."
         if not folder.is_dir():
             if p.get("folder"):

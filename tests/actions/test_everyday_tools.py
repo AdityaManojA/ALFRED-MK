@@ -34,25 +34,44 @@ def test_damaged_store_is_kept_aside_not_wiped():
     store.DIR.mkdir()
     (store.DIR / "lists.json").write_text("{broken", encoding="utf-8")
     lists.lists({"action": "add", "items": ["x"]})
-    assert (store.DIR / "lists.damaged.json").read_text(encoding="utf-8") == "{broken"
+    assert next(store.DIR.glob("lists.damaged-*.json")).read_text(encoding="utf-8") == "{broken"
+
+
+def test_locked_store_raises_and_keeps_the_file(monkeypatch):
+    lists.lists({"action": "add", "items": ["x"]})
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", MagicMock(side_effect=PermissionError))
+        with pytest.raises(PermissionError):
+            store.load("lists", {})
+    assert store.load("lists", {})["to-do"]
+
+
+def test_ticking_an_item_added_again():
+    for action in ("add", "done", "add", "done"):
+        out = lists.lists({"action": action, "items": ["milk", None]})
+    assert "0 open" in out
 
 
 def test_timer_rings_once_and_cancel_silences_it():
-    said, ui = [], MagicMock()
-    timer.timer({"action": "start", "seconds": 1, "label": "tea"}, player=ui, speak=said.append)
-    timer.timer({"action": "start", "seconds": 1, "label": "eggs"}, player=ui, speak=said.append)
+    ui = MagicMock()
+    timer.timer({"action": "start", "seconds": 1, "label": "tea"}, player=ui)
+    timer.timer({"action": "start", "seconds": 1, "label": "eggs"}, player=ui)
     assert "tea" in timer.timer({"action": "status"})
     assert "Which one" in timer.timer({"action": "cancel"})
     assert timer.timer({"action": "cancel", "label": "eggs"}) == "Cancelled."
     time.sleep(1.3)
-    assert len(said) == 1 and "'tea'" in said[0]
+    ui.announce.assert_called_once_with("The tea timer is finished.")
     assert timer.timer({"action": "status"}) == "No timers are running."
+    for name in ("a", "b"):
+        timer.timer({"action": "start", "seconds": 60, "label": name})
+    assert "Which one" in timer.timer({"action": "cancel", "all": "false"})
+    assert timer.timer({"action": "cancel", "label": "all"}) == "Cancelled."
     assert "length" in timer.timer({"action": "start", "seconds": "soon"})
 
 
 @pytest.mark.parametrize("expression, value", [
     ("18% of 2,450", 441), ("(3+4)*sqrt(16)", 28), ("2^10", 1024), ("1,00,000 / 4", 25000),
-    ("max(1,200)", 200), ("round(3.14159,2)", 3.14), ("10 % 3", 1), ("200 * 15%", 30),
+    ("max(1,200)", 200), ("round(3.14159,2)", 3.14), ("10 % 3", 1), ("200 * 15%", 30), ("200 + 10%", 220), ("2450 - 18%", 2009),
 ])
 def test_calculate(expression, value):
     assert calculate.evaluate(expression) == pytest.approx(value)
@@ -107,7 +126,10 @@ def test_habit_streak():
     assert habits.streak([], today) == 0
     habits.habits({"action": "add", "habit": "workout"})
     assert "Streak: 1 day." in habits.habits({"action": "done", "habit": "my workout"})
-    assert list(store.load("habits", {})) == ["workout"]
+    habits.habits({"action": "add", "habit": "evening workout stretch"})
+    assert "not tracking" in habits.habits({"action": "remove", "habit": "work"})
+    habits.habits({"action": "done", "habit": "eat"})
+    assert list(store.load("habits", {})) == ["workout", "evening workout stretch", "eat"]
 
 
 def test_search_reads_inside_files(tmp_path, monkeypatch):
@@ -142,7 +164,7 @@ class _Mic:
 
 
 def test_meeting_is_recorded_and_written_up(tmp_path, monkeypatch):
-    mic, said, ui = _Mic(), [], MagicMock(muted=False)
+    mic, ui = _Mic(), MagicMock(muted=False)
     monkeypatch.setattr(meeting_notes, "FOLDER", tmp_path)
     monkeypatch.setattr(meeting_notes, "get_shared_audio_stream", lambda: mic)
     monkeypatch.setattr(meeting_notes, "_PIECE_S", 1)
@@ -158,12 +180,12 @@ def test_meeting_is_recorded_and_written_up(tmp_path, monkeypatch):
     mic.sub(b"\1\0" * 24000)
     ui.muted = True
     mic.sub(b"\2\0" * 24000)                          # muted: not recorded
-    meeting_notes.meeting_notes({"action": "stop"}, player=ui, speak=said.append)
+    meeting_notes.meeting_notes({"action": "stop"}, player=ui)
     for _ in range(50):
-        if said:
+        if ui.announce.called:
             break
         time.sleep(0.05)
-    assert "ready" in said[0] and mic.sub is None and not meeting_notes.is_recording()
+    assert "ready" in ui.announce.call_args.args[0] and mic.sub is None and not meeting_notes.is_recording()
     recording = next(tmp_path.glob("*.wav"))
     with wave.open(str(recording)) as w:
         assert w.getnframes() == 24000
@@ -177,9 +199,9 @@ def test_failed_write_up_keeps_the_recording(tmp_path, monkeypatch):
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000), w.writeframes(b"\0\0" * 100)
     monkeypatch.setattr("core.gemini.text", lambda *a, **k: "")
-    said = []
-    meeting_notes._write_up_and_tell(path, "M", None, said.append)
-    assert "failed" in said[0] and path.exists() and not path.with_suffix(".md").exists()
+    ui = MagicMock()
+    meeting_notes._write_up_and_tell(path, "M", ui)
+    assert "could not" in ui.announce.call_args.args[0] and path.exists() and not path.with_suffix(".md").exists()
 
 
 def test_day_review_gathers_the_day(monkeypatch):

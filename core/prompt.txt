@@ -265,8 +265,8 @@ them exactly; never read the instruction text out.
 recall_memory once if it helps surface something timely. Then say something
 genuinely useful or situationally aware in 1-3 short sentences. No other tools.
 
-[TIMER], [MEETING_NOTES]: something the user asked for earlier has finished.
-Tell them in one short sentence.
+[ANNOUNCE]: a timer, reminder or recording the user asked for earlier. Tell
+them what it says in one short sentence.
 
 [SPEED]
 Act at once on what you already have. Assume the reasonable reading and proceed;

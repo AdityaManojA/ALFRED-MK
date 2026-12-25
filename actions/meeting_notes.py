@@ -48,7 +48,9 @@ def _start(title: str, player=None) -> str:
     except RuntimeError:
         _finish()
         return "Too many things are using the microphone, so I cannot record."
-    return ("Recording. I am now asleep so I will not interrupt; the user wakes me by name and says 'stop the "
+    from core.wake_word import is_ready
+    how = "by saying my name" if is_ready() else "with 'Wake now' in Controls"
+    return (f"Recording. I am now asleep so I will not interrupt; the user wakes me {how} and says 'stop the "
             "recording'. Say this in one sentence, and that the others should know they are being recorded.")
 
 
@@ -106,21 +108,21 @@ def write_up(path: Path, title: str) -> Path:
     return notes
 
 
-def _write_up_and_tell(path: Path, title: str, player, speak) -> None:
+def _write_up_and_tell(path: Path, title: str, player) -> None:
     try:
         notes = write_up(path, title)
         if player:
             player.show_content(title, notes.read_text(encoding="utf-8").split("## Transcript")[0])
-        message = f"[MEETING_NOTES] The notes for '{title}' are ready and on screen, saved as {notes.name} in Documents, Alfred Meetings. Tell the user in one sentence."
+        message = f"The notes for '{title}' are ready and on screen, and saved in Documents, Alfred Meetings."
     except Exception as e:
-        message = f"[MEETING_NOTES] The notes for '{title}' failed: {e}. The recording is safe in Documents, Alfred Meetings. Tell the user in one sentence."
+        message = f"I could not write the notes for '{title}': {e}. The recording is safe in Documents, Alfred Meetings."
         if player:
             player.write_log(f"SYS: Meeting notes failed: {e}. Recording kept: {path}")
-    if speak:
-        speak(message)
+    if player:
+        player.announce(message)
 
 
-def meeting_notes(parameters: dict, player=None, speak=None) -> str:
+def meeting_notes(parameters: dict, player=None) -> str:
     p = parameters or {}
     action = str(p.get("action") or "status").lower()
     if action == "start":
@@ -131,7 +133,7 @@ def meeting_notes(parameters: dict, player=None, speak=None) -> str:
         if not _rec:
             return "I am not recording."
         path, title = _finish()
-        threading.Thread(target=_write_up_and_tell, args=(path, title, player, speak), daemon=True).start()
+        threading.Thread(target=_write_up_and_tell, args=(path, title, player), daemon=True).start()
         return "Stopped and saved. I am writing up the notes and will say when they are ready."
     return "Unknown action. Use start, stop or status."
 

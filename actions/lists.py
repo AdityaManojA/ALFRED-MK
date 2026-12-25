@@ -7,7 +7,7 @@ from core import store
 def _items(raw) -> list[str]:
     if isinstance(raw, str):
         raw = [raw]
-    return [str(i).strip() for i in raw or [] if str(i).strip()]
+    return [str(i).strip() for i in raw or [] if i is not None and str(i).strip()]
 
 
 def _find(entries: list[dict], wanted: str) -> dict | None:
@@ -60,7 +60,7 @@ def lists(parameters: dict, player=None) -> str:
                     entries.append({"text": text, "done": False})
                 hit.append(text)
                 continue
-            entry = _find(entries, text)
+            entry = _find([e for e in entries if not e["done"]] if action == "done" else entries, text)
             if entry is None:
                 missed.append(text)
                 continue

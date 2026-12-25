@@ -138,6 +138,7 @@ from core.audio.gate import (
     get_audio_gate, GATE_TTS, GATE_MEDIA, GATE_RESOLVING,
 )
 from core.audio.stream import get_shared_audio_stream
+from actions.meeting_notes import is_recording as meeting_is_recording
 from core.net import install_transport_guard
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -946,7 +947,7 @@ class AlfredLive:
         self.ui.set_media_arbiter(self.media_arbiter)
         from core.registry import register
         from core.scheduler import SchedulerEngine
-        self.scheduler = SchedulerEngine(speak=self.speak, notify=self.ui.scheduler_event)
+        self.scheduler = SchedulerEngine(speak=self.announce, notify=self.ui.scheduler_event)
         register("scheduler_engine", self.scheduler)
         self.ui.set_scheduler(self.scheduler)
         self._asst_name     = "ALFRED"   # updated each session from config
@@ -1123,6 +1124,7 @@ class AlfredLive:
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
         self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
+        self.ui.announce = self.announce
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
 
         # ── Wake word ────────────────────────────────────────────────────────
@@ -1521,6 +1523,7 @@ class AlfredLive:
             return
 
         if self.session:
+            self._note_model_turn(True)     # so Stop also works before the first word arrives
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -1866,7 +1869,9 @@ class AlfredLive:
         """Stop ALFRED mid-speech: drain queued audio and open mic immediately."""
         _tlog("ALFRED", "halt", f"Interrupt source: {source} ({self._interrupt_context()})",
               getattr(self, "_dashboard", None))
-        self._interrupted = True
+        # Only a reply still being generated has a turn_complete coming to clear this.
+        # Set while idle, it swallowed the whole next reply.
+        self._interrupted = self._model_turn_in_flight()
         self._briefing_cancelled = True
         if hasattr(self, "_deliver_news_task") and self._deliver_news_task and not self._deliver_news_task.done():
             self._deliver_news_task.cancel()
@@ -2131,6 +2136,19 @@ class AlfredLive:
             return
         # Local TTS fallback when cloud session is inactive or local
         self._speak_local(text)
+
+    def announce(self, text: str) -> None:
+        """Say something that was not asked for just now (a timer, a reminder): waits until nobody is talking."""
+        if not (self._loop and self.session):
+            self._speak_local(text)
+            return
+
+        async def _say():
+            """Send it once idle; if that never happens, leave it in the log."""
+            if not await self._send_proactive_prompt(f"[ANNOUNCE] {text}"):
+                self.ui.write_log(f"SYS: {text}")
+
+        asyncio.run_coroutine_threadsafe(_say(), self._loop)
 
     def _speak_local(self, text: str) -> None:
         """Play speech through local core.tts engine without silent drop."""
@@ -2554,7 +2572,7 @@ class AlfredLive:
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
                 # He must not answer the meeting he is recording; the wake word brings him back.
-                if name == "meeting_notes" and args.get("action") == "start" and result.startswith("Recording"):
+                if name == "meeting_notes" and result.startswith("Recording. "):
                     asyncio.create_task(self._sleep_after_speaking("recording a meeting"))
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
@@ -2914,7 +2932,6 @@ class AlfredLive:
                             getattr(_sc, "model_turn", None) or getattr(_sc, "output_transcription", None))):
                         self._note_model_turn(True)        # until its turn_complete
                     if response.data:
-                        self._tts_last_data = time.monotonic()
                         if self._interrupted:
                             pass  # discard: interrupted
                         elif time.monotonic() < getattr(self, "_quiet_until", 0.0):
@@ -2926,6 +2943,7 @@ class AlfredLive:
                             # while avoiding queue starvation and excessive context switches.
                             # (24000 Hz × 2 bytes/sample × 0.10 s = 4800 bytes per slice)
                             _audio_data = response.data
+                            self._tts_last_data = time.monotonic()
                             if not getattr(self, "_tts_stream_active", False):
                                 self._tts_stream_active = True
                                 self._tts_stream_bytes = 0
@@ -4312,6 +4330,9 @@ class AlfredLive:
                             )
                             self._has_logged_online = True
                             self._has_logged_sleep = True
+                    elif meeting_is_recording():      # a reconnect must not wake him mid-meeting
+                        self._awake = False
+                        self.ui.set_state("SLEEPING")
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")

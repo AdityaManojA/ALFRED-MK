@@ -23,6 +23,8 @@ def evaluate(expression: str) -> float:
     text = expression.replace("^", "**").replace("×", "*").replace("÷", "/").replace("−", "-")
     if not re.search(r"min|max|round|log", text, re.I):      # there a comma separates arguments
         text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    # "200 + 10%" means ten percent of the 200, as on any pocket calculator.
+    text = re.sub(r"^(.+?)\s*([+-])\s*(\d+(?:\.\d+)?)\s*%\s*$", r"(\1)*(1\2\3/100)", text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\b", r"(\1/100)*", text, flags=re.I)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\w(.])", r"(\1/100)", text)
 

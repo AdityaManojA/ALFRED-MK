@@ -16,7 +16,7 @@ def spoken(seconds: float) -> str:
     return " ".join(f"{n} {unit}{'' if n == 1 else 's'}" for n, unit in parts if n) or "0 seconds"
 
 
-def timer(parameters: dict, player=None, speak=None) -> str:
+def timer(parameters: dict, player=None) -> str:
     p = parameters or {}
     action = str(p.get("action") or "start").lower()
     label = str(p.get("label") or "").strip().lower()
@@ -42,8 +42,7 @@ def timer(parameters: dict, player=None, speak=None) -> str:
                     del _timers[key]
                 if player:
                     player.show_toast(f"Time's up: {key}")
-                if speak:
-                    speak(f"[TIMER] The user's '{key}' ({spoken(seconds)}) has just finished. Tell them in one short sentence.")
+                    player.announce(f"The {key} timer is finished." if label else "The timer is finished.")
 
             t = threading.Timer(seconds, ring)
             t.daemon = True
@@ -52,11 +51,13 @@ def timer(parameters: dict, player=None, speak=None) -> str:
         return f"Started '{key}' for {spoken(seconds)}."
 
     if action == "cancel":
+        every = label == "all" or str(p.get("all", "")).lower() == "true"
+        label = "" if label == "all" else label
         with _lock:
             keys = [k for k in _timers if not label or label in k]
             if not keys:
                 return "No such timer is running."
-            if len(keys) > 1 and label not in keys and label != "all" and not p.get("all"):
+            if len(keys) > 1 and label not in keys and not every:
                 return f"Several are running: {', '.join(keys)}. Which one?"
             for k in ([label] if label in keys else keys):
                 _timers.pop(k)[0].cancel()
