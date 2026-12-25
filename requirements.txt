@@ -27,6 +27,7 @@ faster-whisper>=1.0,<2
 
 # ── Web search & browser control ──────────────────────────────────────────────
 requests>=2.31,<3
+tzdata; platform_system == "Windows"   # world_clock: Windows has no time zone list of its own
 beautifulsoup4>=4.12,<5
 playwright>=1.40,<2
 

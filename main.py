@@ -1210,6 +1210,35 @@ class AlfredLive:
             self._has_logged_wake = True
         _tlog("ALFRED", "wake", f"Awake ({reason})", getattr(self, "_dashboard", None))
 
+    async def _sleep_after_speaking(self, reason: str = "voice command") -> None:
+        """Wait for any spoken confirmation to start and finish, drain the wake detector, then sleep."""
+        # Phase 1: Wait up to 3.0s for TTS speech to begin playing if incoming
+        start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
+        for _ in range(start_iters):
+            if getattr(self, "_is_speaking", False) or (
+                hasattr(self, "audio_in_queue") and not self.audio_in_queue.empty()
+            ):
+                break
+            await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
+        # Phase 2: If speaking, wait for playback to finish
+        finish_iters = int(VOICE_SLEEP_WAIT_TTS_FINISH_MAX_S / VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
+        for _ in range(finish_iters):
+            if not getattr(self, "_is_speaking", False) and (
+                not hasattr(self, "audio_in_queue") or self.audio_in_queue.empty()
+            ):
+                break
+            await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
+        await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
+        # Drain any TTS echo that queued during the wait before
+        # committing to sleep, so stale model state is discarded.
+        det = getattr(self, "_wake_detector", None)
+        if det is not None:
+            try:
+                det._drain()
+            except Exception:
+                pass
+        self.sleep(reason=reason)
+
     def sleep(self, reason: str = "timeout") -> None:
         """Enter the sleeping state: stop speaking, show SLEEPING and log the reason.
         Ensures and resets the wake-word detector with an echo holdoff, then trims
@@ -2504,35 +2533,7 @@ class AlfredLive:
                     await self._dashboard.broadcast({"type": "clear_chat"})
             elif name in ("go_to_sleep", "sleep", "sleep_mode"):
                 self.ui.write_log("SYS: Sleep requested via voice directive.")
-                async def _do_voice_sleep():
-                    """Wait for any spoken confirmation to start and finish, drain the wake detector, then sleep."""
-                    # Phase 1: Wait up to 3.0s for TTS speech to begin playing if incoming
-                    start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
-                    for _ in range(start_iters):
-                        if getattr(self, "_is_speaking", False) or (
-                            hasattr(self, "audio_in_queue") and not self.audio_in_queue.empty()
-                        ):
-                            break
-                        await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
-                    # Phase 2: If speaking, wait for playback to finish
-                    finish_iters = int(VOICE_SLEEP_WAIT_TTS_FINISH_MAX_S / VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
-                    for _ in range(finish_iters):
-                        if not getattr(self, "_is_speaking", False) and (
-                            not hasattr(self, "audio_in_queue") or self.audio_in_queue.empty()
-                        ):
-                            break
-                        await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
-                    await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
-                    # Drain any TTS echo that queued during the wait before
-                    # committing to sleep, so stale model state is discarded.
-                    det = getattr(self, "_wake_detector", None)
-                    if det is not None:
-                        try:
-                            det._drain()
-                        except Exception:
-                            pass
-                    self.sleep(reason="voice command")
-                asyncio.create_task(_do_voice_sleep())
+                asyncio.create_task(self._sleep_after_speaking())
                 result = "Going to sleep now, sir. Call me when you need me."
 
             elif name in ("shutdown_alfred", "shutdown_jarvis"):
@@ -2552,6 +2553,9 @@ class AlfredLive:
                         "response": None, "session_memory": None}
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
+                # He must not answer the meeting he is recording; the wake word brings him back.
+                if name == "meeting_notes" and args.get("action") == "start" and result.startswith("Recording"):
+                    asyncio.create_task(self._sleep_after_speaking("recording a meeting"))
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
                         and not r.startswith("No results")

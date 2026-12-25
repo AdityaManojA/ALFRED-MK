@@ -38,6 +38,7 @@ _CORE: list[tuple[str, str]] = [
 # Windows-only (pywinauto, pycaw, win10toast, comtypes)
 _WINDOWS: list[tuple[str, str]] = [
     ("comtypes",   "comtypes"),
+    ("tzdata",     "tzdata"),
     ("pycaw",      "pycaw"),
     ("win10toast", "win10toast"),
     ("pywinauto",  "pywinauto"),
