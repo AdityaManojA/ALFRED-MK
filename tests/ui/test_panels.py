@@ -58,3 +58,16 @@ def test_the_grey_frosted_look_is_the_default(monkeypatch):
     assert ui.DEFAULT_UI_COLOR == "grayscale" and ui._frost_enabled()
     monkeypatch.setattr(ui, "_read_full_config", lambda: {"ui_frosted": False})
     assert not ui._frost_enabled()
+
+
+def test_image_from_a_tool_thread_opens_on_the_gui_thread(win, monkeypatch):
+    import threading
+    a, w, app = win
+    seen = []
+    monkeypatch.setattr(w, "show_image_deck", lambda *a: seen.append((threading.current_thread(), a)))
+    worker = threading.Thread(target=a.show_image_deck, args=("x.png", "X"))
+    worker.start()
+    worker.join()
+    assert not seen
+    app.processEvents()
+    assert seen == [(threading.main_thread(), ("x.png", "X"))]

@@ -9,7 +9,7 @@ from core import store
 def snippets(parameters: dict, player=None) -> str:
     p = parameters or {}
     action = str(p.get("action") or "list").lower()
-    title = str(p.get("title") or "").strip().lower()
+    title = str(p.get("title") or "").replace("_", " ").strip().lower()
     data = store.load("snippets", {})
 
     if action == "list":

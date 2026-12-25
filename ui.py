@@ -11775,7 +11775,8 @@ class AlfredUI:
             self._win.set_audio_status(status)
 
     def show_image_deck(self, path: str, caption: str = "") -> None:
-        self._win.show_image_deck(path, caption)
+        """Thread-safe: opening a window off the GUI thread ends the whole app on macOS."""
+        run_on_gui_thread(self._win.show_image_deck, path, caption)
 
     def set_state(self, state: str):
         try:

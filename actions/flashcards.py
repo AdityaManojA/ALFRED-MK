@@ -22,8 +22,9 @@ def flashcards(parameters: dict) -> str:
         cards = [{"q": str(c.get("question") or "").strip(), "a": str(c.get("answer") or "").strip(), "box": 0, "due": today}
                  for c in p.get("cards") or [] if isinstance(c, dict)]
         cards = [c for c in cards if c["q"] and c["a"]]
-        if not deck or not cards:
-            return "I need the deck's name and at least one card with a question and an answer."
+        if not cards:
+            return "I need at least one card with a question and an answer."
+        deck = deck or "general"
 
         def edit(d):
             have = d.setdefault(deck, [])
@@ -79,7 +80,7 @@ TOOL = {
     ),
     "parameters": {"type": "OBJECT", "properties": {
         "action": {"type": "STRING", "description": "add | quiz | answer | decks | remove"},
-        "deck": {"type": "STRING", "description": "e.g. 'french revolution'."},
+        "deck": {"type": "STRING", "description": "The subject, e.g. 'french revolution'. Always give it with add."},
         "cards": {"type": "ARRAY", "description": "add: the cards.", "items": {"type": "OBJECT", "properties": {
             "question": {"type": "STRING"}, "answer": {"type": "STRING"}}, "required": ["question", "answer"]}},
         "question": {"type": "STRING", "description": "answer: the question that was asked, word for word."},

@@ -66,6 +66,15 @@ class TestThreadSafety(unittest.TestCase):
         self.assertEqual(len(error_raised), 1)
         self.assertIn("must be called on Qt GUI thread", str(error_raised[0]))
 
+    def test_call_from_a_plain_thread_runs_on_the_gui_thread(self):
+        ran = []
+        t = threading.Thread(target=run_on_gui_thread, args=(lambda: ran.append(threading.current_thread()),))
+        t.start()
+        t.join()
+        self.assertEqual(ran, [])
+        _APP.processEvents()
+        self.assertEqual(ran, [threading.main_thread()])
+
     def test_gui_thread_only_decorator(self):
         executed = []
 
