@@ -1,8 +1,8 @@
-# ALFRED Mark X
+# ALFRED Mark IX
 
-**Version 10, Echo Dot edition** | Windows | by Aditya Manoj
+**Desktop edition** | macOS, Windows and Linux | by Aditya Manoj
 
-[![Version 10](https://img.shields.io/badge/Build-Mark%20X%20(Version%2010)-555555.svg?logo=windows&logoColor=white)](https://github.com/AdityaManojA/ALFRED-MK-X)
+[![Mark IX](https://img.shields.io/badge/Build-Mark%20IX%20(desktop)-555555.svg)](https://github.com/AdityaManojA/ALFRED-MK)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12%20(recommended)-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![AI Backend](https://img.shields.io/badge/AI-Gemini%203.1%20Flash%20Live%20%7C%20Local%20Ollama-8E75B2.svg?logo=google&logoColor=white)](https://ai.google.dev/)
 [![Local LLMs](https://img.shields.io/badge/Local%20LLM-Ollama%20%7C%20LM%20Studio%20%7C%20vLLM-orange.svg)](https://ollama.com)
@@ -10,22 +10,20 @@
 [![Mobile remote](https://img.shields.io/badge/Mobile-AES--256%20dashboard%20(iOS%2FAndroid)-555555.svg)](https://github.com/AdityaManojA/ALFRED-MK-X)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 
-ALFRED is a voice assistant for the Windows desktop, built on Gemini Live. It listens, sees
-your screen, and controls the computer: files, apps, volume, windows, music, video, reminders,
-web search, memory, and an encrypted phone remote. Mark X makes an **Amazon Echo Dot (2nd
-gen)** its microphone and speaker. Say "Alfred, ..." anywhere in the room: the Dot hears you,
-ALFRED answers through the Dot's speaker, and the PC stays silent.
+ALFRED is a voice assistant for the desktop, built on Gemini Live. It listens, sees your screen,
+and controls the computer: files, apps, volume, windows, music, video, reminders, web search,
+memory, and an encrypted phone remote.
 
-Mark X is the Echo build. Mark IX is the desktop build, for anyone without an Echo:
-[ALFRED-MK](https://github.com/AdityaManojA/ALFRED-MK). Everything Mark IX does is still in
-Mark X and is documented below.
+Mark IX is the desktop build and uses this computer's microphone and speakers. The build that
+talks through an Amazon Echo Dot is Mark X:
+[ALFRED-MK-X](https://github.com/AdityaManojA/ALFRED-MK-X).
 
 <p align="center">
-  <img src="docs/screenshots/mark-x-main.png" alt="ALFRED Mark X main window" width="92%">
+  <img src="docs/screenshots/mark-ix-main.png" alt="ALFRED Mark IX main window" width="92%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/mark-x-chat.png" alt="ALFRED Mark X passing a question to Claude" width="92%">
+  <img src="docs/screenshots/mark-ix-panels.png" alt="ALFRED Mark IX with the conversation and system panels open" width="92%">
 </p>
 
 <p align="center">
@@ -41,59 +39,44 @@ Mark X and is documented below.
 
 ## Table of contents
 
-1. [What's new in Mark X](#whats-new-in-mark-x)
-2. [How the Echo link works](#how-the-echo-link-works)
+1. [What's new](#whats-new)
+2. [Everyday tools](#everyday-tools)
 3. [Quick start](#quick-start)
-4. [Echo Dot setup](#echo-dot-setup)
-5. [Gemini key setup](#gemini-key-setup)
-6. [Ask Claude](#ask-claude)
-7. [Settings](#settings)
-8. [Example commands](#example-commands)
-9. [Voice command codex](#voice-command-codex)
-10. [Vision and screen grounding](#vision-and-screen-grounding)
-11. [Desktop automation](#desktop-automation)
-12. [Spotify](#spotify)
-13. [Media and HUD video](#media-and-hud-video)
-14. [Sentry mode](#sentry-mode)
-15. [Memory and briefings](#memory-and-briefings)
-16. [Mobile remote](#mobile-remote)
-17. [Themes and interface](#themes-and-interface)
-18. [Protocol engine](#protocol-engine)
-19. [Process watchdog](#process-watchdog)
-20. [Audio, ducking and performance](#audio-ducking-and-performance)
-21. [Local and air-gapped mode](#local-and-air-gapped-mode)
-22. [Wake word and speaker verification](#wake-word-and-speaker-verification)
-23. [Security and privacy](#security-and-privacy)
-24. [How it differs](#how-it-differs)
-25. [Architecture](#architecture)
-26. [Configuration reference and hotkeys](#configuration-reference-and-hotkeys)
-27. [Knowledge graph](#knowledge-graph)
-28. [Troubleshooting](#troubleshooting)
-29. [Author and licence](#author-and-licence)
+4. [Gemini key setup](#gemini-key-setup)
+5. [Ask Claude](#ask-claude)
+6. [Settings](#settings)
+7. [Example commands](#example-commands)
+8. [Voice command codex](#voice-command-codex)
+9. [Vision and screen grounding](#vision-and-screen-grounding)
+10. [Desktop automation](#desktop-automation)
+11. [Spotify](#spotify)
+12. [Media and HUD video](#media-and-hud-video)
+13. [Sentry mode](#sentry-mode)
+14. [Memory and briefings](#memory-and-briefings)
+15. [Mobile remote](#mobile-remote)
+16. [Themes and interface](#themes-and-interface)
+17. [Protocol engine](#protocol-engine)
+18. [Process watchdog](#process-watchdog)
+19. [Audio, ducking and performance](#audio-ducking-and-performance)
+20. [Local and air-gapped mode](#local-and-air-gapped-mode)
+21. [Wake word and speaker verification](#wake-word-and-speaker-verification)
+22. [Security and privacy](#security-and-privacy)
+23. [How it differs](#how-it-differs)
+24. [Architecture](#architecture)
+25. [Configuration reference and hotkeys](#configuration-reference-and-hotkeys)
+26. [Knowledge graph](#knowledge-graph)
+27. [Troubleshooting](#troubleshooting)
+28. [Author and licence](#author-and-licence)
 
 ---
 
-## What's new in Mark X
+## What's new
 
-### Echo Dot connectivity
-
-- `tools/echo_bridge.py` links the Dot and ALFRED over your LAN. The Dot streams its mic to the
-  bridge, and the bridge plays ALFRED's replies on the Dot.
-- "Alfred" is the wake word. The bridge runs ALFRED's own wake word model on the Dot's audio,
-  then has Whisper check that the word really was "Alfred", so the Dot doesn't wake on TV,
-  music or its own replies.
-- Follow-up questions: for 7 s after a reply you can just keep talking, no wake word. This is
-  skipped while another app plays sound, so music doesn't trigger it.
-- Cutting in: while ALFRED speaks on the Dot, say "Alfred" and the reply stops; what you say
-  next is the question. Needs hassmic in duplex mode (`-D`, see [Echo Dot setup](#echo-dot-setup)),
-  otherwise the Dot's mic is closed while it speaks. Duplex is off by default: on a Dot 2 it
-  turned the voice down so far that "Alfred" was rarely heard.
-- Typed questions are answered on the Dot too.
-- If the Dot is muted or unplugged mid-question, ALFRED drops that question instead of
-  answering a fragment later.
-- With `"pc_mic": false` the PC mic is never opened while the Dot is the microphone. The mic
-  button reads **PC mic off**. ALFRED only hears you through the Dot, or when you type.
-- The bridge reconnects by itself when the Dot restarts or drops off the Wi-Fi.
+- Ten [everyday tools](#everyday-tools), from timers to meeting notes.
+- The grey frosted-glass window is the default. Panels dim what is behind them and close with
+  `Esc`, notices are visible without the chat open, and a narrow window keeps only one side panel.
+- Reminders and plugins can be opened from **Controls**.
+- ALFRED no longer interrupts himself or answers sound that is seconds old.
 
 ### Ask Claude by voice
 
@@ -112,40 +95,30 @@ Mark X and is documented below.
 - Other apps' volume dips only while ALFRED speaks, and is put back even if ALFRED is killed
   mid-sentence. Your music is never paused or muted unless you set `suppress_other_media`.
 - "How's the system?" reports ALFRED's own CPU and RAM use.
-- The TRON background music from Mark IX is removed, along with its voice commands.
 
 ### Desktop
 
 - Grayscale frosted glass window, one taskbar entry, rounded controls, and Plus Jakarta Sans
   throughout (bundled in `assets/fonts`, OFL licence).
-- One launcher starts ALFRED and the bridge with no console windows, and can run at sign-in.
-- Lighter: the bridge uses about 125 MB of RAM and 16 % of one core; ALFRED about 60 MB.
 
 ---
 
-## How the Echo link works
+## Everyday tools
 
-```
-"Alfred, ..." → Echo Dot (hassmic, Wyoming) → tools/echo_bridge.py → ALFRED → Gemini Live
-                    Echo speaker ◄──────────────── reply ◄────────────────────┘
-```
+| Tool | Say, for example | Notes |
+|---|---|---|
+| Lists | *"Add milk to my shopping list"* | Any number of lists. *"Undo"* works |
+| Timers, stopwatch | *"Pasta timer, nine minutes"* | Several at once. They end when ALFRED closes; use a reminder for anything that must not |
+| Calculator, units | *"18 % of 2,450"*, *"six feet in cm"* | Worked out exactly, not guessed by the model |
+| Currency | *"200 dirhams in rupees"* | Daily mid-market rates from [open.er-api.com](https://www.exchangerate-api.com), no key |
+| World clock | *"What is 6 pm here in London?"* | |
+| Meeting notes | *"Take notes of this meeting"* ... *"Alfred, stop the recording"* | ALFRED sleeps while recording. Audio, transcript, summary, decisions and to-dos go to `Documents/Alfred Meetings`. The audio is sent to Gemini to be transcribed. Tell the others they are being recorded |
+| Expenses | *"I spent 350 on lunch"*, *"how much this month?"* | Totals by category and currency |
+| Habits | *"I did my workout"* | Streaks |
+| Search in documents | *"Which document mentions the deposit?"* | Uses Spotlight on macOS; plain text files elsewhere |
+| Evening review | *"How was my day?"* | To-dos, habits, spending and tomorrow |
 
-1. The Dot runs [hassmic](https://github.com/jeffc/hassmic) in Wyoming mode (port 16700) and
-   streams its microphone to the bridge all the time.
-2. The bridge runs ALFRED's wake word model on that stream. Each candidate must also be heard
-   as "Alfred" by Whisper. This replaces the speaker check used on the PC mic, because the
-   model's threshold, tuned loose for the PC mic, woke the Dot on its own replies.
-3. After the wake word, the bridge finds the end of the question by sound level (0.8 s quiet,
-   10 s cap), stops the Dot's mic, and sends the audio to ALFRED's `/ws/audio` endpoint over
-   the pairing token you create in [Echo Dot setup](#echo-dot-setup).
-4. ALFRED sends it to Gemini Live. The reply audio goes back through the bridge and plays on
-   the Dot. With `"pc_speaker": false` the PC speakers stay quiet.
-5. For 7 s after a reply, speech at 4x the room's level for 0.4 s starts the next question
-   without "Alfred". A reply that starts while you are still talking is dropped.
-
-A few consequences of using the Home Assistant wake word engine on the Dot: the Dot's mic
-streams to the PC all the time (about 256 kbit/s on the LAN), "Alexa" no longer wakes it, and
-"Alexa, stop" is gone. Pick Amazon's engine again to go back.
+Lists, expenses and habits are kept in `~/.alfred` on this computer.
 
 ---
 
@@ -153,17 +126,13 @@ streams to the PC all the time (about 256 kbit/s on the LAN), "Alexa" no longer 
 
 ### Prerequisites
 
-- **Operating system**: Windows 10 or 11, or macOS. Linux is supported for the desktop
-  build below. **The Echo bridge and the launcher run on Windows and macOS** (macOS: see
-  [ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md)).
+- **Operating system**: macOS, Windows 10 or 11, or Linux.
 - **Python**: 3.12.x recommended. 3.11 also works. 3.13 is not recommended, because of
   binary wheel and C-extension problems with PyAudio, PyQt6 and PyAutoGUI.
-- **Hardware**: standard microphone and speakers (or an Echo Dot, see below). No dedicated GPU
+- **Hardware**: standard microphone and speakers. No dedicated GPU
   is needed; the GUI uses software rendering.
 - **Intelligence backend**: a free Gemini API key from [Google AI Studio](https://aistudio.google.com/),
   or local Ollama / LM Studio (see [Local and air-gapped mode](#local-and-air-gapped-mode)).
-- **For the Echo link**: an Echo Dot 2nd gen running hassmic in Wyoming mode, on the same
-  network as the PC.
 - **Optional**: [Claude Code](https://claude.com/claude-code), signed in with a Claude Pro,
   Max, Team or Enterprise plan, for [Ask Claude](#ask-claude).
 
@@ -171,8 +140,8 @@ streams to the PC all the time (about 256 kbit/s on the LAN), "Alexa" no longer 
 
 ```powershell
 # 1. Clone the repository and install dependencies
-git clone https://github.com/AdityaManojA/ALFRED-MK-X.git
-cd ALFRED-MK-X
+git clone https://github.com/AdityaManojA/ALFRED-MK.git
+cd ALFRED-MK
 python setup.py          # or: pip install -r requirements.txt
 
 # 2. Launch ALFRED
@@ -181,8 +150,7 @@ python main.py
 
 On first launch ALFRED shows the System Initialisation overlay, where you set the operator
 callsign and assistant name, and choose Gemini Live, local Ollama, LM Studio or OpenRouter.
-Then continue with [Gemini key setup](#gemini-key-setup) and, for the Echo,
-[Echo Dot setup](#echo-dot-setup).
+Then continue with [Gemini key setup](#gemini-key-setup).
 
 ### macOS (Apple Silicon or Intel)
 
@@ -192,8 +160,8 @@ Then continue with [Gemini key setup](#gemini-key-setup) and, for the Echo,
 #    Optional, for audio/video conversion: brew install ffmpeg
 
 # 2. Clone the repository
-git clone https://github.com/AdityaManojA/ALFRED-MK-X.git
-cd ALFRED-MK-X
+git clone https://github.com/AdityaManojA/ALFRED-MK.git
+cd ALFRED-MK
 
 # 3. Set up once (creates .venv and installs the packages), then launch ALFRED
 ./run_macos.command
@@ -206,8 +174,8 @@ cd ALFRED-MK-X
 sudo apt install -y python3-pyqt6 python3-tk yt-dlp ffmpeg gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav xdotool wmctrl playerctl libportaudio2 maim
 
 # 2. Clone and launch
-git clone https://github.com/AdityaManojA/ALFRED-MK-X.git
-cd ALFRED-MK-X
+git clone https://github.com/AdityaManojA/ALFRED-MK.git
+cd ALFRED-MK
 pip install -r requirements.txt
 python main.py
 ```
@@ -226,107 +194,6 @@ and [`docs/crossplatform/VERIFY.md`](docs/crossplatform/VERIFY.md).
   render without clipping above Qt widgets.
 - Phased technical notes are in `docs/crossplatform/PHASE_0_NOTES.md` through
   `PHASE_5_NOTES.md`.
-
----
-
-## Echo Dot setup
-
-You need an Echo Dot 2nd gen running [hassmic](https://github.com/jeffc/hassmic) in Wyoming
-mode (`PROTO=wyoming`). This means replacing the Dot's Amazon software; follow the hassmic
-project's instructions for your Dot.
-
-**1. Install and start ALFRED once**, to enter your Gemini key:
-
-```powershell
-pip install -r requirements.txt
-python main.py
-```
-
-**2. Pair the bridge, once.** In ALFRED press **Remote Control** and note the 6-character
-key under the QR code. In a second PowerShell window:
-
-```powershell
-python tools\echo_bridge.py --alfred https://127.0.0.1:8000 --pair KEY
-```
-
-It says `Paired with ALFRED`. The token is kept in `%USERPROFILE%\.alfred_echo_bridge.json`.
-If you have no certificates, pair with `--alfred http://127.0.0.1:8000` instead.
-
-**3. Set the Dot's wake word engine.** On the Dot's hassmic page (`http://<echo-ip>:28931/`),
-press **Ask the Echo**, then press the Dot's action button (the one with the dot) within a
-minute. Under **Wake word > Engine > Wake word engine**, pick **Home Assistant**. The Dot
-restarts its voice satellite for a few seconds. Now the Dot streams to the bridge and ALFRED
-does the wake word.
-
-**4. Make the Dot ALFRED's only mic and speaker.** In `config\api_keys.json` add:
-
-```json
-"pc_mic": false,
-"pc_speaker": false
-```
-
-With `pc_mic` false, ALFRED does not load its own wake word engine (about 1 GB of models) and
-the PC mic is never opened.
-
-**5. Start both, from now on with one command.** On Windows:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\start_alfred_echo.ps1 -Echo <echo-ip>
-```
-
-On macOS or Linux:
-
-```bash
-tools/start_alfred_echo.sh --echo <echo-ip>
-tools/start_alfred_echo.sh --echo <echo-ip> --install    # and at every sign-in
-tools/start_alfred_echo.sh --uninstall                   # stop starting at sign-in
-```
-
-On a Mac, `--install` adds a LaunchAgent (`~/Library/LaunchAgents/com.alfred.mark-x.plist`);
-on Linux, an autostart entry. The first time ALFRED runs, macOS asks to allow the microphone
-(only needed if you leave `pc_mic` on) and, for screen and app control, Accessibility and
-Screen Recording, in System Settings > Privacy & Security.
-
-The launcher stops old copies, starts ALFRED under `pythonw` (no console window) and the
-bridge hidden. Logs go to `logs\`.
-
-To start at sign-in on Windows, point a Task Scheduler task at the same command. A task named
-**ALFRED with Echo** that runs `tools\start_alfred_echo.ps1` 30 s after sign-in works well:
-
-```powershell
-Start-ScheduledTask -TaskName "ALFRED with Echo"        # run it by hand
-Unregister-ScheduledTask -TaskName "ALFRED with Echo"   # remove it
-```
-
-Then say: "Alfred, what's the time in London?"
-
-**6. Optional, not recommended: let yourself cut in.** On a Dot 2, duplex mode's echo
-cancelling made "Alfred" too faint to be heard most of the time; leave it off unless your Dot
-still wakes reliably with it. To stop ALFRED mid-reply by talking over it, the Dot's
-mic must stay open while it speaks: hassmic's duplex mode. On the Dot's hassmic page turn on
-adb (it asks for the action button again), then from a PC with
-[Android platform-tools](https://developer.android.com/tools/releases/platform-tools):
-
-```powershell
-adb connect <echo-ip>
-adb shell "sed -i 's/^ARGS=\"/ARGS=\"-D /' /data/local/hassmic/hassmic.conf"
-adb reboot
-```
-
-To turn it off again, remove the `-D ` from that line the same way and reboot.
-
-To run the bridge by hand instead of the launcher, with ALFRED already running:
-
-```powershell
-python -u tools\echo_bridge.py --echo <echo-ip> --wake alfred --follow-up 7
-```
-
-Add `-v` for more detail. You should see `Connected to the Echo`, then for each question
-`Wake word: listening`, `ALFRED answers` and `Reply played`.
-
-More on the bridge, including the list of fixes made while testing it live, is in
-[ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md). For macOS, see
-[ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md).
 
 ---
 
@@ -408,8 +275,6 @@ All in `config\api_keys.json`; every key is optional.
 
 | Key | Default | What it does |
 |---|---|---|
-| `pc_mic` | `true` | `false`: ALFRED never opens the PC mic; it hears only the Dot |
-| `pc_speaker` | `true` | `false`: ALFRED's voice plays only on the Dot |
 | `morning_brief_enabled` | `false` | A briefing at every launch |
 | `proactive_checkins` | `false` | Unprompted check-ins after a silence |
 | `system_alerts` | `false` | Spoken CPU/RAM alerts |
@@ -845,7 +710,7 @@ in the [codex](#sentry-commands).
   `http://` or `https://` as needed. `RemoteKeyOverlay` has clickable links and an
   **OPEN IN BROWSER** button.
 - **WebAudio**: `/ws/audio` carries browser voice I/O, with separate queues for the phone mic
-  and WebSocket audio. The Echo bridge uses the same endpoint.
+  and WebSocket audio.
 - **Telemetry log tags**: `[phone]`, `[control]`, `[screen]`, `[camera]`, `[out]`, `[warn]`,
   `[error]`, `[mic]`, `[speaker]`, `[listen]`, `[link]`, `[online]`, `[halt]`, `[brief]`,
   `[monitor]`, `[proactive]`.
@@ -860,7 +725,7 @@ in the [codex](#sentry-commands).
   <img src="Screenies/Reconfigure_settings.png" alt="Reconfigure settings panel" width="80%">
 </p>
 
-### Mark X look
+### Default look
 
 The default theme is grayscale (`"ui_color": "grayscale"`, defined in
 `core/ui/themes/catalog.py`), set in Plus Jakarta Sans (`assets/fonts`, OFL licence). With
@@ -989,9 +854,6 @@ still appear.
 | Push-to-talk | Hold `Ctrl+Space`. The hardware mic is shut off when idle. Polled at 30 Hz through Windows raw virtual-key polling |
 | Echo guard | Output-latency-calibrated echo cancellation (`_out_latency + _TAIL_MARGIN`) drops ALFRED's own voice tail so the mic doesn't trigger on it |
 
-With `"pc_mic": false` the PC mic is never opened, and the push-to-talk and echo guard paths
-are not used for the Echo.
-
 ### Ducking
 
 - `core/audio_ducker.py` talks to OS audio session managers (`pycaw` on Windows, `pulsectl` on
@@ -1038,10 +900,6 @@ are not used for the Echo.
   a `QPoint` namespace issue in the HUD volume popup was fixed.
 - **Shutdown safety**: `shutdown_jarvis` requires `confirmation=True`, so music, lyrics or
   ambient voice can't close ALFRED by accident. ALFRED says no goodbye on close.
-- **Echo path**: the bridge runs with one math thread per library, and Whisper's Intel MKL
-  backend is turned off (`CT2_USE_MKL=0`), which cut the bridge's committed memory
-  substantially. Only the wake model's candidates are checked by Whisper, not every burst of
-  speech in the room.
 
 ---
 
@@ -1049,7 +907,6 @@ are not used for the Echo.
 
 ALFRED can use Google's **Gemini 3.1 Flash Live API** (cloud WebSocket) or local open-weight
 models (Ollama, LM Studio, vLLM, Jan, LocalAI or llama.cpp), switched by configuration alone.
-The Echo link is documented and tested with Gemini Live.
 
 | Feature | Gemini 3.1 Flash Live | Local (Ollama / vLLM / LM Studio) |
 |---|---|---|
@@ -1101,7 +958,7 @@ python -m vllm.entrypoints.openai.api_server --model Qwen/Qwen2.5-7B-Instruct --
     "llm_model": "llama3.2",
     "assistant_name": "ALFRED",
     "user_name": "Master Wayne",
-    "ui_color": "#e5a93b",
+    "ui_color": "grayscale",
     "voice_name": "Charon",
     "wake_word_enabled": true,
     "push_to_talk_enabled": true
@@ -1161,11 +1018,6 @@ is found.
 ---
 
 ## Wake word and speaker verification
-
-This section covers the PC-microphone wake path. On the Echo, the bridge runs the same wake
-word model on the Dot's stream and confirms the word with Whisper instead of a speaker check
-(see [How the Echo link works](#how-the-echo-link-works)). With `"pc_mic": false`, ALFRED does
-not load its own wake word engine.
 
 The design adapts published work from Apple Machine Learning Research, run entirely on-device
 with no cloud verification:
@@ -1367,10 +1219,10 @@ py tools/train_wakeword.py --download --force
 ALFRED has no server of its own. In the default cloud mode it talks to these services from your
 computer, using your keys:
 
-- **Your voice**: the wake word is detected on your computer. Through the Echo, only your question
-  (after "Alfred", or a follow-up within 7 s) goes to Google's Gemini Live. With the PC mic on,
-  speech goes to Gemini whenever ALFRED is awake; if the wake word is off, that is all the time he
-  is not muted. Push-to-talk limits it to while you hold the key.
+- **Your voice**: the wake word is detected on your computer. Speech goes to Gemini
+  whenever ALFRED is awake; if the wake word is off, that is all the time he is not muted.
+  Push-to-talk limits it to while you hold the key. A meeting you ask him to record is sent to be
+  transcribed.
 - **Your screen, camera and files**: a picture or a file's text goes to Gemini when a request needs
   it, for example *"what's on my screen"* or *"summarise this PDF"*.
 - **Connected services**: Spotify, Gmail, web search, weather and so on get what your request needs.
@@ -1382,8 +1234,8 @@ What Google keeps, and for how long, is set by the
 Kept on your computer, in ALFRED's folder, until you delete it:
 
 - `memory/long_term.json`: what ALFRED remembers, and short summaries of past conversations.
-- `data/echo_requests/`: recordings of the last 10 questions asked through the Echo.
-- `data/echo_wake_rejects/`: the last 20 sounds that were nearly taken for "Alfred".
+- `~/.alfred/`: your lists, expenses, habits and calendar. `Documents/Alfred Meetings`: recordings
+  and notes.
 - `logs/`: on a Mac, or with the start script, what was said and done, as text.
 
 ### Sentry privacy rules
@@ -1423,8 +1275,6 @@ ALFRED treats privacy in Sentry mode as a fixed rule, not a toggle:
 - **Undo stack**: *"Undo"*, *"revert that"* and *"put it back"* roll back file creations,
   moves, renames, writes and settings changes (`core/undo.py`).
 - **Ask Claude**: limited to `claude_allowed_tools`.
-- **Echo link**: the bridge pairs with ALFRED through a token from the Remote Control key,
-  stored in `%USERPROFILE%\.alfred_echo_bridge.json`.
 - **Biometrics**: voice profiles stay local, see above.
 
 ---
@@ -1442,15 +1292,14 @@ ALFRED treats privacy in Sentry mode as a fixed rule, not a toggle:
   of a play/pause toggle, and call debouncing.
 - **Safety**: path guard, drive restrictions, confirmation gates, an undo stack and process
   shields.
-- **Echo Dot as a voice endpoint** (Mark X): a LAN bridge, wake word verified by Whisper,
-  follow-ups and cut-in, with the PC mic optionally off.
+
 
 ---
 
 ## Architecture
 
 ```
-ALFRED-MK-X/
+ALFRED-MK/
 ├── main.py                     # Main loop, Live WebSocket / local LLM router, audio, tool dispatcher
 ├── ui.py                       # PyQt6 HUD, audio visualizer, drawer settings
 ├── ui_overlay.py               # Minimal floating HUD widget
@@ -1543,8 +1392,6 @@ ALFRED-MK-X/
 │   ├── alfred_verifier.pkl     # Personal voice verifier (optional)
 │   └── omniparser_v2_quant.onnx
 ├── tools/
-│   ├── echo_bridge.py          # Echo Dot <-> ALFRED bridge
-│   ├── start_alfred_echo.ps1   # One-command launcher (ALFRED + bridge)
 │   ├── enroll_voice.py         # Voice profile enrollment CLI
 │   ├── record_training_samples.py   # Multi-speaker dataset recorder and packager
 │   ├── train_personal_verifier.py   # Personal voice verifier trainer
@@ -1572,7 +1419,7 @@ ALFRED-MK-X/
 │   ├── config_manager.py       # Settings management
 │   ├── graph_manager.py        # Knowledge graph mutation
 │   └── long_term.json          # Fact database
-├── tests/                      # Unit + integration + benchmarks (incl. echo_bridge_selfcheck.py)
+├── tests/                      # Unit + integration + benchmarks
 │   └── benchmarks/
 ├── logs/                       # Launcher logs
 ├── data/                       # focus_ledger.json, duck_state.json
@@ -1591,13 +1438,13 @@ Two infrastructure notes:
 
 ## Configuration reference and hotkeys
 
-`config/api_keys.json` (placeholders shown; see [Settings](#settings) for the Mark X keys):
+`config/api_keys.json` (placeholders shown; see [Settings](#settings) for the rest):
 
 ```json
 {
     "assistant_name": "ALFRED",
     "user_name": "Master Wayne",
-    "ui_color": "#e5a93b",
+    "ui_color": "grayscale",
     "voice_name": "Charon",
     "wake_word_enabled": false,
     "push_to_talk_enabled": true,
@@ -1615,8 +1462,6 @@ Two infrastructure notes:
     "spotify_market": "from_token"
 }
 ```
-
-In Mark X, `ui_color` defaults to `grayscale`; the `#e5a93b` value above is Mark IX's gold.
 
 ### Hotkeys
 
@@ -1647,30 +1492,6 @@ time of the Mark IX build it held 5,436 nodes and 11,125 relationships across 28
 
 ## Troubleshooting
 
-### Echo
-
-Run the bridge with `-v` for more detail.
-
-| What you see | Likely cause |
-|---|---|
-| `Echo link: ... refused; again in 5 s` | The Dot is still starting, or isn't on the Wi-Fi. Check that `<echo-ip>` answers `ping` |
-| `ALFRED: ... 4001` or `refused` | Pairing was lost: run the pairing step again with a new key |
-| `ALFRED: ... Connect call failed` | ALFRED isn't running, or its dashboard is off. The Dot plays its error sound |
-| `No answer after 12 s` | Gemini heard nothing it could answer. Speak right after the wake word |
-| Answer plays on the PC instead | `pc_speaker` is not `false` in `config\api_keys.json` |
-| `ALFRED: ... SSL` | No certificates: pair with `--alfred http://127.0.0.1:8000` |
-| The Dot doesn't react to "Alfred" | The Dot's wake word engine is still Amazon's. Set it to Home Assistant on the hassmic page, see [Echo Dot setup](#echo-dot-setup) |
-
-### Back to Home Assistant
-
-To put the Dot back to ESPHome (Home Assistant), with the Dot on USB, on Linux or anywhere
-with adb:
-
-```
-adb shell cp /data/local/hassmic/hassmic.conf.esphome /data/local/hassmic/hassmic.conf
-adb reboot
-```
-
 ### Frosted window shows no blur
 
 Turn on Windows **Settings > Personalization > Colors > Transparency effects**, and set
@@ -1681,14 +1502,13 @@ Turn on Windows **Settings > Personalization > Colors > Transparency effects**, 
 ## Author and licence
 
 - **Author**: Aditya Manoj
-- **Project**: ALFRED Mark X (Version 10, Echo Dot edition), [github.com/AdityaManojA/ALFRED-MK-X](https://github.com/AdityaManojA/ALFRED-MK-X)
-- **Mark IX**: [github.com/AdityaManojA/ALFRED-MK](https://github.com/AdityaManojA/ALFRED-MK)
-- **Licence**: [CC BY-NC 4.0](LICENSE), as Mark IX
+- **Project**: ALFRED Mark IX, [github.com/AdityaManojA/ALFRED-MK](https://github.com/AdityaManojA/ALFRED-MK)
+- **Echo Dot build**: [ALFRED-MK-X](https://github.com/AdityaManojA/ALFRED-MK-X)
+- **Licence**: [CC BY-NC 4.0](LICENSE)
   ([summary](https://creativecommons.org/licenses/by-nc/4.0/)). Plus Jakarta Sans: SIL Open
   Font Licence (`assets/fonts/OFL.txt`).
 
-More: [ECHO-BRIDGE-WINDOWS.md](ECHO-BRIDGE-WINDOWS.md) and [ECHO-BRIDGE-MAC.md](ECHO-BRIDGE-MAC.md)
-for the bridge's details, [MARK_IX_README.md](MARK_IX_README.md) for the original Mark IX readme.
+More: [MARK_IX_README.md](MARK_IX_README.md), the original Mark IX readme.
 
 <p align="center">
   <a href="https://buymeacoffee.com/adityamanoj" target="_blank">

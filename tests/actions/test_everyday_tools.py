@@ -117,6 +117,12 @@ def test_search_reads_inside_files(tmp_path, monkeypatch):
     out = search_documents.search_documents({"words": "deposit may", "folder": str(tmp_path)})
     assert "a.md" in out and "deposit.md" not in out
     assert "No document" in search_documents.search_documents({"words": "zebra", "folder": str(tmp_path)})
+    # Without a named folder, code projects are left out.
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "b.md").write_text("deposit may", encoding="utf-8")
+    monkeypatch.setattr(search_documents, "_resolve_path", lambda raw: tmp_path if raw == "documents" else tmp_path / "none")
+    out = search_documents.search_documents({"words": "deposit may"})
+    assert "a.md" in out and "b.md" not in out
 
 
 class _Mic:

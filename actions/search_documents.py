@@ -10,6 +10,8 @@ from pathlib import Path
 from actions.file_controller import _resolve_path
 from core.path_guard import is_safe_path
 
+_DOCS = {".pdf", ".doc", ".docx", ".pages", ".odt", ".rtf", ".txt", ".md", ".xls", ".xlsx", ".numbers", ".csv",
+         ".ppt", ".pptx", ".key", ".eml", ".epub", ".html"}
 _TEXT = {".txt", ".md", ".csv", ".json", ".html", ".py", ".js", ".ts", ".log", ".rtf", ".tex", ".yaml", ".yml"}
 _SKIP = {"node_modules", "__pycache__", "venv", "site-packages", "Library"}
 _LIMIT = 10
@@ -41,6 +43,15 @@ def _scan(words: str, folder: Path, seconds: float = 15) -> list[Path]:
     return hits
 
 
+def _in_code_project(path: Path, seen: dict[Path, bool]) -> bool:
+    for folder in path.parents:
+        if folder not in seen:
+            seen[folder] = (folder / ".git").exists()
+        if seen[folder]:
+            return True
+    return False
+
+
 def search_documents(parameters: dict, player=None) -> str:
     p = parameters or {}
     words = str(p.get("words") or "").strip()
@@ -64,8 +75,11 @@ def search_documents(parameters: dict, player=None) -> str:
         except OSError:
             return 0
 
+    # A folder the user named is searched whole; otherwise source code would bury the documents.
+    seen: dict[Path, bool] = {}
     keep = [f for f in dict.fromkeys(found)
-            if is_safe_path(f) and f.is_file() and not _SKIP.intersection(f.parts[len(Path.home().parts):])]
+            if (p.get("folder") or (f.suffix.lower() in _DOCS and not _in_code_project(f, seen)))
+            and is_safe_path(f) and f.is_file() and not _SKIP.intersection(f.parts[len(Path.home().parts):])]
     keep.sort(key=changed, reverse=True)
     if not keep:
         return f"No document contains '{words}'."
@@ -84,7 +98,7 @@ TOOL = {
     ),
     "parameters": {"type": "OBJECT", "properties": {
         "words": {"type": "STRING", "description": "Words the file must contain, all of them."},
-        "folder": {"type": "STRING", "description": "Optional folder. Default: Documents, Desktop and Downloads."},
+        "folder": {"type": "STRING", "description": "Optional folder. Default: Documents, Desktop and Downloads, leaving out code projects."},
     }, "required": ["words"]},
     "handler": search_documents,
 }

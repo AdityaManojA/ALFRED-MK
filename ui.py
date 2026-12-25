@@ -4514,7 +4514,7 @@ class MinimizedHudOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(420, 230)
         from core.ui.themes import ThemeChrome
-        self.setWindowTitle(f"ALFRED MARK-IX // {ThemeChrome.chrome().window_title_suffix}")
+        self.setWindowTitle(f"ALFRED MARK-IX")
         self.setObjectName("minimizedHudOverlay")
         self._build_ui()
         self.set_assistant_name(assistant_name)
@@ -4691,7 +4691,7 @@ class MinimizedHudOverlay(QWidget):
         from core.ui.themes import ThemeChrome
         chrome = ThemeChrome.chrome()
         disp = self._assistant_name.upper() if self._assistant_name else "ALFRED"
-        self.setWindowTitle(f"{disp} // {chrome.window_title_suffix}")
+        self.setWindowTitle(f"{disp}")
         if hasattr(self, "_title") and self._title:
             self._title.setText(disp)
         if hasattr(self, "_transcript") and self._transcript:
@@ -7579,7 +7579,7 @@ class MainWindow(QMainWindow):
         apply_ui_accent(_ui_color or DEFAULT_UI_COLOR)
 
         from core.ui.themes import ThemeChrome
-        self.setWindowTitle(f"{_display} — {APP_VERSION} // {ThemeChrome.chrome().window_title_suffix}")
+        self.setWindowTitle(f"{_display} — {APP_VERSION}")
         ThemeChrome.add_listener(self._on_theme_chrome_updated)
         self._current_icon_path = None
         self._log = None
@@ -10510,7 +10510,7 @@ class MainWindow(QMainWindow):
             display = self._assistant_name.upper()
             chrome = theme.chrome
             ident = theme.identity
-            self.setWindowTitle(f"{display} — {APP_VERSION} // {chrome.window_title_suffix}")
+            self.setWindowTitle(f"{display} — {APP_VERSION}")
             if hasattr(self, "_sub_lbl") and self._sub_lbl:
                 self._sub_lbl.setText(ident.affiliation_line)
             self._status_key = None
@@ -10534,7 +10534,7 @@ class MainWindow(QMainWindow):
         self._assistant_name = name.strip() or "Alfred"
         display = self._assistant_name.upper()
         from core.ui.themes import ThemeChrome
-        self.setWindowTitle(f"{display} — {APP_VERSION} // {ThemeChrome.chrome().window_title_suffix}")
+        self.setWindowTitle(f"{display} — {APP_VERSION}")
         self._title_lbl.setText(display)
         self._sub_lbl.setText(ThemeChrome.identity().affiliation_line)
         if hasattr(self, "_input"):

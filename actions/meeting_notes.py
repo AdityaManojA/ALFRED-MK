@@ -83,7 +83,8 @@ def write_up(path: Path, title: str) -> Path:
         # SEARCH is the REST-only ladder: a Live session would play the audio at conversation speed.
         text = gemini.text(
             ["Transcribe this recording word for word in the language spoken. Start a new line for each speaker, "
-             "as 'Speaker 1:' and so on. If nobody speaks, reply with exactly NOTHING.",
+             "as 'Speaker 1:' and so on. Leave out an assistant announcing that the recording has started. "
+             "If nobody speaks, reply with exactly NOTHING.",
              types.Part.from_bytes(data=audio, mime_type="audio/wav")],
             tier=gemini.SEARCH, timeout_ms=180_000)
         if not text:
