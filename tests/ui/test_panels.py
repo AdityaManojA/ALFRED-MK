@@ -49,3 +49,12 @@ def test_narrow_window_keeps_one_side_panel(win):
     w._fit_side_panels()
     app.processEvents()
     assert not (w._left_panel.isVisible() and w._right_panel.isVisible())
+
+
+def test_the_grey_frosted_look_is_the_default(monkeypatch):
+    import ui
+    monkeypatch.setattr(ui.sys, "platform", "darwin")
+    monkeypatch.setattr(ui, "_read_full_config", dict)
+    assert ui.DEFAULT_UI_COLOR == "grayscale" and ui._frost_enabled()
+    monkeypatch.setattr(ui, "_read_full_config", lambda: {"ui_frosted": False})
+    assert not ui._frost_enabled()

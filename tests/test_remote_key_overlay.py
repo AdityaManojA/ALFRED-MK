@@ -105,8 +105,8 @@ class TestRemoteKeyOverlay(unittest.TestCase):
         self.overlay.mark_connected()
         self.assertEqual(self.overlay._key_lbl.text(), "Connected")
         self.assertEqual(self.overlay._qr_label.text(), "✓")
-        self.assertIn("telemetry uplink active", self.overlay._timer_lbl.text())
-        self.assertIn("HANDSHAKE VERIFIED", self.overlay._footer_lbl.text())
+        self.assertIn("Paired", self.overlay._timer_lbl.text())
+        self.assertIn("Your phone is connected", self.overlay._footer_lbl.text())
 
     def test_theme_retint_preserves_qr_scannability(self):
         """Retinting palette updates tactical colors while keeping QR high-contrast."""

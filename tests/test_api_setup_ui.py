@@ -157,7 +157,7 @@ class TestApiSetupUI(unittest.TestCase):
         self.assertTrue(hasattr(sov, "setup_api_requested"))
         btn = None
         for b in sov.findChildren(QPushButton):
-            if "SETUP SPOTIFY" in b.text():
+            if "SPOTIFY" in b.text().upper():
                 btn = b
                 break
         self.assertIsNotNone(btn)

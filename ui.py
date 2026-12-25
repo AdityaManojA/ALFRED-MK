@@ -1237,7 +1237,7 @@ _HUE_LINKED = (
 )
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
-DEFAULT_UI_COLOR = "#5cc8ff"
+DEFAULT_UI_COLOR = "grayscale"
 
 
 def _sync_c_aliases() -> None:
@@ -1292,7 +1292,7 @@ def apply_ui_accent(accent_hex: str) -> bool:
         b = int(h[5:7], 16) / 255
         return colorsys.rgb_to_hsv(r, g, b)
 
-    base_h = _hsv(DEFAULT_UI_COLOR)[0]
+    base_h = _hsv("#5cc8ff")[0]
     acc_h, acc_s, _av = _hsv(accent_hex)
     dh   = acc_h - base_h
     grey = acc_s < 0.08
@@ -4388,8 +4388,8 @@ class LogWidget(QTextEdit):
 
 
 def _frost_enabled() -> bool:
-    """"ui_frosted": true in the config, on Windows or macOS: frosted see-through windows."""
-    return sys.platform in ("win32", "darwin") and bool(_read_full_config().get("ui_frosted"))
+    """Frosted see-through windows on Windows and macOS, unless the config says "ui_frosted": false."""
+    return sys.platform in ("win32", "darwin") and bool(_read_full_config().get("ui_frosted", True))
 
 
 _URL_RE = re.compile(r"(?:Source:\s*)?(https?://[^\s<>\"]+|/[\w\-]+/v\d+/\S{20,})")
@@ -6490,7 +6490,7 @@ class MemoryOverlay(_HudOverlay):
 
         rows = all_entries_for_ui()
 
-        cap = QLabel(f"{len(rows)} persistent telemetry records — local secure storage "
+        cap = QLabel(f"{len(rows)} things remembered — kept on this computer "
                      f"at memory/long_term.json.")
         cap.setWordWrap(True)
         cap.setFont(tech_font(8))
@@ -7229,7 +7229,7 @@ class RemoteKeyOverlay(_HudOverlay):
         self._qr_label.setStyleSheet(
             f"color: {C.GREEN}; background: {_frost_css(C.PANEL, 0.95)}; border-radius: 4px;"
         )
-        self._timer_lbl.setText("Device paired — telemetry uplink active")
+        self._timer_lbl.setText("Paired. You can close this.")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
         self._footer_lbl.setText("Your phone is connected")
         self._footer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
