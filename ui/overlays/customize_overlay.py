@@ -440,7 +440,7 @@ class CustomizeOverlay(QWidget):
         for idx, th in enumerate(all_themes):
             r = idx // 2
             c = idx % 2
-            sb = QPushButton(th.display_name)
+            sb = QPushButton(th.display_name.title())
             sb.setFixedHeight(30)
             sb.setFont(ui_font(8, QFont.Weight.DemiBold, letter_spacing=0.6))
             sb.setCursor(Qt.CursorShape.PointingHandCursor)

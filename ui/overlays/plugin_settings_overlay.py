@@ -65,7 +65,7 @@ class PluginSettingsOverlay(QWidget):
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(8)
 
-        root.addWidget(self._lbl("EXTENSION CONFIGURATION MATRIX", 12, True))
+        root.addWidget(self._lbl("Plugin settings", 12, True))
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         root.addWidget(sep)
@@ -93,7 +93,7 @@ class PluginSettingsOverlay(QWidget):
         # ── bottom buttons ───────────────────────────────────────────────────
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
         if self._sections:
-            save_btn = QPushButton("SAVE CHANGES")
+            save_btn = QPushButton("Save changes")
             save_btn.setFixedHeight(34)
             save_btn.setFont(tech_font(9, QFont.Weight.Bold, 50))
             save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -111,7 +111,7 @@ class PluginSettingsOverlay(QWidget):
             save_btn.clicked.connect(self._save_all)
             btn_row.addWidget(save_btn)
 
-        api_btn = QPushButton("SETUP API")
+        api_btn = QPushButton("Set up APIs")
         api_btn.setFixedHeight(34)
         api_btn.setFont(mono_font(8, QFont.Weight.Bold, letter_spacing=0.5))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -125,7 +125,7 @@ class PluginSettingsOverlay(QWidget):
         api_btn.clicked.connect(lambda: self.setup_api_requested.emit())
         btn_row.addWidget(api_btn)
 
-        close_btn = QPushButton("CLOSE")
+        close_btn = QPushButton("Close")
         close_btn.setFixedHeight(34)
         close_btn.setFont(tech_font(9))
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)

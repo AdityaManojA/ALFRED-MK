@@ -103,7 +103,7 @@ class TestRemoteKeyOverlay(unittest.TestCase):
     def test_mark_connected_state(self):
         """Verify connection handshake changes status indicators to green paired state."""
         self.overlay.mark_connected()
-        self.assertEqual(self.overlay._key_lbl.text(), "UPLINK ACTIVE")
+        self.assertEqual(self.overlay._key_lbl.text(), "Connected")
         self.assertEqual(self.overlay._qr_label.text(), "✓")
         self.assertIn("telemetry uplink active", self.overlay._timer_lbl.text())
         self.assertIn("HANDSHAKE VERIFIED", self.overlay._footer_lbl.text())

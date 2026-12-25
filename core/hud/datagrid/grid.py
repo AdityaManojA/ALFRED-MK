@@ -35,9 +35,9 @@ class DeveloperDataGridWidget(QWidget):
 
         # Pre-allocated static styles, fonts, colors, and pens
         # the interface font at its small size (ui.UI_SIZE_SMALL), so the grid matches the rest
-        self._font_lbl = QFont(["Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.Normal)
+        self._font_lbl = QFont(["Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.Normal)
         self._font_lbl.setPointSizeF(8.5)
-        self._font_val = QFont(["Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.DemiBold)
+        self._font_val = QFont(["Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.DemiBold)
         self._font_val.setPointSizeF(8.5)
         self._cached_theme_name: str | None = None
         self._c_bg = QColor("#0c0d14")
@@ -154,9 +154,9 @@ class DeveloperDataGridWidget(QWidget):
         pen_dim = self._pen_dim
 
         # Frame backplate
-        p.fillRect(self._rect_backplate, self._c_bg)
+        p.setBrush(QBrush(self._c_bg))
         p.setPen(self._pen_border)
-        p.drawRect(self._rect_backplate)
+        p.drawRoundedRect(self._rect_backplate, 8, 8)
 
         # Grid dividing lines
         mid_x = self._mid_x

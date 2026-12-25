@@ -52,7 +52,7 @@ class ImageDeckPanel(QFrame):
         pal = ThemeChrome.get_active().palette
         self.setStyleSheet(f"QFrame {{ background: {pal.panel}; border: 1px solid {pal.border_b}; }} QLabel {{ color: {pal.text}; border: none; }} QPushButton {{ color: {pal.pri}; background: transparent; border: none; }}")
         layout = QVBoxLayout(self); layout.setContentsMargins(IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN, IMAGE_PANEL_MARGIN)
-        header = QHBoxLayout(); header.addWidget(QLabel("IMG DECK")); header.addStretch()
+        header = QHBoxLayout(); header.addWidget(QLabel("Images")); header.addStretch()
         close = QPushButton("×"); close.clicked.connect(self.hide); header.addWidget(close); layout.addLayout(header)
         self.image = QLabel("Awaiting image…"); self.image.setAlignment(Qt.AlignmentFlag.AlignCenter); layout.addWidget(self.image, 1)
         self.caption = QLabel(""); self.caption.setWordWrap(True); layout.addWidget(self.caption)

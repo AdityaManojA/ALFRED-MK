@@ -401,7 +401,7 @@ def test_permissions_open_load_save_and_return(cfg_paths):
     assert m._alexa_policy.is_capability_enabled(first_cap) is False
     after = m._alexa_policy.count_allowed_intents()
     assert after <= before
-    assert m._alexa_allowed_count_lbl.text() == f"ALLOWED COMMANDS: {after}"
+    assert m._alexa_allowed_count_lbl.text() == f"Allowed commands: {after}"
     assert "permissions saved" in m._status_lbl.text()
 
 

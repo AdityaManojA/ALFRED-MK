@@ -87,12 +87,12 @@ class SetupOverlay(QWidget):
         # Header with Title, External APIs Button, and Close Button
         hdr_row = QHBoxLayout()
         hdr_box = QVBoxLayout(); hdr_box.setSpacing(2)
-        hdr_box.addWidget(_lbl("SYSTEM INITIALISATION // OPERATOR & NEURAL CONFIG", 11, True, align=Qt.AlignmentFlag.AlignLeft))
+        hdr_box.addWidget(_lbl("Set up Alfred", 11, True, align=Qt.AlignmentFlag.AlignLeft))
         hdr_box.addWidget(_lbl("Configure operator designation, neural interface backend, and credentials.", 8, color=C.PRI_DIM, align=Qt.AlignmentFlag.AlignLeft))
         hdr_row.addLayout(hdr_box)
         hdr_row.addStretch()
 
-        api_btn = QPushButton("SETUP SPOTIFY, GMAIL & WORKSPACE")
+        api_btn = QPushButton("Set up Spotify, Gmail and Google")
         api_btn.setFixedHeight(26)
         api_btn.setFont(mono_font(7, QFont.Weight.Bold, letter_spacing=0.5))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -135,7 +135,7 @@ class SetupOverlay(QWidget):
         # ── Operator Designation & Identity ─────────────────────────────
         ident_row = QHBoxLayout(); ident_row.setSpacing(8)
         user_box = QVBoxLayout(); user_box.setSpacing(2)
-        user_box.addWidget(_lbl("OPERATOR CALLSIGN / USER DESIGNATION", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        user_box.addWidget(_lbl("What should Alfred call you?", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._user_input = QLineEdit(cur_cfg.get("user_name", ""))
         self._user_input.setPlaceholderText("e.g. Master Wayne, Sir, or your name")
         self._user_input.setFont(mono_font(8))
@@ -145,7 +145,7 @@ class SetupOverlay(QWidget):
         ident_row.addLayout(user_box, stretch=3)
 
         asst_box = QVBoxLayout(); asst_box.setSpacing(2)
-        asst_box.addWidget(_lbl("ASSISTANT CALLSIGN", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        asst_box.addWidget(_lbl("Assistant name", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._asst_input = QLineEdit(cur_cfg.get("assistant_name", "Alfred") or "Alfred")
         self._asst_input.setFont(mono_font(8))
         self._asst_input.setFixedHeight(26)
@@ -156,15 +156,15 @@ class SetupOverlay(QWidget):
         layout.addSpacing(2)
 
         # ── Backend Mode Selector ───────────────────────────────────────
-        layout.addWidget(_lbl("INTELLIGENCE BACKEND // MULTI-ROUTE ARCHITECTURE", 8, bold=True, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("AI model", 8, bold=True, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
         mode_row = QHBoxLayout(); mode_row.setSpacing(6)
         self._mode_btns: dict[str, QPushButton] = {}
         for m_key, m_label in [
-            ("gemini", "GEMINI LIVE"),
-            ("ollama", "LOCAL OLLAMA"),
-            ("openai", "LM STUDIO"),
-            ("openrouter", "OPENROUTER API"),
+            ("gemini", "Gemini Live"),
+            ("ollama", "Ollama (local)"),
+            ("openai", "LM Studio (local)"),
+            ("openrouter", "OpenRouter"),
         ]:
             b = QPushButton(m_label)
             b.setFont(tech_font(8, QFont.Weight.Bold, 30))
@@ -182,7 +182,7 @@ class SetupOverlay(QWidget):
         # 1. Gemini Stack Page
         gemini_w = QWidget(); gemini_lay = QVBoxLayout(gemini_w)
         gemini_lay.setContentsMargins(0, 0, 0, 0); gemini_lay.setSpacing(4)
-        gemini_lay.addWidget(_lbl("GEMINI API DIRECTIVE KEY", 8, bold=True, color=C.TEXT_DIM,
+        gemini_lay.addWidget(_lbl("Gemini API key", 8, bold=True, color=C.TEXT_DIM,
                                   align=Qt.AlignmentFlag.AlignLeft))
         existing_key = (cur_cfg.get("gemini_api_key") or cur_cfg.get("GEMINI_API_KEY")
                         or cur_cfg.get("api_key") or os.environ.get("GEMINI_API_KEY", ""))
@@ -206,7 +206,7 @@ class SetupOverlay(QWidget):
         
         ollama_url_row = QHBoxLayout(); ollama_url_row.setSpacing(6)
         ollama_url_box = QVBoxLayout(); ollama_url_box.setSpacing(2)
-        ollama_url_box.addWidget(_lbl("OLLAMA HOST URL", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        ollama_url_box.addWidget(_lbl("Ollama address", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._ollama_url = QLineEdit(cur_cfg.get("llm_url", "http://localhost:11434"))
         self._ollama_url.setFont(mono_font(9))
         self._ollama_url.setFixedHeight(28)
@@ -215,7 +215,7 @@ class SetupOverlay(QWidget):
         ollama_url_row.addLayout(ollama_url_box, stretch=2)
 
         ollama_model_box = QVBoxLayout(); ollama_model_box.setSpacing(2)
-        ollama_model_box.addWidget(_lbl("MODEL TAG", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        ollama_model_box.addWidget(_lbl("Model", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._ollama_model = QLineEdit(cur_cfg.get("llm_model", "llama3.2"))
         self._ollama_model.setFont(mono_font(9))
         self._ollama_model.setFixedHeight(28)
@@ -243,7 +243,7 @@ class SetupOverlay(QWidget):
         ollama_lay.addLayout(chip_row)
 
         probe_row = QHBoxLayout(); probe_row.setSpacing(8)
-        self._probe_btn = QPushButton("PROBE STATUS")
+        self._probe_btn = QPushButton("Test connection")
         self._probe_btn.setFixedHeight(24)
         self._probe_btn.setFont(tech_font(7, QFont.Weight.Bold))
         self._probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -270,7 +270,7 @@ class SetupOverlay(QWidget):
         lm_lay.setContentsMargins(0, 0, 0, 0); lm_lay.setSpacing(4)
         lm_url_row = QHBoxLayout(); lm_url_row.setSpacing(6)
         lm_url_box = QVBoxLayout(); lm_url_box.setSpacing(2)
-        lm_url_box.addWidget(_lbl("SERVER ENDPOINT", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        lm_url_box.addWidget(_lbl("Server address", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._lm_url = QLineEdit(cur_cfg.get("llm_url", "http://localhost:1234/v1"))
         self._lm_url.setFont(mono_font(9))
         self._lm_url.setFixedHeight(28)
@@ -279,7 +279,7 @@ class SetupOverlay(QWidget):
         lm_url_row.addLayout(lm_url_box, stretch=2)
 
         lm_model_box = QVBoxLayout(); lm_model_box.setSpacing(2)
-        lm_model_box.addWidget(_lbl("MODEL IDENTIFIER", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        lm_model_box.addWidget(_lbl("Model", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._lm_model = QLineEdit(cur_cfg.get("llm_model", "local-model"))
         self._lm_model.setFont(mono_font(9))
         self._lm_model.setFixedHeight(28)
@@ -299,7 +299,7 @@ class SetupOverlay(QWidget):
         or_lay.setContentsMargins(0, 0, 0, 0); or_lay.setSpacing(4)
 
         or_key_box = QVBoxLayout(); or_key_box.setSpacing(2)
-        or_key_box.addWidget(_lbl("OPENROUTER DIRECTIVE API KEY", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        or_key_box.addWidget(_lbl("OpenRouter API key", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         existing_or_key = (cur_cfg.get("openrouter_api_key") or cur_cfg.get("OPENROUTER_API_KEY")
                            or os.environ.get("OPENROUTER_API_KEY", ""))
         self._or_key_input = QLineEdit(existing_or_key)
@@ -312,7 +312,7 @@ class SetupOverlay(QWidget):
         or_lay.addLayout(or_key_box)
 
         or_model_box = QVBoxLayout(); or_model_box.setSpacing(2)
-        or_model_box.addWidget(_lbl("TARGET NEURAL MODEL IDENTIFIER", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        or_model_box.addWidget(_lbl("Model", 7, bold=True, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         default_or_model = cur_cfg.get("openrouter_model") or cur_cfg.get("llm_model") or "anthropic/claude-3.5-sonnet"
         self._or_model = QLineEdit(default_or_model)
         self._or_model.setFont(mono_font(9))
@@ -348,7 +348,7 @@ class SetupOverlay(QWidget):
         or_lay.addLayout(or_chip_row)
 
         or_probe_row = QHBoxLayout(); or_probe_row.setSpacing(8)
-        self._or_probe_btn = QPushButton("PROBE ROUTE")
+        self._or_probe_btn = QPushButton("Test connection")
         self._or_probe_btn.setFixedHeight(24)
         self._or_probe_btn.setFont(tech_font(7, QFont.Weight.Bold))
         self._or_probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -377,7 +377,7 @@ class SetupOverlay(QWidget):
         sep2.setStyleSheet(f"color: {C.BORDER_A}; margin: 2px 0;"); layout.addWidget(sep2)
         layout.addSpacing(2)
 
-        layout.addWidget(_lbl("TARGET OPERATING SYSTEM", 8, bold=True, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("Operating system", 8, bold=True, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
         det_name = {"windows": "Windows", "mac": "macOS", "linux": "Linux"}[detected]
         layout.addWidget(_lbl(f"Auto-detected Environment: {det_name}", 7, color=C.ACC2,
@@ -409,7 +409,7 @@ class SetupOverlay(QWidget):
         # Bottom action bar (Initialise Systems + Discard)
         btn_row = QHBoxLayout(); btn_row.setSpacing(10)
 
-        init_btn = QPushButton("INITIALISE SYSTEMS")
+        init_btn = QPushButton("Start Alfred")
         init_btn.setFont(mono_font(8, QFont.Weight.Bold, letter_spacing=1.2))
         init_btn.setFixedHeight(36)
         init_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -434,7 +434,7 @@ class SetupOverlay(QWidget):
         init_btn.clicked.connect(self._submit)
         btn_row.addWidget(init_btn, stretch=2)
 
-        cancel_btn = QPushButton("DISCARD")
+        cancel_btn = QPushButton("Discard")
         cancel_btn.setFixedHeight(36)
         cancel_btn.setFont(mono_font(8, letter_spacing=0.8))
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -532,7 +532,7 @@ class SetupOverlay(QWidget):
         """Validate the OpenRouter API key against the gateway on a background thread."""
         key = self._or_key_input.text().strip()
         if not key:
-            self._or_probe_status.setText("ENTER API KEY FIRST")
+            self._or_probe_status.setText("Enter the API key first")
             self._or_probe_status.setStyleSheet(f"color: {C.RED}; background: transparent;")
             return
         self._or_probe_status.setText("Probing OpenRouter gateway...")
@@ -555,13 +555,13 @@ class SetupOverlay(QWidget):
                         usage = data.get("usage")
                         if usage is not None:
                             return True, f"ONLINE // Key Valid (Usage: ${usage:.2f})"
-                        return True, "ONLINE // Gateway Verified"
+                        return True, "Connected"
             except Exception as e:
                 err_msg = str(e)
                 if "401" in err_msg or "403" in err_msg:
-                    return False, "INVALID API KEY (401 Unauthorized)"
+                    return False, "That API key was refused (401)"
                 return False, f"CONNECTION FAILED ({type(e).__name__})"
-            return False, "PROBE FAILED"
+            return False, "No answer"
 
         def _worker():
             """Run the OpenRouter check and emit the probe result."""
@@ -606,7 +606,7 @@ class SetupOverlay(QWidget):
                     self._key_input.styleSheet() +
                     f" QLineEdit {{ border: 1px solid {C.RED}; }}"
                 )
-                self._err_lbl.setText("GEMINI KEY REQUIRED FOR CLOUD. OR SELECT OPENROUTER / LOCAL.")
+                self._err_lbl.setText("Enter a Gemini key, or pick OpenRouter or a local model.")
                 self._err_lbl.show()
                 return
             config_dict = {
@@ -637,7 +637,7 @@ class SetupOverlay(QWidget):
                     self._or_key_input.styleSheet() +
                     f" QLineEdit {{ border: 1px solid {C.RED}; }}"
                 )
-                self._err_lbl.setText("OPENROUTER API KEY REQUIRED FOR ROUTING.")
+                self._err_lbl.setText("Enter an OpenRouter API key.")
                 self._err_lbl.show()
                 return
             config_dict = {

@@ -53,7 +53,7 @@ class TestAudioCoreState(unittest.TestCase):
         })
         self.app.processEvents()
 
-        self.assertEqual(self.widget._hdr_lbl.text(), "SPOTIFY // LIVE")
+        self.assertEqual(self.widget._hdr_lbl.text(), "Spotify")
         self.assertIn("679", self.widget._track_lbl.text())
         self.assertIn("Fetty Wap", self.widget._track_lbl.text())
         self.assertEqual(self.widget._btn_play._mode, "pause")

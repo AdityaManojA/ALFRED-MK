@@ -53,15 +53,15 @@ def test_empty_sections_shows_placeholder_and_no_save_button():
     ov = PluginSettingsOverlay([])
     texts = [lbl.text() for lbl in ov.findChildren(QLabel)]
     assert any("No configurable plugins are installed" in t for t in texts)
-    assert _buttons(ov, "SAVE CHANGES") == []
-    assert len(_buttons(ov, "SETUP API")) == 1
+    assert _buttons(ov, "Save changes") == []
+    assert len(_buttons(ov, "Set up APIs")) == 1
     assert ov._widgets == {}
 
 
 def test_none_sections_treated_as_empty():
     ov = PluginSettingsOverlay(None)
     assert ov._sections == []
-    assert _buttons(ov, "SAVE CHANGES") == []
+    assert _buttons(ov, "Save changes") == []
 
 
 def test_builds_widget_per_field_with_correct_types_and_values():
@@ -81,7 +81,7 @@ def test_builds_widget_per_field_with_correct_types_and_values():
     assert isinstance(enabled, QPushButton) and enabled.isCheckable() and enabled.isChecked()
     assert enabled.text() == "ACTIVE"
     assert ov._types[("weather", "units")] == "choice"
-    assert len(_buttons(ov, "SAVE CHANGES")) == 1
+    assert len(_buttons(ov, "Save changes")) == 1
 
 
 def test_invalid_fields_skipped_and_defaults_used():
@@ -153,7 +153,7 @@ def test_save_all_persists_each_namespace_and_marks_saved(saved_configs):
 
 def test_save_button_click_triggers_save(saved_configs):
     ov = PluginSettingsOverlay([_section()])
-    _buttons(ov, "SAVE CHANGES")[0].click()
+    _buttons(ov, "Save changes")[0].click()
     assert saved_configs and saved_configs[0][0] == "weather"
 
 
@@ -161,7 +161,7 @@ def test_setup_api_button_emits_signal():
     ov = PluginSettingsOverlay([])
     got = []
     ov.setup_api_requested.connect(lambda: got.append(True))
-    _buttons(ov, "SETUP API")[0].click()
+    _buttons(ov, "Set up APIs")[0].click()
     assert got == [True]
 
 

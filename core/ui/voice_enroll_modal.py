@@ -46,8 +46,7 @@ SAMPLE_RATE = 16000
 RECORD_DURATION_S = 2.0
 
 _TECH_FONT_FAMILIES = (
-    "JetBrains Mono", "Fira Code", "Consolas", "Courier New",
-    "Cascadia Code", "SF Mono", "monospace"
+    "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "sans-serif"
 )
 
 
@@ -56,7 +55,7 @@ def _tech_font(
     weight: QFont.Weight = QFont.Weight.Normal,
     letter_spacing: float | None = None,
 ) -> QFont:
-    """Create a monospaced terminal font matching ALFRED's HUD design system."""
+    """Create the interface font (letter_spacing is ignored, as in ui.ui_font)."""
     f = QFont()
     f.setFamilies(list(_TECH_FONT_FAMILIES))
     if isinstance(size, float):
@@ -64,10 +63,7 @@ def _tech_font(
     else:
         f.setPointSize(int(size))
     f.setWeight(weight)
-    f.setStyleHint(QFont.StyleHint.Monospace)
-    if letter_spacing is not None:
-        spacing = letter_spacing / 50.0 if letter_spacing > 5.0 else letter_spacing
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     return f
 
 
@@ -165,12 +161,12 @@ class VoiceEnrollModal(QDialog):
         hdr_box = QVBoxLayout()
         hdr_box.setSpacing(2)
 
-        self._hdr_title = QLabel("TACTICAL VOICE BIOMETRICS // ENROLLMENT DIRECTIVE")
+        self._hdr_title = QLabel("Teach Alfred your voice")
         self._hdr_title.setFont(_tech_font(10.5, QFont.Weight.Bold, letter_spacing=1.5))
         self._hdr_title.setStyleSheet(f"color: {pal.pri}; background: transparent;")
         hdr_box.addWidget(self._hdr_title)
 
-        self._hdr_sub = QLabel("LOCAL SPEAKER VERIFICATION PROTOCOL // ZERO CLOUD EGRESS")
+        self._hdr_sub = QLabel("Your voice samples never leave this computer")
         self._hdr_sub.setFont(_tech_font(7.5, QFont.Weight.Medium, letter_spacing=1.0))
         self._hdr_sub.setStyleSheet(f"color: {pal.text_dim}; background: transparent;")
         hdr_box.addWidget(self._hdr_sub)
@@ -218,7 +214,7 @@ class VoiceEnrollModal(QDialog):
         name_row = QHBoxLayout()
         name_row.setSpacing(10)
 
-        self._name_lbl = QLabel("OPERATOR IDENTITY //")
+        self._name_lbl = QLabel("Name")
         self._name_lbl.setFont(_tech_font(8.5, QFont.Weight.Bold, letter_spacing=1.0))
         self._name_lbl.setStyleSheet(f"color: {pal.text_dim}; background: transparent;")
         name_row.addWidget(self._name_lbl)
@@ -249,7 +245,7 @@ class VoiceEnrollModal(QDialog):
 
         mode_hdr_row = QHBoxLayout()
         mode_hdr_row.setSpacing(10)
-        self._mode_hdr_lbl = QLabel("ENROLLMENT PRECISION //")
+        self._mode_hdr_lbl = QLabel("Accuracy")
         self._mode_hdr_lbl.setFont(_tech_font(8.5, QFont.Weight.Bold, letter_spacing=1.0))
         self._mode_hdr_lbl.setStyleSheet(f"color: {pal.text_dim}; background: transparent;")
         mode_hdr_row.addWidget(self._mode_hdr_lbl)
@@ -257,14 +253,14 @@ class VoiceEnrollModal(QDialog):
         mode_btn_lay = QHBoxLayout()
         mode_btn_lay.setSpacing(8)
 
-        self._mode_std_btn = QPushButton("STANDARD (3 SAMPLES)")
+        self._mode_std_btn = QPushButton("Standard (3 samples)")
         self._mode_std_btn.setFixedHeight(28)
         self._mode_std_btn.setFont(_tech_font(8.0, QFont.Weight.Bold, letter_spacing=0.5))
         self._mode_std_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._mode_std_btn.clicked.connect(lambda: self.set_mode("standard"))
         mode_btn_lay.addWidget(self._mode_std_btn)
 
-        self._mode_adv_btn = QPushButton("ADVANCED (10 SAMPLES)")
+        self._mode_adv_btn = QPushButton("High (10 samples)")
         self._mode_adv_btn.setFixedHeight(28)
         self._mode_adv_btn.setFont(_tech_font(8.0, QFont.Weight.Bold, letter_spacing=0.5))
         self._mode_adv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -281,7 +277,7 @@ class VoiceEnrollModal(QDialog):
         mode_desc_lay.setContentsMargins(12, 8, 12, 8)
         mode_desc_lay.setSpacing(3)
 
-        self._mode_info_title = QLabel("ADVANCED BIOMETRIC CALIBRATION [ONE-TIME SETUP — HIGH ACCURACY]")
+        self._mode_info_title = QLabel("High accuracy, one-time setup")
         self._mode_info_title.setFont(_tech_font(8.0, QFont.Weight.Bold, letter_spacing=0.6))
 
         self._mode_info_label = QLabel(
@@ -356,7 +352,7 @@ class VoiceEnrollModal(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
 
-        self._record_btn = QPushButton("RECORD UTTERANCE (2.0s)")
+        self._record_btn = QPushButton("Record (2 seconds)")
         self._record_btn.setFixedHeight(36)
         self._record_btn.setFont(_tech_font(8.5, QFont.Weight.Bold, letter_spacing=0.8))
         self._record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -382,7 +378,7 @@ class VoiceEnrollModal(QDialog):
         self._record_btn.clicked.connect(self._start_recording)
         btn_row.addWidget(self._record_btn, stretch=4)
 
-        self._delete_btn = QPushButton("DELETE PROFILE")
+        self._delete_btn = QPushButton("Delete voice")
         self._delete_btn.setFixedHeight(36)
         self._delete_btn.setFont(_tech_font(8.5, QFont.Weight.Bold, letter_spacing=0.8))
         self._delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -404,7 +400,7 @@ class VoiceEnrollModal(QDialog):
         self._delete_btn.hide()
         btn_row.addWidget(self._delete_btn, stretch=3)
 
-        self._close_btn = QPushButton("DISMISS")
+        self._close_btn = QPushButton("Close")
         self._close_btn.setFixedHeight(36)
         self._close_btn.setFont(_tech_font(8.5, QFont.Weight.Bold, letter_spacing=0.8))
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -473,7 +469,7 @@ class VoiceEnrollModal(QDialog):
                     border-color: {pal.border_b};
                 }}
             """)
-            self._mode_info_title.setText("ADVANCED BIOMETRIC CALIBRATION [ONE-TIME SETUP — HIGH ACCURACY]")
+            self._mode_info_title.setText("High accuracy, one-time setup")
             self._mode_info_title.setStyleSheet(f"color: {pal.pri}; background: transparent; border: none;")
             self._mode_info_label.setText(
                 "One-time setup: Records 10 varied speech samples across distances, vocal pitches, and room reflections. "
@@ -511,7 +507,7 @@ class VoiceEnrollModal(QDialog):
                     border-color: {pal.border_b};
                 }}
             """)
-            self._mode_info_title.setText("STANDARD CALIBRATION [FAST SETUP — 3 SAMPLES]")
+            self._mode_info_title.setText("Quick setup, 3 samples")
             self._mode_info_title.setStyleSheet(f"color: {pal.pri}; background: transparent; border: none;")
             self._mode_info_label.setText(
                 "Quick 3-sample baseline. Fast to complete, with standard voice verification. "
