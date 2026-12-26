@@ -3,7 +3,7 @@ use alfred_core::platform::AxDriver;
 use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, confirm};
 
-use crate::browser_task::{Brief, Job, needed, run_loop, text_of};
+use crate::browser_task::{Brief, Job, TIMEOUT_S, needed, run_loop, text_of};
 
 const SHELLS: [&str; 11] = [
     "terminal",
@@ -127,6 +127,6 @@ pub(crate) fn register(reg: &mut Registry) {
     .required(&["goal", "app"])
     .non_blocking()
     .platforms(&["macos"])
-    .timeout(240.0);
+    .timeout(TIMEOUT_S);
     reg.add(tool);
 }

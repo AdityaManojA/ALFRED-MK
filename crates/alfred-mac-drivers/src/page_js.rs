@@ -1,4 +1,4 @@
-//! Page scripts. Every value inside them is a JSON string.
+//! Page scripts. Every value inside them is a JSON string or a number.
 use alfred_core::Res;
 
 /// Numbers every visible control (data-alfred) so a step can name one; returns page state as JSON.
@@ -11,10 +11,21 @@ let els=[...document.querySelectorAll(q)].filter(vis);
 els=els.filter(inView).concat(els.filter(e=>!inView(e))).slice(0,180);
 const lab=e=>(e.getAttribute('aria-label')||e.innerText||(e.type==='password'?'':e.value)||e.placeholder||e.title||e.alt||e.name||'').trim().replace(/\s+/g,' ').slice(0,90);
 const out=els.map((e,i)=>{e.setAttribute('data-alfred',i);const t=e.tagName.toLowerCase();
- return i+' '+t+(e.type&&t==='input'?'['+e.type+']':'')+' "'+lab(e)+'"'+(e.href?' -> '+e.href.slice(0,90):'')});
+ return i+' '+t+(e.type&&t==='input'?'['+e.type+']':'')+' "'+lab(e)+'"'+(e.href?' -> '+(e.href.baseVal??e.href).slice(0,90):'')});
+const text=(document.body?document.body.innerText:'').replace(/\n{2,}/g,'\n');
 return JSON.stringify({url:location.href,title:document.title,
- text:(document.body?document.body.innerText:'').replace(/\n{2,}/g,'\n').slice(0,3500),controls:out});
+ text:text.slice(0,3500),parts:Math.ceil(text.length/3500),controls:out},
+ (k,v)=>typeof v==='string'?v.replace(/\p{Cs}/gu,''):v); // half an emoji, cut by a slice, is not valid JSON
 })()"#;
+
+/// Part `n` (from 1) of the text SNAPSHOT starts; "" past the end.
+pub(crate) fn text_part(n: usize) -> String {
+    let from = n.saturating_sub(1).saturating_mul(3500);
+    format!(
+        r"(document.body?document.body.innerText:'').replace(/\n{{2,}}/g,'\n').slice({from},{}).replace(/\p{{Cs}}/gu,'')",
+        from.saturating_add(3500)
+    )
+}
 
 /// JS expression for a control: a snapshot number, a CSS selector, or visible text.
 fn element(target: &str) -> Res<String> {
@@ -51,7 +62,9 @@ pub(crate) fn type_text(target: &str, text: &str, submit: bool) -> Res<String> {
     let v = serde_json::to_string(text)?;
     Ok(format!(
         r#"(()=>{{const f={el},e=f&&f.control||f;if(!e)return 'none';if(e.type==='password')return 'password';
-const v={v};e.scrollIntoView({{block:'center'}});e.focus();
+let v={v};if(e.tagName==='SELECT'){{const w=v.trim().toLowerCase(),o=[...e.options].find(o=>o.text.trim().toLowerCase()===w||o.value.toLowerCase()===w);
+if(!o)return 'no option';v=o.value}}
+e.scrollIntoView({{block:'center'}});e.focus();
 if(e.isContentEditable){{e.textContent=v}}else{{const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');
 d&&d.set?d.set.call(e,v):(e.value=v)}}
 e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));

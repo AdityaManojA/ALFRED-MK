@@ -6,7 +6,7 @@
 //! AppleScript `delay` inside the one call, so nothing here sleeps.
 use std::sync::{Arc, LazyLock};
 
-use alfred_core::platform::{PageDriver, PageSnap};
+use alfred_core::platform::{PageDriver, PageSnap, TabInfo};
 use alfred_core::proc::Cmd;
 use alfred_core::{AlfredError, Core, Res, Value, bail, user};
 use regex::Regex;
@@ -15,6 +15,8 @@ use crate::osa::{stroke, tell};
 use crate::{cut, page_js, quoted};
 
 const READY: &str = "document.readyState";
+/// Between the fields of a tab, and alone for "no window": no page text or address is just this.
+const SEP: &str = "\u{1f}";
 
 fn browser_named(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -51,6 +53,25 @@ fn key_code(key: &str) -> Option<u8> {
 }
 fn tab(app: &str) -> &'static str {
     if app == "Safari" { "current tab" } else { "active tab" }
+}
+fn title(app: &str) -> &'static str {
+    if app == "Safari" { "name" } else { "title" }
+}
+/// AppleScript that runs `found` on the first tab (t, the i-th of window w, titled n) whose title or
+/// address contains an argv item, tried in order. It returns "found <n>" or "none".
+/// `get windows` gives windows by id; a plain `windows` loop holds them by number, and `found` may
+/// reorder them. A window that has no tabs is skipped.
+fn find_tab(app: &str, found: &str) -> String {
+    let title = title(app);
+    format!(
+        "if not (it is running) then return \"none\"\n\
+         repeat with cand in argv\nset c to cand as text\n\
+         repeat with w in (get windows)\nset ts to {{}}\ntry\nset ts to tabs of w\nend try\n\
+         set i to 0\nrepeat with t in ts\nset i to i + 1\n\
+         if ({title} of t contains c) or (URL of t contains c) then\n\
+         set n to {title} of t\n{found}\nreturn \"found \" & n\nend if\n\
+         end repeat\nend repeat\nend repeat\nreturn \"none\""
+    )
 }
 /// AppleScript expression that runs argv item n as JavaScript in the front tab.
 fn js(app: &str, n: u8) -> String {
@@ -137,7 +158,8 @@ impl Page {
     fn stroke(&self, app: &str, keys: &str, argv: &[&str]) -> Res<()> {
         stroke(&*self.core.proc, app, keys, argv)
     }
-    /// Runs `code` in the front tab of `app` (started if need be); what it returns, as text.
+    /// Runs `code` in the front tab of `app`; what it returns, as text. Opens nothing: without a
+    /// window there is no page to work on.
     fn run_js(&self, app: &str, code: &str, after: After) -> Res<String> {
         let (pause, timeout) = match after {
             After::Nothing => (String::new(), 15.0),
@@ -145,9 +167,22 @@ impl Page {
             After::Load => (format!("delay 0.3\n{}\n", wait_complete(app, 2)), 40.0),
         };
         let run = js(app, 1);
-        let body =
-            format!("if (count of windows) is 0 then make new window\nset r to {run}\n{pause}return r");
-        self.tell(app, &body, &[code, READY], timeout)
+        let body = format!(
+            "if not (it is running) then return item 3 of argv\n\
+             if (count of windows) is 0 then return item 3 of argv\nset r to {run}\n{pause}return r"
+        );
+        let out = self.tell(app, &body, &[code, READY, SEP], timeout)?;
+        if out == SEP {
+            bail!("No page is open in {app}.");
+        }
+        Ok(out)
+    }
+    /// Runs `found` on the first tab that matches `query` (see find_tab); its title, or None.
+    fn on_tab(&self, app: &str, query: &str, found: &str) -> Res<Option<String>> {
+        let names = tab_candidates(query);
+        let argv: Vec<&str> = names.iter().map(String::as_str).collect();
+        let out = self.tell(app, &find_tab(app, found), &argv, 15.0)?;
+        Ok(out.strip_prefix("found").map(|name| cut(name.trim_start(), 60)))
     }
     /// The app macOS opens web links with, if it is one this module can drive.
     fn default_browser(&self) -> Option<&'static str> {
@@ -214,20 +249,55 @@ impl PageDriver for Page {
             self.tell(app, &format!("close {} of front window", tab(app)), &[], 15.0)?;
             return Ok("Closed the tab".into());
         }
-        let title = if app == "Safari" { "name" } else { "title" };
-        let body = format!(
-            "repeat with cand in argv\nset c to cand as text\n\
-             repeat with w in windows\nrepeat with t in tabs of w\n\
-             if ({title} of t contains c) or (URL of t contains c) then\n\
-             set n to {title} of t\nclose t\nreturn \"closed \" & n\nend if\n\
-             end repeat\nend repeat\nend repeat\nreturn \"none\""
-        );
-        let names = tab_candidates(query);
-        let argv: Vec<&str> = names.iter().map(String::as_str).collect();
-        match self.tell(app, &body, &argv, 15.0)?.strip_prefix("closed") {
-            Some(name) => Ok(format!("Closed the tab '{}'", cut(name.trim_start(), 60))),
+        match self.on_tab(app, query, "close t")? {
+            Some(name) => Ok(format!("Closed the tab '{name}'")),
             None => bail!("No open tab in {app} matches {query}."),
         }
+    }
+
+    fn list_tabs(&self, app: &str) -> Res<Vec<TabInfo>> {
+        let active = if app == "Safari" { "index of current tab of w" } else { "active tab index of w" };
+        let title = title(app);
+        // whole lists, not tab by tab: one Apple event each. A window without tabs is skipped.
+        let body = format!(
+            "set out to \"\"\nset sep to item 1 of argv\nif not (it is running) then return out\n\
+             repeat with k from 1 to (count of windows)\ntry\nset w to window k\n\
+             set a to {active}\nset ns to {title} of tabs of w\nset us to URL of tabs of w\n\
+             repeat with i from 1 to (count of ns)\n\
+             set out to out & (k is 1 and i is a) & sep & (item i of us) & sep & (item i of ns) & linefeed\n\
+             end repeat\nend try\nend repeat\nreturn out"
+        );
+        let raw = self.tell(app, &body, &[SEP], 15.0)?;
+        let tabs = raw.lines().filter_map(|line| {
+            let mut parts = line.splitn(3, SEP);
+            let (active, url, title) = (parts.next()? == "true", parts.next()?, parts.next()?);
+            // an empty Safari tab has no address
+            let url = if url == "missing value" { "" } else { url };
+            Some(TabInfo { title: title.trim().into(), url: url.into(), active })
+        });
+        Ok(tabs.collect())
+    }
+
+    fn focus_tab(&self, app: &str, query: &str) -> Res<String> {
+        let (pick, small) = if app == "Safari" {
+            ("set current tab of w to t", "miniaturized")
+        } else {
+            ("set active tab index of w to i", "minimized")
+        };
+        let found = format!(
+            "{pick}\ntry\nif {small} of w then set {small} of w to false\nend try\n\
+             set index of w to 1\nactivate"
+        );
+        if let Some(name) = self.on_tab(app, query, &found)? {
+            // a sleeping tab loads again when shown; without JavaScript there is nothing to wait for
+            let _ = self.run_js(app, "'ok'", After::Load);
+            return Ok(format!("Switched to the tab '{name}'"));
+        }
+        let open: Vec<String> = self.list_tabs(app)?.iter().map(|t| quoted(&cut(&t.title, 60))).collect();
+        if open.is_empty() {
+            bail!("No tab is open in {app}.");
+        }
+        bail!("No open tab in {app} matches {query}. The open tabs are: {}.", open.join(", "))
     }
 
     fn switch_tab(&self, app: &str, direction: &str) -> Res<String> {
@@ -259,8 +329,17 @@ impl PageDriver for Page {
             url: text("url"),
             title: text("title"),
             text: text("text"),
+            parts: snap["parts"].as_u64().unwrap_or(1) as usize,
             controls: controls.filter_map(Value::as_str).map(str::to_owned).collect(),
         })
+    }
+
+    fn read_text(&self, app: &str, part: usize) -> Res<String> {
+        let text = self.run_js(app, &page_js::text_part(part), After::Nothing)?;
+        if text.is_empty() {
+            bail!("The page text has no part {part}.");
+        }
+        Ok(text)
     }
 
     fn click(&self, app: &str, target: &str) -> Res<String> {
@@ -278,6 +357,7 @@ impl PageDriver for Page {
                 Err(AlfredError::needs_user("That is a password field. Please type the password yourself."))
             }
             "none" => bail!("No field matches {}.", quoted(target)),
+            "no option" => bail!("That list has no option {}.", quoted(&cut(text, 40))),
             _ => Ok(format!("Typed '{}'{}", cut(text, 40), if submit { " and submitted" } else { "" })),
         }
     }
@@ -345,12 +425,24 @@ mod tests {
     fn javascript_travels_as_argv() {
         let (bed, page) = bed("hello\n");
         assert_eq!(page.run_js("Safari", "document.title", After::Nothing).unwrap(), "hello");
-        assert_eq!(bed.proc.argvs(), [["osascript", "-", "document.title", READY]]);
+        assert_eq!(bed.proc.argvs(), [["osascript", "-", "document.title", READY, SEP]]);
         let s = script(&bed);
         assert!(s.contains("tell application \"Safari\""));
         assert!(s.contains("do JavaScript (item 1 of argv) in current tab of front window"));
         assert!(!s.contains("document.title"));
         assert_eq!(bed.proc.ran.lock()[0].timeout_s, 15.0);
+    }
+
+    #[test]
+    fn page_actions_open_nothing_when_no_page_is_open() {
+        let (bed, page) = bed(SEP);
+        assert_eq!(say(page.snapshot("Brave Browser")), "No page is open in Brave Browser.");
+        assert_eq!(say(page.click("Safari", "Next")), "No page is open in Safari.");
+        let s = script(&bed);
+        assert!(!s.contains("make new") && !s.contains("activate"));
+        // both checks come before anything that would start the browser or touch a page
+        let at = |part: &str| s.find(part).unwrap();
+        assert!(at("it is running") < at("count of windows") && at("count of windows") < at("do JavaScript"));
     }
 
     #[test]
@@ -452,7 +544,7 @@ mod tests {
         let (bed, page) = bed("ok");
         let said = page.type_text("Safari", "3", "say \"hi\"", true).unwrap();
         assert_eq!(said, "Typed 'say \"hi\"' and submitted");
-        assert!(argv(&bed)[2].contains(r#"const v="say \"hi\"""#) && argv(&bed)[2].contains("if(true)"));
+        assert!(argv(&bed)[2].contains(r#"let v="say \"hi\"""#) && argv(&bed)[2].contains("if(true)"));
         assert!(!script(&bed).contains("say \"hi\""));
         assert_eq!(page.type_text("Safari", "", "a", false).unwrap(), "Typed 'a'");
         assert!(argv(&bed)[2].contains("document.activeElement") && argv(&bed)[2].contains("if(false)"));
@@ -510,7 +602,7 @@ mod tests {
 
     #[test]
     fn close_tab_matches_through_argv() {
-        let (bed, page) = bed("closed YouTube - Home");
+        let (bed, page) = bed("found YouTube - Home");
         let said = page.close_tab("Google Chrome", "you\"tube.com").unwrap();
         assert_eq!(said, "Closed the tab 'YouTube - Home'");
         assert_eq!(argv(&bed)[..3], ["osascript", "-", "you\"tube.com"]);
@@ -519,6 +611,84 @@ mod tests {
         bed.proc.on(OSA, "none");
         assert_eq!(say(page.close_tab("Safari", "inbox")), "No open tab in Safari matches inbox.");
         assert!(script(&bed).contains("name of t contains c"));
+    }
+
+    #[test]
+    fn lists_the_tabs_of_every_window() {
+        let sep = '\u{1f}';
+        let raw = format!(
+            "false{sep}https://a.b/{sep}A{sep}B\ntrue{sep}missing value{sep}Start Page\nnoise\n\
+             false{sep}https://c.d/{sep}"
+        );
+        let (bed, page) = bed(&raw);
+        let tab = |title: &str, url: &str, active| TabInfo { title: title.into(), url: url.into(), active };
+        assert_eq!(
+            page.list_tabs("Brave Browser").unwrap(),
+            [
+                tab(&format!("A{sep}B"), "https://a.b/", false),
+                tab("Start Page", "", true),
+                tab("", "https://c.d/", false)
+            ]
+        );
+        let s = script(&bed);
+        assert!(s.contains("if not (it is running) then return out")); // asking must not start it
+        assert_eq!(argv(&bed), ["osascript", "-", SEP]);
+        assert!(s.contains("set a to active tab index of w") && s.contains("title of tabs of w"));
+        bed.proc.on(OSA, "");
+        assert!(page.list_tabs("Safari").unwrap().is_empty());
+        assert!(script(&bed).contains("index of current tab of w") && script(&bed).contains("name of tabs"));
+    }
+
+    #[test]
+    fn focus_tab_matches_through_argv_and_names_the_open_tabs() {
+        let (bed, page) = bed("found My Bank");
+        let first = |bed: &TestBed| String::from_utf8(bed.proc.ran.lock()[0].stdin.clone()).unwrap();
+        assert_eq!(page.focus_tab("Brave Browser", HOSTILE).unwrap(), "Switched to the tab 'My Bank'");
+        assert_eq!(bed.proc.argvs()[0][2], HOSTILE.to_lowercase());
+        let s = first(&bed);
+        assert!(!s.contains("rm -rf") && s.contains("title of t contains c"));
+        // by id: un-minimising reorders the windows, and a window held by number is then another one
+        assert!(s.contains("repeat with w in (get windows)") && s.contains("if minimized of w then"));
+        let at = |part: &str| s.find(part).unwrap();
+        assert!(at("set active tab index of w to i") < at("set index of w to 1"));
+        assert!(at("set index of w to 1") < at("activate") && at("activate") < at("return \"found \""));
+
+        let (bed, page) = self::bed("found Inbox");
+        page.focus_tab("Safari", "inbox").unwrap();
+        assert!(first(&bed).contains("set current tab of w to t"));
+        assert!(!first(&bed).contains("make new"));
+
+        // "none" to the search; read as a list it holds no tab
+        let (bed, page) = self::bed("none");
+        assert_eq!(say(page.focus_tab("Safari", "mail")), "No tab is open in Safari.");
+        assert_eq!(bed.proc.argvs().len(), 2);
+        bed.proc.on(OSA, "true\u{1f}https://bank.test/\u{1f}My Bank\nfalse\u{1f}https://a.b/\u{1f}A");
+        assert_eq!(
+            say(page.focus_tab("Safari", "mail")),
+            "No open tab in Safari matches mail. The open tabs are: 'My Bank', 'A'."
+        );
+    }
+
+    #[test]
+    fn long_pages_are_read_in_parts() {
+        let (bed, page) = bed("more words");
+        assert_eq!(page.read_text("Safari", 3).unwrap(), "more words");
+        assert!(argv(&bed)[2].ends_with(r"replace(/\n{2,}/g,'\n').slice(7000,10500).replace(/\p{Cs}/gu,'')"));
+        assert!(page.read_text("Safari", usize::MAX).is_ok());
+        bed.proc.on(OSA, "");
+        assert_eq!(say(page.read_text("Safari", 9)), "The page text has no part 9.");
+        bed.proc.on(OSA, r#"{"url":"u","title":"t","text":"x","parts":4,"controls":[]}"#);
+        assert_eq!(page.snapshot("Safari").unwrap().parts, 4);
+    }
+
+    #[test]
+    fn a_select_takes_one_of_its_options() {
+        let (bed, page) = bed("no option");
+        assert_eq!(
+            say(page.type_text("Safari", "4", "Atlantis", false)),
+            "That list has no option 'Atlantis'."
+        );
+        assert!(argv(&bed)[2].contains("e.tagName==='SELECT'"));
     }
 
     #[test]

@@ -1,4 +1,6 @@
 //! browser_control.
+use alfred_core::platform::{PageDriver, PageSnap, TabInfo};
+use alfred_core::text::{elide, plural};
 use alfred_core::tool::{boolean, integer, plain, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
@@ -55,6 +57,26 @@ pub(crate) fn web_url(raw: &str) -> Res<String> {
         bail!("I only open web addresses.");
     }
     Ok(url)
+}
+
+/// The browser that was named, else the one in front, else the default one.
+pub(crate) fn pick(page: &dyn PageDriver, ctx: &ToolCtx, named: &str) -> Res<String> {
+    let front = if named.is_empty() { ctx.platform.frontmost().0 } else { String::new() };
+    if !front.is_empty()
+        && let Ok(app) = page.pick_browser(&front)
+    {
+        return Ok(app);
+    }
+    page.pick_browser(named)
+}
+
+/// One line for each open tab.
+pub(crate) fn tab_lines(tabs: &[TabInfo]) -> String {
+    let line = |t: &TabInfo| {
+        let now = if t.active { " [current tab]" } else { "" };
+        format!("- {} ({}){now}", elide(&t.title, 60), elide(&t.url, 60))
+    };
+    tabs.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn first(args: &Args, keys: &[&str]) -> String {
@@ -118,11 +140,18 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
     }
 
     let Some(page) = ctx.platform.page() else { return Ok(MAC_ONLY.into()) };
-    let app = page.pick_browser(named)?;
+    let app = pick(page.as_ref(), ctx, named)?;
     let target = first(args, &["selector", "text", "description"]);
+    let tab_name = first(args, &["query", "target", "title", "url", "text"]);
     let done = match action.as_str() {
         "new_tab" => page.new_tab(&app)?,
-        "close_tab" => page.close_tab(&app, &first(args, &["query", "target", "title", "url", "text"]))?,
+        "close_tab" => page.close_tab(&app, &tab_name)?,
+        "list_tabs" => {
+            let tabs = page.list_tabs(&app)?;
+            let count = plural(tabs.len() as i64, "open tab");
+            return Ok(format!("{count} in {app}, titles read from the web:\n{}", tab_lines(&tabs)));
+        }
+        "switch_tab" if !tab_name.is_empty() => page.focus_tab(&app, &tab_name)?,
         "switch_tab" => page.switch_tab(&app, if direction.is_empty() { "next" } else { &direction })?,
         "reopen_closed_tab" => page.reopen_tab(&app)?,
         "close_window" => page.close_window(&app)?,
@@ -153,9 +182,15 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
             return Ok(if url.is_empty() { "The tab is empty.".into() } else { url });
         }
         "get_text" => {
-            let text = page.snapshot(&app)?.text;
+            let part = args.int("part", 1)?.max(1) as usize;
+            if part > 1 {
+                let text = page.read_text(&app, part)?;
+                return Ok(format!("Part {part} of the page text, read from the web: {text}"));
+            }
+            let PageSnap { text, parts, .. } = page.snapshot(&app)?;
             let text = if text.is_empty() { "(empty)" } else { &text };
-            return Ok(format!("Text of the page, read from the web: {text}"));
+            let of = if parts > 1 { format!(" (part 1 of {parts})") } else { String::new() };
+            return Ok(format!("Text of the page{of}, read from the web: {text}"));
         }
         "press" => {
             let key = args.str("key");
@@ -170,26 +205,28 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
 pub(crate) fn register(reg: &mut Registry) {
     let tool = Tool::new(
         "browser_control",
-        "One action in the user's own web browser: open a site, search the web, open, close or \
-         switch tabs, or click, type, scroll and read on the page in front. Pass 'browser' only \
-         when the user names one. For a job that needs several steps (search, then open, then \
-         click) use browser_task instead.",
+        "One action in the user's own web browser: open a site, search the web, list, switch, \
+         open or close tabs, or click, type, scroll and read in the current tab. go_to and search \
+         open a new tab: for one already open use switch_tab with its name, and to go to another \
+         page inside it use browser_task with tab. Pass 'browser' only when the user names one. \
+         For a job of several steps use browser_task.",
         control,
     )
-    .param("action", string("go_to | search | click | type | scroll | fill_form | get_text | get_url | press | new_tab | close_tab | switch_tab | reopen_closed_tab | close_window | back | forward | reload"))
+    .param("action", string("go_to | search | click | type | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload. go_to and search open a new tab; the others work in the current one"))
     .param("browser", string("Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Only when the user names one; omit to use their default browser."))
     .param("url", string("Address or site name for go_to / new_tab"))
-    .param("query", string("Search words for search; for close_tab, the title or site of the tab"))
+    .param("query", string("Search words for search; for switch_tab and close_tab, words from the title or site of the open tab"))
     .param("engine", string("Search engine: google | bing | duckduckgo | yandex (default: google)"))
     .param("selector", string("CSS selector for click / type"))
     .param("text", string("Visible text to click, or the text to type"))
     .param("description", string("What the element says, for click / type"))
-    .param("direction", string("up | down for scroll; next | prev for switch_tab"))
+    .param("direction", string("up | down for scroll; next | prev for switch_tab without a name"))
     .param("amount", integer("Unused; scroll moves most of one screen"))
     .param("key", string("Key name for press (e.g. Enter, Escape, Tab)"))
     .param("path", string("Unused"))
     .param("incognito", boolean("Unused"))
     .param("clear_first", boolean("Unused; type always replaces what is in the field"))
+    .param("part", integer("For get_text on a long page: which part to read, from 1 (default 1)"))
     .required(&["action"])
     .repeat(10);
     reg.add(tool);

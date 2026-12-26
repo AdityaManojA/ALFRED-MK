@@ -61,18 +61,20 @@
       "key": "STRING",
       "path": "STRING",
       "incognito": "BOOLEAN",
-      "clear_first": "BOOLEAN"
+      "clear_first": "BOOLEAN",
+      "part": "INTEGER"
     },
     "required": [
       "action"
     ],
     "behavior": null,
     "scheduling": null,
-    "description": "Controls any web browser. Use for: opening websites, searching the web, clicking elements, filling forms, scrolling, screenshots, navigation, any web-based task. Simple open/search requests launch the user's own browser normally (their real profile and logged-in accounts); interactive actions (click, type, fill_form...) attach an automation browser. Always pass the 'browser' parameter when the user specifies a browser (e.g. 'open in Edge', 'use Firefox', 'open Chrome'). Multiple browsers can run simultaneously. For a job that needs several steps (search, then open, then click...), use browser_task instead: it does all of them in one go."
+    "description": "One action in the user's own web browser: open a site, search the web, list, switch, open or close tabs, or click, type, scroll and read in the current tab. go_to and search open a new tab: for one already open use switch_tab with its name, and to go to another page inside it use browser_task with tab. Pass 'browser' only when the user names one. For a job of several steps use browser_task."
   },
   "browser_task": {
     "params": {
       "goal": "STRING",
+      "tab": "STRING",
       "start_url": "STRING",
       "browser": "STRING"
     },
@@ -82,7 +84,7 @@
     "behavior": "NON_BLOCKING",
     "behavior_was": null,
     "scheduling": null,
-    "description": "Does a whole job in the user's own browser (their Safari, Chrome, Brave or Edge, signed in as them), step after step, until it is finished: search, open results, click, fill forms, read pages and answer from them. Use this for anything that needs more than opening one page, e.g. 'search flights to Delhi and open the cheapest', 'open my last YouTube video and like it', 'what's the top story on Hacker News'. Pass the user's whole request as goal; do not split it into separate calls. It stops and returns a question before buying, sending, posting, deleting or passwords."
+    "description": "Does a whole job in the user's own signed-in browser, step after step: read pages, search, click, fill forms, move between tabs, answer. For anything already open ('this page', 'the tab with my bank', 'what is on my browser', 'go to the next page there', 'fill this form'), pass tab, never open a new one. Pass the whole request as goal. Asks before buying, sending, posting, deleting or passwords."
   },
   "budgets": {
     "params": {

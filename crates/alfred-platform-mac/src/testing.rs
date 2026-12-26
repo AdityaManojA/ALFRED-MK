@@ -184,6 +184,12 @@ impl PageDriver for NoPage {
     fn switch_tab(&self, _: &str, _: &str) -> Res<String> {
         unreachable!()
     }
+    fn list_tabs(&self, _: &str) -> Res<Vec<TabInfo>> {
+        unreachable!()
+    }
+    fn focus_tab(&self, _: &str, _: &str) -> Res<String> {
+        unreachable!()
+    }
     fn reopen_tab(&self, _: &str) -> Res<String> {
         unreachable!()
     }
@@ -191,6 +197,9 @@ impl PageDriver for NoPage {
         unreachable!()
     }
     fn snapshot(&self, _: &str) -> Res<PageSnap> {
+        unreachable!()
+    }
+    fn read_text(&self, _: &str, _: usize) -> Res<String> {
         unreachable!()
     }
     fn click(&self, _: &str, _: &str) -> Res<String> {

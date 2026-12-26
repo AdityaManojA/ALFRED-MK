@@ -2574,8 +2574,19 @@ impl Platform for NullPlatform {
 pub struct PageSnap {
     pub url: String,
     pub title: String,
+    /// Part 1 of the page text; `read_text` gives the others.
     pub text: String,
+    /// How many parts the page text has.
+    pub parts: usize,
     pub controls: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TabInfo {
+    pub title: String,
+    pub url: String,
+    /// The tab the user is looking at: the active one of the front window.
+    pub active: bool,
 }
 
 /// Drives the front tab of the user's own browser (Python: platform/mac_page.py). `target` is a
@@ -2586,9 +2597,16 @@ pub trait PageDriver: Send + Sync {
     fn new_tab(&self, app: &str) -> Res<String>;
     fn close_tab(&self, app: &str, query: &str) -> Res<String>;
     fn switch_tab(&self, app: &str, direction: &str) -> Res<String>;
+    /// The open tabs of every window, front window first. Never starts the browser.
+    fn list_tabs(&self, app: &str) -> Res<Vec<TabInfo>>;
+    /// Brings forward the open tab whose title or address contains `query`. The error names the
+    /// open tabs.
+    fn focus_tab(&self, app: &str, query: &str) -> Res<String>;
     fn reopen_tab(&self, app: &str) -> Res<String>;
     fn close_window(&self, app: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<PageSnap>;
+    /// One part of the page text, counted from 1.
+    fn read_text(&self, app: &str, part: usize) -> Res<String>;
     fn click(&self, app: &str, target: &str) -> Res<String>;
     /// target "" = the focused or first text field. Password fields are refused (NeedsUser).
     fn type_text(&self, app: &str, target: &str, text: &str, submit: bool) -> Res<String>;
