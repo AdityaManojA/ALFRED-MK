@@ -802,6 +802,9 @@ class DashboardServer:
             count = len(self._device_sessions)
             self._device_sessions.clear()
             self._save_device_sessions()
+            # A device that is already signed in must be signed out too.
+            self._tokens.clear()
+            self._token_keys.clear()
             return JSONResponse({"ok": True, "revoked": count})
 
         @app.post("/api/action")
@@ -1029,6 +1032,8 @@ class DashboardServer:
         @app.get("/api/background_tasks")
         async def background_tasks_ep(req: Request):
             """Return the list of tracked background tasks."""
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
             return JSONResponse({"ok": True, "tasks": list(self._background_tasks.values())})
 
         @app.websocket("/ws")

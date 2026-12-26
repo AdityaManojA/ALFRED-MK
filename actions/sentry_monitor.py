@@ -11,7 +11,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from core import confirm
 from core.sentry.monitor.controller import get_monitor_controller
+from core.sentry.monitor.parser import parse_monitoring_request
+from core.sentry.monitor.targets.command import CommandTarget
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +30,17 @@ def sentry_monitor_action(
     act = (action or "status").lower().strip()
 
     if act in ("start", "monitor", "watch"):
+        # The model may be repeating text from an email or web page: a shell command needs the user's click.
+        commands = [t.command for t in parse_monitoring_request(target) if isinstance(t, CommandTarget)]
+        if commands:
+            if confirm.pending_title():
+                return "There is already a confirmation waiting on screen. Answer that one first, sir."
+            return confirm.request(
+                key="sentry_monitor_command",
+                title="Run a shell command repeatedly?",
+                detail="; ".join(commands),
+                run=lambda: controller.start(goal=target, interval_seconds=interval_seconds),
+            )
         res = controller.start(goal=target, interval_seconds=interval_seconds)
         if res.get("active"):
             if res.get("target_count", 0) > 0:

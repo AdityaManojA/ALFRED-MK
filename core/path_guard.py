@@ -131,7 +131,7 @@ def check_path_access(raw_path: Union[str, Path, None]) -> tuple[bool, str]:
     lower = s_raw.lower().replace("/", "\\")
     if lower in ("desktop", "documents"):
         return True, ""
-    if lower.startswith("desktop\\") or lower.startswith("documents\\"):
+    if lower.startswith(("desktop\\", "documents\\")) and ".." not in lower.split("\\"):
         return True, ""
 
     try:
@@ -170,17 +170,13 @@ def check_path_access(raw_path: Union[str, Path, None]) -> tuple[bool, str]:
 
     # Non-Windows or path without drive letter
     if _OS != "Windows":
-        home = Path.home().resolve()
-        desktop = (home / "Desktop").resolve()
-        documents = (home / "Documents").resolve()
-        if p == desktop or desktop in p.parents or p == documents or documents in p.parents:
-            return True, ""
-        # Check /mnt/d or /mnt/e
-        s_p = str(p).lower()
-        if s_p.startswith("/mnt/d") or s_p.startswith("/mnt/e") or s_p.startswith("/d/") or s_p.startswith("/e/"):
+        home = Path.home()
+        roots = [home / n for n in ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies", "Videos")]
+        roots += [Path(r) for r in ("/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications", "/mnt/d", "/mnt/e", "/d", "/e")]
+        if any(p.is_relative_to(r.resolve()) for r in roots):
             return True, ""
 
-    return True, ""
+    return False, f"Access denied: '{p}' is outside the folders ALFRED may use."
 
 
 def is_safe_path(target: Union[str, Path, None]) -> bool:
