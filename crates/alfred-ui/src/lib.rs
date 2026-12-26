@@ -32,6 +32,8 @@ pub fn run(deps: UiDeps) -> Res<()> {
     if let Some(place) = place {
         viewport = viewport.with_position(place.pos);
     }
+    // On macOS the Dock keeps the bundle's own icon; a window icon would replace it.
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = tray::app_icon(&deps.core, 256) {
         let (width, height) = icon.dimensions();
         viewport = viewport.with_icon(egui::IconData { rgba: icon.into_raw(), width, height });

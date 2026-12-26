@@ -12,12 +12,14 @@ pub(crate) const AWAKE: &str = "awake";
 pub(crate) const SETTINGS: &str = "settings";
 pub(crate) const QUIT: &str = "quit";
 
-/// The icon the user picked (config app_icon, a file in Icons/), else the default one.
+/// The icon the user picked (config app_icon: a name or an old full path, any extension; the
+/// PNG of that name in Icons/ is used), else the black and white bat.
 pub(crate) fn app_icon(core: &Core, size: u32) -> Option<image::RgbaImage> {
     let (paths, picked) = (&core.paths, core.config.str("app_icon"));
-    let mut files = vec![paths.icon("baticon_Default.png"), paths.emblem_file()];
-    if !picked.is_empty() {
-        files.insert(0, paths.icon(&picked));
+    let stem = std::path::Path::new(&picked).file_stem().map(|s| s.to_string_lossy().into_owned());
+    let mut files = vec![paths.icon("Trasparent.png")];
+    if let Some(stem) = stem {
+        files.insert(0, paths.icon(&format!("{stem}.png")));
     }
     let image = files.iter().find_map(|f| image::open(f).ok());
     if image.is_none() {
@@ -149,6 +151,10 @@ mod tests {
         assert!(default.width().max(default.height()) == 64);
         bed.core.config.set("app_icon", json!("baticon_White.png")).unwrap();
         assert_ne!(app_icon(&bed.core, 64).unwrap(), default);
+        // An old setting: a full path to an .ico, which cannot be read; its PNG is used.
+        let white = app_icon(&bed.core, 64).unwrap();
+        bed.core.config.set("app_icon", json!("/old/Icons/baticon_White.ico")).unwrap();
+        assert_eq!(app_icon(&bed.core, 64).unwrap(), white);
         bed.core.config.set("app_icon", json!("gone.png")).unwrap();
         assert_eq!(app_icon(&bed.core, 64).unwrap(), default);
         assert!(Icon::from_rgba(default.clone().into_raw(), default.width(), default.height()).is_ok());

@@ -422,8 +422,21 @@ impl App {
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
         let muted = self.view.is_muted();
-        let mic = Button::new(if muted { "Muted" } else { "Mic on" }).min_size(vec2(mic_w, 30.0));
-        let mic = ui.add(mic).on_hover_text("Mute or unmute the microphone (F4)");
+        // In push-to-talk mode the mic passes nothing until the key is held: say so.
+        let hold = !muted && self.core.config.flag("push_to_talk_enabled");
+        let label = if muted {
+            "Muted"
+        } else if hold {
+            "Hold key"
+        } else {
+            "Mic on"
+        };
+        let hint = if hold {
+            "Push to talk is on: hold Ctrl+Space or the global hotkey to speak. Turn it off in Settings, Keys."
+        } else {
+            "Mute or unmute the microphone (F4)"
+        };
+        let mic = ui.add(Button::new(label).min_size(vec2(mic_w, 30.0))).on_hover_text(hint);
         let level = self.orb.level();
         if self.view.state == State::Listening && level > 0.01 {
             let inset = 2.0 + (1.0 - level) * 1.5;
