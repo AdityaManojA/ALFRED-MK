@@ -58,7 +58,7 @@ class TestMonitorTargets(unittest.TestCase):
                 tmp_path.unlink()
 
     def test_command_target_alerts_on_nonzero_exit(self):
-        t = CommandTarget("c1", "Failing Command", command="python -c \"import sys; sys.exit(42)\"", expected_code=0)
+        t = CommandTarget("c1", "Failing Command", command="exit 42", expected_code=0)
         status = t.poll()
         self.assertEqual(status, TargetStatus.ALERTED)
         alerted, msg = t.should_alert()

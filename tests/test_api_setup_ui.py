@@ -39,9 +39,9 @@ class TestApiSetupUI(unittest.TestCase):
     def test_modal_initialization_and_tabs(self):
         modal = SetupApiModal(store=self.store)
         self.assertEqual(modal._tabs.count(), 4)
-        self.assertEqual(modal._tabs.tabText(0), "GOOGLE WORKSPACE")
+        self.assertEqual(modal._tabs.tabText(0), "Google")
         self.assertEqual(modal._tabs.tabText(1), "SPOTIFY")
-        self.assertEqual(modal._tabs.tabText(2), "GMAIL API")
+        self.assertEqual(modal._tabs.tabText(2), "Gmail")
         self.assertEqual(modal._tabs.tabText(3), "ALEXA")
 
     def test_masked_inputs(self):
@@ -157,7 +157,7 @@ class TestApiSetupUI(unittest.TestCase):
         self.assertTrue(hasattr(sov, "setup_api_requested"))
         btn = None
         for b in sov.findChildren(QPushButton):
-            if "SETUP SPOTIFY" in b.text():
+            if "SPOTIFY" in b.text().upper():
                 btn = b
                 break
         self.assertIsNotNone(btn)

@@ -47,7 +47,7 @@ class TwoFaceSplitMirrorVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_clean)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  SPLIT-MIRROR SCAN // DUALITY")
+                         Qt.AlignmentFlag.AlignLeft, "SPLIT-MIRROR SCAN // DUALITY")
         painter.drawLine(self.mid_line)
 
 

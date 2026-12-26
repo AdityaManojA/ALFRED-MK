@@ -66,8 +66,8 @@ def _button(board, row_idx, text):
 def test_empty_board_shows_placeholder(parent):
     board = TaskBoard(FakeScheduler(), parent)
     first = board._rows.itemAt(0).widget()
-    assert isinstance(first, QLabel) and first.text() == "No scheduled local tasks."
-    assert board._pause.text() == "PAUSE"
+    assert isinstance(first, QLabel) and first.text() == "Nothing scheduled. Try \"remind me in ten minutes to stretch\"."
+    assert board._pause.text() == "Pause all"
     board._timer.stop()
 
 
@@ -84,13 +84,13 @@ def test_rows_sorted_formatted_and_buttons(parent):
     rows = _rows(board)
     # sorted by raw trigger_time string ("garbage" sorts after ISO dates);
     # unparseable time shown as --:--, message truncated to 42 chars
-    assert rows[0] == ("09:05  " + "x" * 42 + "  [DONE]", ["ACK", "DEL"])
-    assert rows[1] == ("15:30  Later  [PENDING]", ["ABORT", "NOW", "DEL"])
-    assert rows[2] == ("--:--  Task  [DONE]", ["DEL"])
+    assert rows[0] == ("Thu 01 Jan, 09:05  " + "x" * 42 + "  · done", ["Got it", "Delete"])
+    assert rows[1] == ("Thu 01 Jan, 15:30  Later  · pending", ["Cancel", "Run now", "Delete"])
+    assert rows[2] == ("--:--  Task  · done", ["Delete"])
 
 
 @pytest.mark.parametrize("button, call", [
-    ("ABORT", "cancel"), ("NOW", "trigger_now"), ("DEL", "delete"),
+    ("Cancel", "cancel"), ("Run now", "trigger_now"), ("Delete", "delete"),
 ])
 def test_row_buttons_call_scheduler(parent, button, call):
     sched = FakeScheduler([{"id": "t1", "trigger_time": "2026-01-01T10:00:00", "status": "pending",
@@ -105,7 +105,7 @@ def test_ack_button_calls_acknowledge(parent):
     sched = FakeScheduler([{"id": "r1", "trigger_time": "2026-01-01T10:00:00", "status": "done"}])
     board = TaskBoard(sched, parent)
     board._timer.stop()
-    _button(board, 0, "ACK").click()
+    _button(board, 0, "Got it").click()
     assert sched.calls == [("acknowledge", "r1")]
 
 
@@ -113,7 +113,7 @@ def test_delete_refreshes_to_empty(parent):
     sched = FakeScheduler([{"id": "d", "trigger_time": "2026-01-01T10:00:00", "status": "pending"}])
     board = TaskBoard(sched, parent)
     board._timer.stop()
-    _button(board, 0, "DEL").click()
+    _button(board, 0, "Delete").click()
     _app.processEvents()
     assert _rows(board) == []
 
@@ -123,16 +123,16 @@ def test_toggle_pause_flips_scheduler_and_label(parent):
     board = TaskBoard(sched, parent)
     board._timer.stop()
     board._pause.click()
-    assert sched.paused is True and board._pause.text() == "RESUME"
+    assert sched.paused is True and board._pause.text() == "Resume"
     board._pause.click()
-    assert sched.paused is False and board._pause.text() == "PAUSE"
+    assert sched.paused is False and board._pause.text() == "Pause all"
 
 
 def test_present_event_armed_macro_shows_notice(parent):
     board = TaskBoard(FakeScheduler(), parent)
     board._timer.stop()
     board.present_event({"action_type": "macro", "warned": True, "status": "pending"})
-    assert "AUTOMATION ARMED" in board._notice.text()
+    assert "runs in 10 seconds" in board._notice.text()
     assert not board._notice.isHidden()
 
 
@@ -140,7 +140,7 @@ def test_present_event_delivered_reminder(parent):
     board = TaskBoard(FakeScheduler(), parent)
     board._timer.stop()
     board.present_event({"action_type": "speak", "status": "done"})
-    assert board._notice.text().startswith("REMINDER DELIVERED")
+    assert board._notice.text().startswith("Reminder delivered")
 
 
 def test_present_event_other_task_keeps_notice_hidden(parent):

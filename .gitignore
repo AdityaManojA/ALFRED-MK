@@ -76,4 +76,26 @@ coverage.xml
 # audio ducker: original volumes while other apps are lowered (machine-local)
 data/duck_state.json
 data/duck_state.json.tmp
+data/claude_session.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/device_sessions.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/music_playlist.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+data/ui_state.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+data/focus_ledger.json
+
+# machine-local state: pairings, window place, playlist, per-user protocols
+config/users/Master_Wayne/protocols.yaml
+data/claude_tools.json
+# the readme's screenshots (ALFRED's own screenshots/ stay ignored)
+!docs/screenshots/
 ci-requirements.txt
+data/echo_wake_rejects/
+data/echo_requests/
+data/echo_address.txt

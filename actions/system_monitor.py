@@ -180,7 +180,11 @@ def _get_cpu_temp() -> float:
 
 def get_system_status() -> dict:
     """Snapshot of current system metrics for the system_status tool."""
+    me = psutil.Process()
+    me.cpu_percent(None)                # starts ALFRED's own measurement over the same 0.1 s
     cpu = psutil.cpu_percent(interval=0.1)
+    own_cpu = me.cpu_percent(None) / (psutil.cpu_count() or 1)
+    own_mb = me.memory_info().rss / 1024 ** 2
     ram = psutil.virtual_memory()
     temp = _get_cpu_temp()
     gpu = _get_gpu_usage()
@@ -199,6 +203,9 @@ def get_system_status() -> dict:
         "gpu_percent": round(gpu, 1) if gpu >= 0 else None,
         "uptime": f"{uptime_h}h {uptime_m}m",
         "process_count": len(psutil.pids()),
+        # ALFRED itself (this Python process), for "how much are you using?"
+        "alfred_cpu_percent": round(own_cpu, 1),
+        "alfred_ram_mb": round(own_mb),
     }
 
 
@@ -326,7 +333,10 @@ def watch_process_tree(
                 active_pids.add(pid)
                 cpu = proc.info["cpu_percent"] or 0.0
 
-                if cpu >= cpu_threshold and not is_protected_process(proc):
+                # Python is ALFRED itself (its window, the wake check): never
+                # reported as a runaway process to the user
+                own = str(proc.info["name"] or "").lower().startswith("python")
+                if cpu >= cpu_threshold and not own and not is_protected_process(proc):
                     with _TRACKER_LOCK:
                         if pid not in _CPU_STREAK_TRACKER:
                             _CPU_STREAK_TRACKER[pid] = {

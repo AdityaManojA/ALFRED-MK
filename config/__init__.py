@@ -18,8 +18,9 @@ def get_config() -> dict:
         return {}
 
 def get_os() -> str:
-    """Returns: 'windows' | 'mac' | 'linux'"""
-    return get_config().get("os_system", _platform_os()).lower()
+    """Returns: 'windows' | 'mac' | 'linux': the machine's, never a setting (a stale
+    os_system: windows on a Mac made tools press the Windows key)."""
+    return _platform_os()
 
 def is_windows() -> bool: return get_os() == "windows"
 def is_mac()     -> bool: return get_os() == "mac"

@@ -77,10 +77,10 @@ def test_resize_lays_out_four_quadrants(widget):
     _resize(widget, 300)
     assert (widget._mid_x, widget._mid_y, widget._w_int, widget._h_int) == (150, 46, 300, 92)
     assert rect_tuple(widget._rect_backplate) == (1.0, 1.0, 298.0, 90.0)
-    assert rect_tuple(widget._rect_git_val) == (6.0, 18.0, 140.0, 16.0)
-    assert rect_tuple(widget._rect_ports_lbl) == (156.0, 4.0, 140.0, 12.0)
-    assert rect_tuple(widget._rect_proc_val) == (6.0, 64.0, 140.0, 16.0)
-    assert rect_tuple(widget._rect_sess_val) == (156.0, 64.0, 140.0, 16.0)
+    assert rect_tuple(widget._rect_git_val) == (6.0, 21.0, 140.0, 18.0)
+    assert rect_tuple(widget._rect_ports_lbl) == (156.0, 4.0, 140.0, 16.0)
+    assert rect_tuple(widget._rect_proc_val) == (6.0, 67.0, 140.0, 18.0)
+    assert rect_tuple(widget._rect_sess_val) == (156.0, 67.0, 140.0, 18.0)
 
 
 def test_apply_snapshot_only_replaces_on_text_change(widget, monkeypatch):

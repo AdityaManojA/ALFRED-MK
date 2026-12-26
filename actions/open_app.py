@@ -52,7 +52,7 @@ _APP_ALIASES: dict[str, dict[str, str]] = {
     "file explorer":      {"Windows": "explorer.exe",            "Darwin": "Finder",               "Linux": "nautilus"},
     "finder":             {"Windows": "explorer.exe",            "Darwin": "Finder",               "Linux": "nautilus"},
     "task manager":       {"Windows": "taskmgr.exe",             "Darwin": "Activity Monitor",     "Linux": "gnome-system-monitor"},
-    "settings":           {"Windows": "ms-settings:",            "Darwin": "System Preferences",   "Linux": "gnome-control-center"},
+    "settings":           {"Windows": "ms-settings:",            "Darwin": "System Settings",     "Linux": "gnome-control-center"},
     "calculator":         {"Windows": "calc.exe",                "Darwin": "Calculator",           "Linux": "gnome-calculator"},
     "paint":              {"Windows": "mspaint.exe",             "Darwin": "Preview",              "Linux": "gimp"},
     "instagram":          {"Windows": "Instagram",               "Darwin": "Instagram",            "Linux": "firefox"},
@@ -249,59 +249,36 @@ def _launch_windows(app_name: str) -> bool:
     return False
 
 
+# Services with no Mac app on most machines: their site, in the default browser
+_MAC_WEB = {"instagram": "instagram.com", "tiktok": "tiktok.com", "netflix": "netflix.com",
+            "youtube": "youtube.com", "gmail": "mail.google.com", "twitter": "x.com", "x": "x.com",
+            "facebook": "facebook.com", "linkedin": "linkedin.com", "reddit": "reddit.com",
+            "chatgpt": "chatgpt.com", "claude": "claude.ai"}
+
+
 def _launch_macos(app_name: str) -> bool:
-    """Launch an app on macOS via open -a, a PATH binary, or Spotlight search.
-    Returns True if any method appears to succeed.
-    """
-
-    try:
-        result = subprocess.run(
-            ["open", "-a", app_name],
-            capture_output=True, timeout=8
-        )
-        if result.returncode == 0:
-            time.sleep(1.0)
-            return True
-    except Exception:
-        pass
-
-    try:
-        result = subprocess.run(
-            ["open", "-a", f"{app_name}.app"],
-            capture_output=True, timeout=8
-        )
-        if result.returncode == 0:
-            time.sleep(1.0)
-            return True
-    except Exception:
-        pass
-
-    binary = shutil.which(app_name) or shutil.which(app_name.lower())
-    if binary:
+    """Launch an app on macOS: by name, else the installed app whose name matches (Spotlight's
+    index), else the service's website. No fixed waits and no simulated keystrokes."""
+    def _open(*args: str) -> bool:
         try:
-            subprocess.Popen(
-                [binary],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
-            time.sleep(1.0)
-            return True
+            return subprocess.run(["open", *args], capture_output=True, timeout=8).returncode == 0
         except Exception:
-            pass
+            return False
 
-    try:
-        import pyautogui
-        pyautogui.hotkey("command", "space")
-        time.sleep(0.6)
-        pyautogui.write(app_name, interval=0.05)
-        time.sleep(0.8)
-        pyautogui.press("enter")
-        time.sleep(1.5)
+    if _open("-a", app_name):
         return True
-    except Exception as e:
-        print(f"[open_app] Spotlight failed: {e}")
-
-    return False
+    try:
+        q = app_name.replace("'", "")
+        found = subprocess.run(
+            ["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemDisplayName == '*{q}*'cd"],
+            capture_output=True, text=True, timeout=5).stdout.split("\n")
+        apps = sorted((f for f in found if f.endswith(".app")), key=len)   # shortest: the closest name
+        if apps and _open(apps[0]):
+            return True
+    except Exception:
+        pass
+    site = _MAC_WEB.get(app_name.lower().strip())
+    return bool(site) and _open(f"https://{site}")
 
 
 _LINUX_TERMINAL_FALLBACKS = [

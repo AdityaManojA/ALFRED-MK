@@ -1,1 +1,4 @@
 graphify-out/graph.json merge=graphify
+# Shell scripts must keep LF on every OS (CRLF breaks bash on macOS/Linux)
+*.sh       text eol=lf
+*.command  text eol=lf

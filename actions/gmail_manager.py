@@ -155,11 +155,11 @@ def fetch_unread_emails(max_count: int = 5, query: Optional[str] = None) -> List
         selected_ids = msg_ids[-max_count:]
         selected_ids.reverse()
 
-        for mid in selected_ids:
-            status, data = mail.fetch(mid, "(RFC822)")
-            if status != "OK" or not data:
-                continue
-            raw_email = data[0][1]
+        # one request for all of them, and only each message's start: whole messages with
+        # their images and attachments took 6-30 s; headers and the text part come first
+        status, data = mail.fetch(b",".join(selected_ids), "(BODY.PEEK[]<0.20000>)")
+        raws = [d[1] for d in (data or []) if isinstance(d, tuple)] if status == "OK" else []
+        for raw_email in reversed(raws):    # the server answers oldest first
             msg = email.message_from_bytes(raw_email)
 
             sender = _clean_header_str(msg.get("From", "Unknown"))
@@ -271,18 +271,18 @@ def gmail_manager(
         if pw and not user:
             setup_notice = (
                 "Sir, your 16-character Google App Password is recognized, but I require your Gmail address. "
-                "Please configure 'gmail_user' via Tactical Controls -> Setup API Backends or in config/api_keys.json."
+                "Please configure 'gmail_user' via Controls > API connections or in config/api_keys.json."
             )
         elif user and not pw:
             setup_notice = (
                 f"Sir, your Gmail account ({user}) is configured, but requires your 16-character Google App Password. "
-                "Please add 'gmail_app_password' via Tactical Controls -> Setup API Backends or in config/api_keys.json."
+                "Please add 'gmail_app_password' via Controls > API connections or in config/api_keys.json."
             )
         else:
             setup_notice = (
                 "Sir, Gmail integration is ready but requires your Google account credentials. "
                 "Please add 'gmail_user' and 'gmail_app_password' (your 16-character Google App Password) "
-                "in Tactical Controls -> Setup API Backends or in config/api_keys.json."
+                "in Controls > API connections or in config/api_keys.json."
             )
         if player:
             try:

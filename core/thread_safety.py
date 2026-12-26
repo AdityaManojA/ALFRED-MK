@@ -15,7 +15,7 @@ import threading
 import traceback
 from typing import Any, Callable
 
-from PyQt6.QtCore import QCoreApplication, QThread, QTimer
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, QThread
 from PyQt6.QtWidgets import QApplication
 
 # ── Configuration Constants ──────────────────────────────────────────────────
@@ -66,18 +66,48 @@ def assert_gui_thread(
     return True
 
 
+class _Call(QEvent):
+    """Carries a function to the GUI thread."""
+
+    def __init__(self, fn: Callable[[], Any]) -> None:
+        super().__init__(QEvent.Type.User)
+        self.fn = fn
+
+
+class _Runner(QObject):
+    """Lives on the GUI thread and runs what is posted to it."""
+
+    def customEvent(self, event: QEvent) -> None:
+        """Run the function the event carries."""
+        event.fn()
+
+
+_runner: _Runner | None = None
+_runner_lock = threading.Lock()
+
+
+def _post(app: QCoreApplication, fn: Callable[[], Any]) -> None:
+    """Queue `fn` on the GUI thread. A QTimer started on a plain Python thread never fires."""
+    global _runner
+    with _runner_lock:
+        if _runner is None:
+            _runner = _Runner()
+            _runner.moveToThread(app.thread())
+    QCoreApplication.postEvent(_runner, _Call(fn))
+
+
 def run_on_gui_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
     """Execute `fn(*args, **kwargs)` on the Qt GUI thread.
 
     If already on the GUI thread, executes immediately.
-    If called from a worker thread, schedules it via QTimer.singleShot(0, ...).
+    If called from a worker thread, queues it on the GUI thread and returns at once.
     """
     if is_gui_thread():
         fn(*args, **kwargs)
     else:
         app = QApplication.instance()
         if app is not None:
-            QTimer.singleShot(0, lambda: fn(*args, **kwargs))
+            _post(app, lambda: fn(*args, **kwargs))
         else:
             # Fallback when Qt app is not yet instantiated
             fn(*args, **kwargs)
@@ -87,7 +117,7 @@ def gui_thread_only(func: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator ensuring a method/function runs on the GUI thread.
 
     If invoked from an off-thread, it re-dispatches the call to the Qt event loop
-    via QTimer.singleShot(0, ...) and returns None immediately.
+    and returns None immediately.
     """
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:

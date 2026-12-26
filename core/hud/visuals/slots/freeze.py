@@ -48,7 +48,7 @@ class FreezeCoreLatticeVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_ice)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  CRYOGENIC CORE // LATTICE")
+                         Qt.AlignmentFlag.AlignLeft, "CRYOGENIC CORE // LATTICE")
         painter.drawLines(self.spokes)
 
 

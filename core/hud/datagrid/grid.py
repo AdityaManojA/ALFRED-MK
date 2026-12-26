@@ -34,8 +34,11 @@ class DeveloperDataGridWidget(QWidget):
         self._cached_cells = ("", "", "", "")
 
         # Pre-allocated static styles, fonts, colors, and pens
-        self._font_lbl = QFont("Consolas", 6, QFont.Weight.Bold)
-        self._font_val = QFont("Consolas", 7, QFont.Weight.DemiBold)
+        # the interface font at its small size (ui.UI_SIZE_SMALL), so the grid matches the rest
+        self._font_lbl = QFont(["Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.Normal)
+        self._font_lbl.setPointSizeF(8.5)
+        self._font_val = QFont(["Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "Arial"], -1, QFont.Weight.DemiBold)
+        self._font_val.setPointSizeF(8.5)
         self._cached_theme_name: str | None = None
         self._c_bg = QColor("#0c0d14")
         self._c_border = QColor("#222748")
@@ -82,14 +85,14 @@ class DeveloperDataGridWidget(QWidget):
         self._mid_y = int(mid_y)
 
         self._rect_backplate.setRect(1, 1, W - 2, H - 2)
-        self._rect_git_lbl.setRect(6, 4, mid_x - 10, 12)
-        self._rect_git_val.setRect(6, 18, mid_x - 10, 16)
-        self._rect_ports_lbl.setRect(mid_x + 6, 4, mid_x - 10, 12)
-        self._rect_ports_val.setRect(mid_x + 6, 18, mid_x - 10, 16)
-        self._rect_proc_lbl.setRect(6, mid_y + 4, mid_x - 10, 12)
-        self._rect_proc_val.setRect(6, mid_y + 18, mid_x - 10, 16)
-        self._rect_sess_lbl.setRect(mid_x + 6, mid_y + 4, mid_x - 10, 12)
-        self._rect_sess_val.setRect(mid_x + 6, mid_y + 18, mid_x - 10, 16)
+        self._rect_git_lbl.setRect(6, 4, mid_x - 10, 16)
+        self._rect_git_val.setRect(6, 21, mid_x - 10, 18)
+        self._rect_ports_lbl.setRect(mid_x + 6, 4, mid_x - 10, 16)
+        self._rect_ports_val.setRect(mid_x + 6, 21, mid_x - 10, 18)
+        self._rect_proc_lbl.setRect(6, mid_y + 4, mid_x - 10, 16)
+        self._rect_proc_val.setRect(6, mid_y + 21, mid_x - 10, 18)
+        self._rect_sess_lbl.setRect(mid_x + 6, mid_y + 4, mid_x - 10, 16)
+        self._rect_sess_val.setRect(mid_x + 6, mid_y + 21, mid_x - 10, 18)
 
     def dispose(self) -> None:
         """Stop background worker if needed."""
@@ -132,6 +135,11 @@ class DeveloperDataGridWidget(QWidget):
         self._pen_pri = QPen(self._c_pri)
         self._pen_warn = QPen(self._c_warn)
 
+    @staticmethod
+    def _fit(p: QPainter, text: str, rect: QRectF) -> str:
+        """The text, shortened with an ellipsis if it is wider than its cell."""
+        return p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
+
     def paintEvent(self, _):
         """Draw the backplate, dividers, and four label/value cells coloured by each cell's state."""
         p = QPainter(self)
@@ -146,9 +154,9 @@ class DeveloperDataGridWidget(QWidget):
         pen_dim = self._pen_dim
 
         # Frame backplate
-        p.fillRect(self._rect_backplate, self._c_bg)
+        p.setBrush(QBrush(self._c_bg))
         p.setPen(self._pen_border)
-        p.drawRect(self._rect_backplate)
+        p.drawRoundedRect(self._rect_backplate, 8, 8)
 
         # Grid dividing lines
         mid_x = self._mid_x
@@ -159,35 +167,35 @@ class DeveloperDataGridWidget(QWidget):
         # 1. GIT (Top-Left)
         p.setFont(self._font_lbl)
         p.setPen(pen_dim)
-        p.drawText(self._rect_git_lbl, Qt.AlignmentFlag.AlignLeft, "GIT BRANCH // STATUS")
+        p.drawText(self._rect_git_lbl, Qt.AlignmentFlag.AlignLeft, "Git")
         p.setFont(self._font_val)
         git_st = self.snapshot.git_state
         p.setPen(pen_pri if git_st == "accent" else (pen_warn if git_st == "warn" else pen_dim))
-        p.drawText(self._rect_git_val, Qt.AlignmentFlag.AlignLeft, self.snapshot.git_text)
+        p.drawText(self._rect_git_val, Qt.AlignmentFlag.AlignLeft, self._fit(p, self.snapshot.git_text, self._rect_git_val))
 
         # 2. PORTS (Top-Right)
         p.setFont(self._font_lbl)
         p.setPen(pen_dim)
-        p.drawText(self._rect_ports_lbl, Qt.AlignmentFlag.AlignLeft, "LISTENING PORTS")
+        p.drawText(self._rect_ports_lbl, Qt.AlignmentFlag.AlignLeft, "Ports")
         p.setFont(self._font_val)
         ports_st = self.snapshot.ports_state
         p.setPen(pen_pri if ports_st == "accent" else (pen_warn if ports_st == "warn" else pen_dim))
-        p.drawText(self._rect_ports_val, Qt.AlignmentFlag.AlignLeft, self.snapshot.ports_text)
+        p.drawText(self._rect_ports_val, Qt.AlignmentFlag.AlignLeft, self._fit(p, self.snapshot.ports_text, self._rect_ports_val))
 
         # 3. TOP PROC (Bottom-Left)
         p.setFont(self._font_lbl)
         p.setPen(pen_dim)
-        p.drawText(self._rect_proc_lbl, Qt.AlignmentFlag.AlignLeft, "TOP RES PROCESS")
+        p.drawText(self._rect_proc_lbl, Qt.AlignmentFlag.AlignLeft, "Top process")
         p.setFont(self._font_val)
         proc_st = self.snapshot.proc_state
         p.setPen(pen_pri if proc_st == "accent" else (pen_warn if proc_st == "warn" else pen_dim))
-        p.drawText(self._rect_proc_val, Qt.AlignmentFlag.AlignLeft, self.snapshot.proc_text)
+        p.drawText(self._rect_proc_val, Qt.AlignmentFlag.AlignLeft, self._fit(p, self.snapshot.proc_text, self._rect_proc_val))
 
         # 4. SESSION (Bottom-Right)
         p.setFont(self._font_lbl)
         p.setPen(pen_dim)
-        p.drawText(self._rect_sess_lbl, Qt.AlignmentFlag.AlignLeft, "SESSION TELEMETRY")
+        p.drawText(self._rect_sess_lbl, Qt.AlignmentFlag.AlignLeft, "Session")
         p.setFont(self._font_val)
         sess_st = self.snapshot.session_state
         p.setPen(pen_pri if sess_st == "accent" else (pen_warn if sess_st == "warn" else pen_dim))
-        p.drawText(self._rect_sess_val, Qt.AlignmentFlag.AlignLeft, self.snapshot.session_text)
+        p.drawText(self._rect_sess_val, Qt.AlignmentFlag.AlignLeft, self._fit(p, self.snapshot.session_text, self._rect_sess_val))

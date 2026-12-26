@@ -17,6 +17,7 @@ app = QApplication.instance() or QApplication(sys.argv)
 
 from ui.overlays import plugin_settings_overlay
 from ui.overlays.plugin_settings_overlay import PluginSettingsOverlay
+from ui import C
 
 
 def _section(**overrides):
@@ -52,15 +53,15 @@ def test_empty_sections_shows_placeholder_and_no_save_button():
     ov = PluginSettingsOverlay([])
     texts = [lbl.text() for lbl in ov.findChildren(QLabel)]
     assert any("No configurable plugins are installed" in t for t in texts)
-    assert _buttons(ov, "SAVE CHANGES") == []
-    assert len(_buttons(ov, "SETUP API")) == 1
+    assert _buttons(ov, "Save changes") == []
+    assert len(_buttons(ov, "Set up APIs")) == 1
     assert ov._widgets == {}
 
 
 def test_none_sections_treated_as_empty():
     ov = PluginSettingsOverlay(None)
     assert ov._sections == []
-    assert _buttons(ov, "SAVE CHANGES") == []
+    assert _buttons(ov, "Save changes") == []
 
 
 def test_builds_widget_per_field_with_correct_types_and_values():
@@ -80,7 +81,7 @@ def test_builds_widget_per_field_with_correct_types_and_values():
     assert isinstance(enabled, QPushButton) and enabled.isCheckable() and enabled.isChecked()
     assert enabled.text() == "ACTIVE"
     assert ov._types[("weather", "units")] == "choice"
-    assert len(_buttons(ov, "SAVE CHANGES")) == 1
+    assert len(_buttons(ov, "Save changes")) == 1
 
 
 def test_invalid_fields_skipped_and_defaults_used():
@@ -146,13 +147,13 @@ def test_save_all_persists_each_namespace_and_marks_saved(saved_configs):
     assert [ns for ns, _ in saved_configs] == ["weather", "beta"]
     assert saved_configs[0][1]["city"] == "Gotham"
     assert saved_configs[1][1] == {"k": "v"}
-    assert ov._status_labels["weather"].text() == "Saved ✓"
-    assert ov._status_labels["beta"].text() == "Saved ✓"
+    assert ov._status_labels["weather"].text() == "Saved"
+    assert ov._status_labels["beta"].text() == "Saved"
 
 
 def test_save_button_click_triggers_save(saved_configs):
     ov = PluginSettingsOverlay([_section()])
-    _buttons(ov, "SAVE CHANGES")[0].click()
+    _buttons(ov, "Save changes")[0].click()
     assert saved_configs and saved_configs[0][0] == "weather"
 
 
@@ -160,7 +161,7 @@ def test_setup_api_button_emits_signal():
     ov = PluginSettingsOverlay([])
     got = []
     ov.setup_api_requested.connect(lambda: got.append(True))
-    _buttons(ov, "SETUP API")[0].click()
+    _buttons(ov, "Set up APIs")[0].click()
     assert got == [True]
 
 
@@ -209,9 +210,9 @@ def test_run_action_saves_then_reports_result(saved_configs, result, expected_ok
     lbl = ov._status_labels["weather"]
     assert lbl.text() == expected_msg
     if expected_ok:
-        assert "#ff6b6b" not in lbl.styleSheet()
+        assert C.RED not in lbl.styleSheet()
     else:
-        assert "#ff6b6b" in lbl.styleSheet()
+        assert C.RED in lbl.styleSheet()
 
 
 def test_run_action_exception_reported_as_failure(saved_configs):
@@ -222,7 +223,7 @@ def test_run_action_exception_reported_as_failure(saved_configs):
     with patch.object(plugin_settings_overlay.threading, "Thread", _SyncThread):
         ov._run_action("weather")
     assert ov._status_labels["weather"].text() == "boom"
-    assert "#ff6b6b" in ov._status_labels["weather"].styleSheet()
+    assert C.RED in ov._status_labels["weather"].styleSheet()
 
 
 def test_run_action_real_thread_delivers_result(saved_configs):

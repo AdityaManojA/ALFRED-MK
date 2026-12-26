@@ -46,7 +46,7 @@ class RiddlerCipherVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_cipher)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  CIPHER MATRIX // ENIGMA")
+                         Qt.AlignmentFlag.AlignLeft, "CIPHER MATRIX // ENIGMA")
         painter.setPen(self.pen_dim)
         painter.drawRect(self.rect_inner)
 

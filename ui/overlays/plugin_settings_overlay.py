@@ -24,6 +24,7 @@ from ui import (
     C,
     tech_font,
     mono_font,
+    _frost_css,
 )
 
 
@@ -56,7 +57,7 @@ class PluginSettingsOverlay(QWidget):
         self._status_labels: dict[str, QLabel] = {} # namespace -> status QLabel
         self._test_done.connect(self._on_test_done)
 
-        self._fs = (f"QLineEdit {{ background: rgba(3, 14, 25, 0.85); color: {C.TEXT}; "
+        self._fs = (f"QLineEdit {{ background: {_frost_css(C.PANEL, 0.85)}; color: {C.TEXT}; "
                     f"border: 1px solid {C.BORDER_B}; border-radius: 4px; padding: 4px 8px; }}"
                     f"QLineEdit:focus {{ border: 1px solid {C.PRI}; }}")
 
@@ -64,7 +65,7 @@ class PluginSettingsOverlay(QWidget):
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(8)
 
-        root.addWidget(self._lbl("⚙  EXTENSION CONFIGURATION MATRIX", 12, True))
+        root.addWidget(self._lbl("Plugin settings", 12, True))
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         root.addWidget(sep)
@@ -92,25 +93,25 @@ class PluginSettingsOverlay(QWidget):
         # ── bottom buttons ───────────────────────────────────────────────────
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
         if self._sections:
-            save_btn = QPushButton("▸  SAVE CHANGES")
+            save_btn = QPushButton("Save changes")
             save_btn.setFixedHeight(34)
             save_btn.setFont(tech_font(9, QFont.Weight.Bold, 50))
             save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             save_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0,240,255,0.15), stop:1 rgba(0,180,255,0.06));
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.PRI, 0.15)}, stop:1 {_frost_css(C.PRI, 0.06)});
                     color: {C.PRI};
                     border: 1px solid {C.PRI}; border-radius: 5px;
                 }}
                 QPushButton:hover {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0,240,255,0.28), stop:1 rgba(0,200,255,0.12));
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {_frost_css(C.PRI, 0.28)}, stop:1 {_frost_css(C.PRI, 0.12)});
                     color: {C.TEXT_BRIGHT}; border-color: {C.TEXT_BRIGHT};
                 }}
             """)
             save_btn.clicked.connect(self._save_all)
             btn_row.addWidget(save_btn)
 
-        api_btn = QPushButton("◈  SETUP API")
+        api_btn = QPushButton("Set up APIs")
         api_btn.setFixedHeight(34)
         api_btn.setFont(mono_font(8, QFont.Weight.Bold, letter_spacing=0.5))
         api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -124,7 +125,7 @@ class PluginSettingsOverlay(QWidget):
         api_btn.clicked.connect(lambda: self.setup_api_requested.emit())
         btn_row.addWidget(api_btn)
 
-        close_btn = QPushButton("CLOSE")
+        close_btn = QPushButton("Close")
         close_btn.setFixedHeight(34)
         close_btn.setFont(tech_font(9))
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -175,9 +176,9 @@ class PluginSettingsOverlay(QWidget):
                 w.setFont(tech_font(9))
                 w.setFixedHeight(30)
                 w.setStyleSheet(
-                    f"QComboBox {{ background: rgba(3, 14, 25, 0.85); color: {C.TEXT}; "
+                    f"QComboBox {{ background: {_frost_css(C.PANEL, 0.85)}; color: {C.TEXT}; "
                     f"border: 1px solid {C.BORDER_B}; border-radius: 4px; padding: 2px 8px; }}"
-                    f"QComboBox QAbstractItemView {{ background: #030e19; color: {C.TEXT}; "
+                    f"QComboBox QAbstractItemView {{ background: {C.PANEL}; color: {C.TEXT}; "
                     f"selection-background-color: {C.PRI_GHO}; }}")
                 if stored is not None:
                     w.setCurrentText(str(stored))
@@ -213,7 +214,7 @@ class PluginSettingsOverlay(QWidget):
             ab.setFont(tech_font(8, QFont.Weight.Bold, 40))
             ab.setCursor(Qt.CursorShape.PointingHandCursor)
             ab.setStyleSheet(f"""
-                QPushButton {{ background: rgba(0, 240, 255, 0.08); color: {C.PRI};
+                QPushButton {{ background: {_frost_css(C.PRI, 0.08)}; color: {C.PRI};
                     border: 1px solid {C.PRI_DIM}; border-radius: 4px; }}
                 QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
             """)
@@ -268,7 +269,7 @@ class PluginSettingsOverlay(QWidget):
                 self._save_ns(ns)
                 lbl = self._status_labels.get(ns)
                 if lbl:
-                    lbl.setText("Saved ✓")
+                    lbl.setText("Saved")
                     lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
 
     def _run_action(self, ns: str):
@@ -307,5 +308,5 @@ class PluginSettingsOverlay(QWidget):
         if not lbl:
             return
         lbl.setText(msg)
-        color = C.PRI if ok else "#ff6b6b"
+        color = C.PRI if ok else C.RED
         lbl.setStyleSheet(f"color: {color}; background: transparent;")

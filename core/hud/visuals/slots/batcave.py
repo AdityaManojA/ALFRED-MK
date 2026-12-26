@@ -43,7 +43,7 @@ class BatcaveRadarVisual(SlotVisual):
         self.reticle_lines2: list[QLineF] = [QLineF() for _ in range(8)]
         self.blip_points: list[QPointF] = [QPointF() for _ in range(self.radar.max_blips)]
         self.align_hdr: int = int(Qt.AlignmentFlag.AlignLeft)
-        self.title_text: str = "● ● ●  ORBITAL RECON // RADAR"
+        self.title_text: str = "ORBITAL RECON // RADAR"
         self.static_title: QStaticText = QStaticText(self.title_text)
         self.static_title.setTextFormat(Qt.TextFormat.PlainText)
         self.pt_hdr: QPointF = QPointF()

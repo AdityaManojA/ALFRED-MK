@@ -7,6 +7,8 @@ from datetime import datetime
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
+from core.ui.themes import ThemeChrome
+
 
 class TaskBoard(QFrame):
     """Compact HUD board for pending work, reminder acknowledgement, and macro abort."""
@@ -17,20 +19,24 @@ class TaskBoard(QFrame):
         """
         super().__init__(parent)
         self.scheduler = scheduler
+        self._shown = None
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setFixedWidth(500)
+        self.resize(500, 320)      # shown by itself it opened 30 px high, with nothing readable
+        pal = ThemeChrome.get_active().palette
         self.setStyleSheet(
-            "QFrame { background:#07111c; border:1px solid #00d9ff; } "
-            "QLabel { color:#d3e9ff; border:none; } "
-            "QPushButton { color:#00d9ff; background:#0b2031; border:1px solid #17677b; padding:4px 7px; } "
-            "QPushButton:hover { background:#12354c; }"
+            f"QFrame {{ background:{pal.panel}; border:1px solid {pal.border_b}; border-radius:10px; }} "
+            f"QScrollArea, QScrollArea > QWidget > QWidget {{ background:transparent; border:none; }} "
+            f"QLabel {{ color:{pal.text}; border:none; }} "
+            f"QPushButton {{ color:{pal.pri}; background:{pal.panel2}; border:1px solid {pal.border_a}; border-radius:6px; padding:4px 9px; }} "
+            f"QPushButton:hover {{ background:{pal.pri_gho}; }}"
         )
         root = QVBoxLayout(self); root.setContentsMargins(10, 9, 10, 9); root.setSpacing(6)
         top = QHBoxLayout()
-        title = QLabel("TASK BOARD // LOCAL SCHEDULE")
-        title.setStyleSheet("font-weight:bold; color:#00d9ff;")
+        title = QLabel("Reminders and schedules")
+        title.setStyleSheet(f"font-weight:bold; color:{pal.pri};")
         top.addWidget(title); top.addStretch()
-        self._pause = QPushButton("PAUSE")
+        self._pause = QPushButton("Pause all")
         self._pause.clicked.connect(self._toggle_pause)
         close = QPushButton("×"); close.clicked.connect(self.hide)
         top.addWidget(self._pause); top.addWidget(close); root.addLayout(top)
@@ -45,12 +51,14 @@ class TaskBoard(QFrame):
     def present_event(self, task: dict) -> None:
         """Show an armed-macro or delivered-reminder notice for `task`, then refresh the rows."""
         if task.get("action_type") == "macro" and task.get("warned") and task.get("status") == "pending":
-            self._notice.setText("AUTOMATION ARMED: executing in 10 seconds. Use ABORT to cancel.")
-            self._notice.setStyleSheet("color:#ffbc5b; border:1px solid #9d6a1e; padding:5px;")
+            self._notice.setText("This runs in 10 seconds. Press Cancel to stop it.")
+            pal = ThemeChrome.get_active().palette
+            self._notice.setStyleSheet(f"color:{pal.acc2}; border:1px solid {pal.acc2}; padding:5px;")
             self._notice.show(); self.show(); self.raise_()
         elif task.get("action_type") in {"reminder", "speak"} and task.get("status") == "done":
-            self._notice.setText("REMINDER DELIVERED: acknowledge it on the task board.")
-            self._notice.setStyleSheet("color:#7dffbc; border:1px solid #257b54; padding:5px;")
+            self._notice.setText("Reminder delivered. Press Got it to clear it.")
+            pal = ThemeChrome.get_active().palette
+            self._notice.setStyleSheet(f"color:{pal.green}; border:1px solid {pal.green_d}; padding:5px;")
             self._notice.show(); self.show(); self.raise_()
         self.refresh()
 
@@ -68,28 +76,34 @@ class TaskBoard(QFrame):
 
     def refresh(self) -> None:
         """Rebuild the task rows (sorted by trigger time) and the pause button label from the scheduler."""
-        self._pause.setText("RESUME" if self.scheduler.paused else "PAUSE")
-        self._clear_rows()
+        self._pause.setText("Resume" if self.scheduler.paused else "Pause all")
         tasks = self.scheduler.list_tasks()
+        shown = repr(tasks)
+        if shown == self._shown:        # rebuilding every second swallowed clicks on the buttons
+            return
+        self._shown = shown
+        self._clear_rows()
+        pal = ThemeChrome.get_active().palette
         if not tasks:
-            self._rows.addWidget(QLabel("No scheduled local tasks.")); self._rows.addStretch(); return
+            self._rows.addWidget(QLabel("Nothing scheduled. Try \"remind me in ten minutes to stretch\".")); self._rows.addStretch(); return
         for task in sorted(tasks, key=lambda item: item.get("trigger_time", "")):
-            row = QFrame(); row.setStyleSheet("QFrame { border:1px solid #173748; background:#091924; }")
+            row = QFrame(); row.setStyleSheet(f"QFrame {{ border:1px solid {pal.border_a}; background:{pal.panel2}; border-radius:8px; }}")
             layout = QHBoxLayout(row); layout.setContentsMargins(7, 5, 7, 5); layout.setSpacing(5)
             try:
-                when = datetime.fromisoformat(task.get("trigger_time", "")).strftime("%H:%M")
+                when = datetime.fromisoformat(task.get("trigger_time", ""))
+                when = when.strftime("%H:%M" if when.date() == datetime.now().date() else "%a %d %b, %H:%M")
             except (TypeError, ValueError):
                 when = "--:--"
             text = task.get("payload", {}).get("message") or task.get("name", "Task")
-            layout.addWidget(QLabel(f"{when}  {str(text)[:42]}  [{task.get('status', 'pending').upper()}]"), 1)
+            layout.addWidget(QLabel(f"{when}  {str(text)[:42]}  · {task.get('status', 'pending')}"), 1)
             task_id = task.get("id", "")
             if task.get("action_type") == "macro" and task.get("status") == "pending" and task.get("warned"):
-                abort = QPushButton("ABORT"); abort.clicked.connect(lambda _, ident=task_id: self._abort(ident)); layout.addWidget(abort)
+                abort = QPushButton("Cancel"); abort.clicked.connect(lambda _, ident=task_id: self._abort(ident)); layout.addWidget(abort)
             if task.get("status") == "done" and not task.get("acknowledged"):
-                ack = QPushButton("ACK"); ack.clicked.connect(lambda _, ident=task_id: self._ack(ident)); layout.addWidget(ack)
+                ack = QPushButton("Got it"); ack.clicked.connect(lambda _, ident=task_id: self._ack(ident)); layout.addWidget(ack)
             if task.get("status") == "pending":
-                now = QPushButton("NOW"); now.clicked.connect(lambda _, ident=task_id: self._now(ident)); layout.addWidget(now)
-            delete = QPushButton("DEL"); delete.clicked.connect(lambda _, ident=task_id: self._delete(ident)); layout.addWidget(delete)
+                now = QPushButton("Run now"); now.clicked.connect(lambda _, ident=task_id: self._now(ident)); layout.addWidget(now)
+            delete = QPushButton("Delete"); delete.clicked.connect(lambda _, ident=task_id: self._delete(ident)); layout.addWidget(delete)
             self._rows.addWidget(row)
         self._rows.addStretch()
 

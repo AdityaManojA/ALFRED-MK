@@ -426,6 +426,8 @@ class SpotifyClient:
 
                 results = []
                 for item in items:
+                    if not item:            # playlist search returns null entries
+                        continue
                     artists = ", ".join(a["name"] for a in item.get("artists", [])) if "artists" in item else ""
                     album_name = item.get("album", {}).get("name", "") if "album" in item else ""
                     popularity = item.get("popularity", 0)
@@ -449,6 +451,50 @@ class SpotifyClient:
 
     # ── Playback Controls ───────────────────────────────────────────────────
 
+    def my_playlist(self, query: str) -> Optional[Dict[str, Any]]:
+        """The user's own (or followed) playlist best matching `query`, or None. Public search
+        cannot see private playlists, and ranks other people's above the user's own."""
+        import difflib
+        want = re.sub(r"\b(my|playlist|the)\b", " ", (query or "").lower())
+        want = " ".join(want.split())
+        if not want or not self._session or not self.has_user_authorization() or not self.get_token():
+            return None
+        mine: List[Dict[str, Any]] = []
+        url = "https://api.spotify.com/v1/me/playlists?limit=50"
+        while url and len(mine) < 300:
+            try:
+                resp = self._session.get(url, headers=self._auth_headers(), timeout=5)
+            except Exception:
+                break
+            if resp.status_code != 200:
+                break
+            data = resp.json()
+            mine += [p for p in data.get("items", []) if p]
+            url = data.get("next")
+        names = {p.get("name", "").lower().strip(): p for p in mine}
+        hit = names.get(want) or next((p for n, p in names.items() if want in n or (n and n in want)), None)
+        if hit is None:
+            close = difflib.get_close_matches(want, list(names), n=1, cutoff=0.75)
+            hit = names[close[0]] if close else None
+        if hit is None:
+            return None
+        return {"name": hit.get("name", ""), "artist": (hit.get("owner") or {}).get("display_name", ""),
+                "uri": hit.get("uri"), "id": hit.get("id"), "type": "playlist", "popularity": 0}
+
+    def _wake_desktop_app(self) -> Optional[str]:
+        """No Connect device: open the Spotify app on this Mac (in the background) and wait for
+        it to register. Returns its device id, or None."""
+        if sys.platform != "darwin" or not Path("/Applications/Spotify.app").exists():
+            return None
+        subprocess.run(["open", "-g", "-a", "Spotify"], timeout=10)
+        for _ in range(12):
+            time.sleep(1)
+            devs = self.get_devices(force_refresh=True)
+            dev = next((d for d in devs if d.get("id") and not d.get("is_restricted")), None)
+            if dev:
+                return dev["id"]
+        return None
+
     def play(
         self,
         query: Optional[str] = None,
@@ -467,8 +513,9 @@ class SpotifyClient:
         if query and not target_uri:
             # Clean common command prefixes if passed in query
             clean_q = re.sub(r"^(play|start|put on)\s+", "", query.strip(), flags=re.IGNORECASE).strip()
+            own = self.my_playlist(clean_q or query) if search_type == "playlist" else None
             # Get more results to choose from, then sort by popularity
-            results = self.search(clean_q or query, search_type=search_type, limit=10)
+            results = [own] if own else self.search(clean_q or query, search_type=search_type, limit=10)
             if results:
                 # Sort by popularity (descending) and take the most popular
                 results.sort(key=lambda x: x.get("popularity", 0), reverse=True)
@@ -510,6 +557,8 @@ class SpotifyClient:
                 (d for d in devices if d.get("id") and not d.get("is_restricted")), None
             )
             selected_device = available.get("id") if available else None
+        if not selected_device:
+            selected_device = self._wake_desktop_app()
         if not selected_device:
             result["error"] = (
                 "No controllable Spotify Connect device is available. Start Spotify on a phone, "
@@ -759,6 +808,16 @@ class SpotifyClient:
 
 
 # ── Module-level convenience functions ────────────────────────────────────────
+
+_QUIET_OK = ("Playing ", "Spotify playback paused", "Audio Core paused", "Resuming Spotify",
+             "Audio Core resumed", "Skipped to next", "Returning to previous", "Added track",
+             "Spotify volume set", "Spotify shuffle", "Spotify repeat")
+
+
+def is_quiet_success(result: str) -> bool:
+    """A Spotify command that worked, which ALFRED does without a spoken reply."""
+    return result.startswith(_QUIET_OK)
+
 
 def get_spotify_client() -> SpotifyClient:
     """Returns the shared SpotifyClient instance."""

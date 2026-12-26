@@ -196,9 +196,9 @@ class TestTacticalControlsDrawer(unittest.TestCase):
 
                 # Mark user moved with offset
                 drawer._user_moved = True
-                drawer._relative_offset = QPoint(150, 120)
+                drawer._relative_offset = QPoint(150, 60)
                 window._position_quick_drawer()
-                self.assertEqual(drawer.pos(), QPoint(150, 120))
+                self.assertEqual(drawer.pos(), QPoint(150, 60))
         finally:
             window.close()
 

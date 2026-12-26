@@ -197,7 +197,7 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "summarize"
 
     def _extract_pdf_text(max_chars=50000) -> str:
-        """Extract PDF text with pdfplumber or PyPDF2, truncated to max_chars."""
+        """Extract PDF text with pdfplumber or pypdf, truncated to max_chars."""
         text = ""
         try:
             import pdfplumber
@@ -206,9 +206,9 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
                     text += (page.extract_text() or "") + "\n"
         except ImportError:
             try:
-                import PyPDF2
+                import pypdf
                 with open(path, "rb") as f:
-                    reader = PyPDF2.PdfReader(f)
+                    reader = pypdf.PdfReader(f)
                     for page in reader.pages:
                         text += page.extract_text() + "\n"
             except ImportError:

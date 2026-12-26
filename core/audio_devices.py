@@ -25,6 +25,7 @@ WHY THIS IS CACHED
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -123,6 +124,8 @@ def _transport_works(idx: int, kind: str, api_key) -> bool:
     probe is inaudible; input reads and discards."""
     if api_key in _probe_results:
         return _probe_results[api_key]
+    if sys.platform != "win32":     # a Windows driver problem; on a Mac, opening the iPhone's
+        return True                 # Continuity mic connects to the phone
 
     ok = False
     try:
@@ -216,6 +219,8 @@ def _usable(idx: int, kind: str) -> bool:
     endpoint that then failed to open with "The specified format is not
     supported or cannot be translated" [MME error 32]. Opening and immediately
     closing costs milliseconds and is the only answer that holds."""
+    if sys.platform != "win32":     # see _transport_works: never open a mic just to look
+        return True
     st = None
     try:
         import sounddevice as sd

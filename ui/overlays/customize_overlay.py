@@ -440,7 +440,7 @@ class CustomizeOverlay(QWidget):
         for idx, th in enumerate(all_themes):
             r = idx // 2
             c = idx % 2
-            sb = QPushButton(th.display_name)
+            sb = QPushButton(th.display_name.title())
             sb.setFixedHeight(30)
             sb.setFont(ui_font(8, QFont.Weight.DemiBold, letter_spacing=0.6))
             sb.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -668,14 +668,14 @@ class CustomizeOverlay(QWidget):
         cap = check_jarvis_capability(allow_cpu=allow_cpu, use_cache=True)
 
         if warning_reason:
-            self._lbl_engine_status.setText(f"⚠ JARVIS BLOCKED: {warning_reason}")
-            self._lbl_engine_status.setStyleSheet("color: #ffaa00; background: transparent;")
+            self._lbl_engine_status.setText(f"JARVIS BLOCKED: {warning_reason}")
+            self._lbl_engine_status.setStyleSheet(f"color: {C.WARN}; background: transparent;")
         elif self._sel_voice_engine == "jarvis":
-            self._lbl_engine_status.setText(f"● ACTIVE: Jarvis Voice ({cap.display_status()})")
-            color = "#00f0ff" if cap.is_usable(allow_cpu) else "#ffaa00"
+            self._lbl_engine_status.setText(f"ACTIVE: Jarvis Voice ({cap.display_status()})")
+            color = C.PRI if cap.is_usable(allow_cpu) else C.WARN
             self._lbl_engine_status.setStyleSheet(f"color: {color}; background: transparent;")
         else:
-            self._lbl_engine_status.setText(f"● ACTIVE: Standard Voice (Jarvis: {cap.display_status()})")
+            self._lbl_engine_status.setText(f"ACTIVE: Standard Voice (Jarvis: {cap.display_status()})")
             self._lbl_engine_status.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
 
     def _preview_voice(self):

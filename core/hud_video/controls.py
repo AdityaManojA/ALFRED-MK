@@ -91,11 +91,11 @@ class VideoTimeline(QWidget):
     def _update_palette(self) -> None:
         """Cache brushes and pens in _update_palette()."""
         self._pen_track_bg = QPen(self._pri_dim_color, 1.0)
-        self._brush_track_bg = QBrush(QColor(16, 18, 34))
+        self._brush_track_bg = QBrush(QColor(255, 255, 255, 28))
         self._brush_track_fg = QBrush(self._pri_color)
         self._pen_thumb_normal = QPen(QColor(255, 255, 255), 1.5)
         self._brush_thumb_normal = QBrush(self._pri_color)
-        self._brush_thumb_hover = QBrush(QColor("#00FFFF"))
+        self._brush_thumb_hover = QBrush(self._pri_color.lighter(125))
         self._pen_live = QPen(QColor("#FF4466"), 1.0)
         self._brush_live = QBrush(QColor(255, 68, 102, 60))
 
@@ -309,10 +309,10 @@ class CyberTransportButton(QPushButton):
         if border:
             self._border_color = QColor(border)
 
-        self._c_hl_bdr = QColor("#FFD166")
-        self._c_hl_bg = QColor(255, 209, 102, 50)
+        self._c_hl_bdr = QColor(self._pri_color)          # the theme's, not a fixed amber
+        self._c_hl_bg = QColor(self._pri_color.red(), self._pri_color.green(), self._pri_color.blue(), 50)
         self._c_white = QColor("#FFFFFF")
-        self._c_norm_bg = QColor(13, 15, 30, 180)
+        self._c_norm_bg = QColor(0, 0, 0, 120)
         self._c_hover_bg = QColor(self._pri_color.red(), self._pri_color.green(), self._pri_color.blue(), 40)
         self._c_press_bg = QColor(self._pri_color.red(), self._pri_color.green(), self._pri_color.blue(), 80)
 
@@ -513,7 +513,8 @@ class HudVideoControlsStrip(QWidget):
         font = QFont("JetBrains Mono", 8, QFont.Weight.Bold)
         font.setStyleHint(QFont.StyleHint.Monospace)
         self._time_lbl.setFont(font)
-        self._time_lbl.setStyleSheet("color: #8E9BFF; background: transparent;")
+        self._time_fg, self._time_dim = "#d6d6d6", "#8a8a8a"   # replaced by apply_theme
+        self._time_lbl.setStyleSheet(f"color: {self._time_fg}; background: transparent;")
         lay.addWidget(self._time_lbl)
 
     def _connect_signals(self) -> None:
@@ -551,21 +552,24 @@ class HudVideoControlsStrip(QWidget):
         """Show position / duration, or a LIVE / placeholder label when the duration is unknown."""
         if duration_s <= 0.0:
             if status == VideoStatus.PLAYING:
-                self._time_lbl.setText("● LIVE")
-                self._time_lbl.setStyleSheet("color: #FF4466; font-weight: bold;")
+                self._time_lbl.setText("LIVE")
+                self._time_lbl.setStyleSheet("color: #FF4466; font-weight: bold;")   # red: live, on any theme
             else:
                 self._time_lbl.setText("--:-- / --:--")
-                self._time_lbl.setStyleSheet("color: #707AB0;")
+                self._time_lbl.setStyleSheet(f"color: {self._time_dim};")
             return
 
         cur_str = format_timestamp(position_s)
         dur_str = format_timestamp(duration_s)
         self._time_lbl.setText(f"{cur_str} / {dur_str}")
-        self._time_lbl.setStyleSheet("color: #8E9BFF;")
+        self._time_lbl.setStyleSheet(f"color: {self._time_fg};")
 
     def apply_theme(self, pri: str, pri_dim: str, bg: str, text_dim: str) -> None:
         """Propagate theme updates to child elements."""
         self._timeline.apply_theme(pri, pri_dim, bg, text_dim)
+        for btn in (self._play_btn, self._replay_btn):
+            btn.apply_theme(pri, pri_dim)
+        self._time_fg, self._time_dim = pri, text_dim
         self._time_lbl.setStyleSheet(f"color: {pri};")
         self.setStyleSheet(f"""
             HudVideoControlsStrip {{

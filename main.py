@@ -7,10 +7,11 @@ _os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 _os.environ.setdefault("OMP_NUM_THREADS", "2")
 _os.environ.setdefault("MKL_NUM_THREADS", "2")
 
+import collections
 import platform as _platform
 import subprocess as _subprocess
 
-# â”€â”€ Force Windows to decouple taskbar icon from generic python.exe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Force Windows to decouple taskbar icon from generic python.exe ─────────────
 if _platform.system() == "Windows":
     try:
         import ctypes
@@ -18,7 +19,7 @@ if _platform.system() == "Windows":
     except Exception:
         pass
 
-# â”€â”€ Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows â”€â”€â”€â”€â”€â”€â”€
+# ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
 # This patches Popen itself, so no per-file flag is needed anywhere.
 if _platform.system() == "Windows":
     _OrigPopen = _subprocess.Popen
@@ -34,9 +35,9 @@ if _platform.system() == "Windows":
     _subprocess.Popen = _Popen
 
 
-# â”€â”€ Console must survive non-UTF-8 code pages â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Console must survive non-UTF-8 code pages ────────────────────────────────
 # Every status line in this file carries an emoji, and on a legacy Windows
-# console the active code page is the system one â€” cp1254 in Turkey, cp1251 in
+# console the active code page is the system one — cp1254 in Turkey, cp1251 in
 # Russia, cp932 in Japan. Printing an emoji there raises UnicodeEncodeError, and
 # because most of these prints sit inside the receive loop it takes the session
 # down on startup. Reconfiguring to UTF-8 with a replacement fallback costs
@@ -49,9 +50,9 @@ for _stream in ("stdout", "stderr"):
         if _s is not None and hasattr(_s, "reconfigure"):
             _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
-        pass          # pythonw / redirected pipes / anything exotic â€” never fatal
+        pass          # pythonw / redirected pipes / anything exotic — never fatal
 
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─────────────────────────────────────────────────────────────────────────────
 
 from core.logger import install_timestamped_logging
 install_timestamped_logging()
@@ -75,10 +76,11 @@ import secrets
 import threading
 import time
 import json
+import queue
 import sys
 import traceback
 
-# â”€â”€ Real-time audio & UI Garbage Collection tuning â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Real-time audio & UI Garbage Collection tuning ───────────────────────────
 # By default Python uses (700, 10, 10). Under heavy streaming audio and PyQt
 # animation churn, full Generation 2 mark-and-sweep collections trigger every
 # 20-40 seconds, stopping all threads for 50-120 ms. This causes simultaneous
@@ -104,8 +106,8 @@ from memory.memory_manager import (
     search_memory, set_trim_notifier,
 )
 
-# The file-backed tools (open_app, web_search, browser_control, â€¦) are no longer
-# imported or declared here â€” they self-describe via a TOOL dict in their own
+# The file-backed tools (open_app, web_search, browser_control, …) are no longer
+# imported or declared here — they self-describe via a TOOL dict in their own
 # actions/*.py file and are auto-discovered by core.action_loader at startup.
 # Only tools that are tied to live-session state stay inline in this file
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_alfred,
@@ -122,6 +124,8 @@ from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
+    get_proactive_checkins_enabled, get_system_alerts_enabled,
+    get_wellbeing_remarks_enabled,
 )
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
@@ -134,11 +138,19 @@ from core.audio.gate import (
     get_audio_gate, GATE_TTS, GATE_MEDIA, GATE_RESOLVING,
 )
 from core.audio.stream import get_shared_audio_stream
+from actions.day_review import due_soon
+from actions.meeting_notes import is_recording as meeting_is_recording
 from core.net import install_transport_guard
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
     WAKE_PHRASE, DEFAULT_THRESHOLD,
 )
+
+# PC mic silence gate: stream to Gemini only from just before speech until
+# MIC_HANGOVER_S after it (level is _pcm_level's 0-1 scale; quiet rooms are < 0.02).
+MIC_SPEECH_LEVEL = 0.03
+MIC_HANGOVER_S   = 1.2
+MIC_PREROLL_CHUNKS = 16     # 32 ms chunks: ~0.5 s sent from before the speech
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only). 15s allows follow-up questions without lingering awake.
@@ -155,6 +167,16 @@ VOICE_SLEEP_DRAIN_SETTLE_S: float = 0.5
 PREBUFFER_CUSHION_BYTES: int = 7200    # ~150 ms at 24 kHz / 16-bit mono for underrun immunity
 PREBUFFER_MAX_WAIT_S: float = 0.12     # Maximum pre-buffer wait window (120 ms)
 AUDIO_OUTPUT_LATENCY: float = 0.08     # 80 ms PortAudio ring buffer cushion against GIL jitter
+# While nobody speaks, something goes to Gemini this often. Idle sessions close at 2 min, and with a 60 s
+# keepalive they were still aborted (1008) at 171 s every time; 20 s held for 7 min (probed 2026-12-17)
+KEEPALIVE_S: float = 20.0
+# Self-interruption guards. The server treats any input that arrives while it is
+# generating as the user cutting in, and drops the rest of the reply.
+MODEL_TURN_STALE_S: float = 20.0       # a turn with no activity for this long is treated as finished
+REPLY_INCOMING_HOLD_S: float = 0.5     # keep the mic shut this long after reply audio last arrived
+MIC_BACKLOG_MAX_CHUNKS: int = 40       # ~1.3 s of unsent mic audio (must exceed MIC_PREROLL_CHUNKS); older is dropped, not sent late
+SPEAKER_LEAD_BATCHES: int = 3          # batches (<=200 ms each) queued for the speaker thread
+SPEAKER_LEAD_S: float = 0.8            # most audio that can sit ahead of the speaker, incl. the one being written
 
 _SLEEP_DIRECTIVE_PATTERN = re.compile(
     r"^(?:alfred\s*[,.]?\s*)?"
@@ -275,7 +297,7 @@ UPLINK_TIMEOUT_S: float = 5.0       # Uplink connection timeout budget (seconds)
 
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
-# the bars still move for a quiet talker â€” language- and device-independent.
+# the bars still move for a quiet talker — language- and device-independent.
 _LEVEL_FLOOR = 60.0
 _LEVEL_FULL  = 2600.0
 
@@ -324,7 +346,7 @@ def _is_heavenly_restricted(val) -> bool:
 
 
 def _pcm_level(samples) -> float:
-    """Map a block of int16 PCM samples to a 0.0â€“1.0 loudness level for the HUD
+    """Map a block of int16 PCM samples to a 0.0–1.0 loudness level for the HUD
     waveform. Returns 0.0 on empty/invalid input so it can never raise."""
     try:
         x = np.asarray(samples, dtype=np.float32)
@@ -338,15 +360,15 @@ def _pcm_level(samples) -> float:
     return min(1.0, (rms - _LEVEL_FLOOR) / (_LEVEL_FULL - _LEVEL_FLOOR))
 
 
-# â”€â”€ Viseme extraction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Viseme extraction ─────────────────────────────────────────────────────────
 # The avatar's mouth used to be driven by one RMS value per ~200 ms write batch,
-# which is five updates a second averaged over a fifth of a second â€” it could
+# which is five updates a second averaged over a fifth of a second — it could
 # only ever flap. These read the *shape* of each 20 ms slice straight from the
 # spectrum of the audio being played, so no transcript, no forced alignment and
 # no language assumption: it works the same for Turkish and English.
 #
-# Two numbers come out. Openness tracks the first formant â€” F1 climbs as the jaw
-# drops, so /a/ reads open and /i/ or /u/ read closed. Width tracks the second â€”
+# Two numbers come out. Openness tracks the first formant — F1 climbs as the jaw
+# drops, so /a/ reads open and /i/ or /u/ read closed. Width tracks the second —
 # F2 is high for spread vowels (/i/, /e/) and low for rounded ones (/u/, /o/).
 # Extra time beyond the device's reported output latency before the microphone
 # is trusted again: covers room decay and the speaker's own settling.
@@ -364,15 +386,15 @@ _FIRST_SOUND = CHUNK_SIZE / RECEIVE_SAMPLE_RATE      # ~43 ms
 _CURSOR_SLACK = 0.15
 
 # Erring early is the safe direction. A viewer tolerates a mouth that moves
-# slightly before the sound far better than one that moves after it â€” the
-# broadcast limits are about 45 ms of lag against 125 ms of lead â€” so where
+# slightly before the sound far better than one that moves after it — the
+# broadcast limits are about 45 ms of lag against 125 ms of lead — so where
 # this is uncertain it is biased to lead.
 
 
 def _pcm_visemes(samples, sr: int = 24000):
     """Slice a PCM block into (level, openness, width) frames, one per 20 ms.
 
-    Returns [] on anything unexpected â€” the mouth falls back to loudness-only
+    Returns [] on anything unexpected — the mouth falls back to loudness-only
     articulation rather than the caller having to handle an error.
     """
     try:
@@ -437,19 +459,17 @@ def _describe_tools(declarations) -> str:
     is told it can do. Adding a plugin extends this by itself, and removing one
     stops the model from claiming an ability it no longer has.
     """
-    lines = []
+    # Names only: each tool's description already reaches the model in its
+    # declaration, and repeating them here cost ~2k tokens on every turn.
+    names = []
     for d in declarations or ():
         try:
             name = d.get("name") if isinstance(d, dict) else getattr(d, "name", None)
-            desc = (d.get("description") if isinstance(d, dict)
-                    else getattr(d, "description", "")) or ""
         except Exception:
             continue
-        if not name:
-            continue
-        desc = " ".join(str(desc).split())
-        lines.append(f"- {name}: {desc[:150]}" if desc else f"- {name}")
-    return "\n".join(lines)
+        if name:
+            names.append(str(name))
+    return ", ".join(names)
 
 
 def _describe_limits(has_vision: bool, has_mic: bool) -> str:
@@ -462,7 +482,7 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
     """
     out = [
         "- Anything not listed above is outside your reach. Say so in one clause "
-        "and offer the nearest thing you can actually do â€” never mime an action "
+        "and offer the nearest thing you can actually do — never mime an action "
         "you cannot take, and never report a result you did not get.",
         "- You act on this machine only. You cannot reach the user's other "
         "devices, accounts or hardware except through the tools listed above.",
@@ -519,7 +539,7 @@ def _load_system_prompt() -> str:
         return (
             "You are ALFRED, Bruce Wayne's AI assistant. "
             "Be concise, direct, and always use the provided tools to complete tasks. "
-            "Never simulate or guess results â€” always call the appropriate tool."
+            "Never simulate or guess results — always call the appropriate tool."
         )
 
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
@@ -547,9 +567,9 @@ def _clean_transcript(text: str) -> str:
     return text.strip()
 
 TOOL_DECLARATIONS = [
-    # â”€â”€ Inline tools â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Inline tools ─────────────────────────────────────────────────────────
     # These stay here (rather than in an actions/*.py TOOL dict) because their
-    # handling is woven into live-session state â€” vision capture/injection,
+    # handling is woven into live-session state — vision capture/injection,
     # camera stream, memory writes, the monitor engine, and shutdown. All other
     # tools live in their own action file and are auto-discovered by
     # core.action_loader (see AlfredLive.__init__).
@@ -557,8 +577,9 @@ TOOL_DECLARATIONS = [
         "name": "system_status",
         "description": (
             "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, "
-            "uptime, and process count. Use when the user asks about computer performance, "
-            "temperature, memory, or resource usage."
+            "uptime, process count, and ALFRED's own CPU and RAM use (alfred_*). Use only when "
+            "the user asks about computer performance, temperature, memory, or resource usage; "
+            "never bring these up unasked."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -572,7 +593,7 @@ TOOL_DECLARATIONS = [
             "MUST be called when user asks what is on screen, what you see, "
             "look at camera, analyze my screen, etc. "
             "You have NO visual ability without this tool. "
-            "After the image is captured it is sent directly to you â€” describe what you see and answer the user's question. "
+            "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
             "When using camera: the live view stays open until user says close it or calls close_camera."
         ),
         "parameters": {
@@ -772,7 +793,7 @@ TOOL_DECLARATIONS = [
             "Call this silently whenever the user reveals something worth remembering: "
             "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
             "Do NOT call for: weather, reminders, searches, or one-time commands. "
-            "Do NOT announce that you are saving â€” just call it silently. "
+            "Do NOT announce that you are saving — just call it silently. "
             "Values must be in English regardless of the conversation language."
         ),
         "parameters": {
@@ -781,12 +802,12 @@ TOOL_DECLARATIONS = [
                 "category": {
                     "type": "STRING",
                     "description": (
-                        "identity â€” name, age, birthday, city, job, language, nationality | "
-                        "preferences â€” favorite food/color/music/film/game/sport, hobbies | "
-                        "projects â€” active projects, goals, things being built | "
-                        "relationships â€” friends, family, partner, colleagues | "
-                        "wishes â€” future plans, things to buy, travel dreams | "
-                        "notes â€” habits, schedule, anything else worth remembering"
+                        "identity — name, age, birthday, city, job, language, nationality | "
+                        "preferences — favorite food/color/music/film/game/sport, hobbies | "
+                        "projects — active projects, goals, things being built | "
+                        "relationships — friends, family, partner, colleagues | "
+                        "wishes — future plans, things to buy, travel dreams | "
+                        "notes — habits, schedule, anything else worth remembering"
                     )
                 },
                 "key":   {"type": "STRING", "description": "Short snake_case key (e.g. name, favorite_food, sister_name)"},
@@ -801,7 +822,7 @@ TOOL_DECLARATIONS = [
             "Look up a fact you have stored about the user but which is NOT in "
             "the memory block of your system prompt. "
             "The prompt lists the keys it did not have room for under "
-            "'[ALSO REMEMBERED]' â€” if the user asks about anything named there, "
+            "'[ALSO REMEMBERED]' — if the user asks about anything named there, "
             "call this FIRST. "
             "Also call it before saying you do not know something personal, and "
             "when the user asks what you remember about them (leave query empty "
@@ -814,7 +835,7 @@ TOOL_DECLARATIONS = [
                 "query": {
                     "type": "STRING",
                     "description": (
-                        "Keyword to search for â€” a name, a topic, a category "
+                        "Keyword to search for — a name, a topic, a category "
                         "(e.g. 'ayse', 'coffee', 'projects'). "
                         "Leave empty to list everything stored."
                     ),
@@ -826,14 +847,14 @@ TOOL_DECLARATIONS = [
     {
         "name": "undo",
         "description": (
-            "Reverse the last change YOU made to this computer â€” a file you "
+            "Reverse the last change YOU made to this computer — a file you "
             "moved, renamed, created or wrote, or a setting you changed such as "
             "volume, brightness, dark mode or WiFi. "
             "Call this whenever the user says undo, revert, take it back, put it "
             "back, cancel that, or tells you that you did the wrong thing, in ANY "
             "language. "
             "Use action='list' when they ask what can be undone. "
-            "This only covers your own actions â€” it is not the Ctrl+Z of whatever "
+            "This only covers your own actions — it is not the Ctrl+Z of whatever "
             "application is on screen (that is computer_settings with action 'undo')."
         ),
         "parameters": {
@@ -841,7 +862,7 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "action": {
                     "type": "STRING",
-                    "description": "undo (default) â€” reverse the last change | list â€” show what can be undone",
+                    "description": "undo (default) — reverse the last change | list — show what can be undone",
                 },
             },
             "required": [],
@@ -879,7 +900,7 @@ TOOL_DECLARATIONS = [
 
 class _ReconnectSignal(Exception):
     """Raised inside the session TaskGroup to force a clean, voluntary reconnect
-    (e.g. the user picked a new voice â€” the voice is fixed at connect time, so
+    (e.g. the user picked a new voice — the voice is fixed at connect time, so
     the session must be rebuilt).
 
     Carries `keep_context`: True for an ordinary rebuild, where the stored
@@ -895,7 +916,7 @@ class _ReconnectSignal(Exception):
 
 def _is_reconnect_signal(exc: BaseException) -> bool:
     """True if `exc` is a _ReconnectSignal, or a(n) (Base)ExceptionGroup that
-    wraps one â€” TaskGroup bundles child exceptions into a group."""
+    wraps one — TaskGroup bundles child exceptions into a group."""
     if isinstance(exc, _ReconnectSignal):
         return True
     if isinstance(exc, BaseExceptionGroup):
@@ -927,7 +948,7 @@ class AlfredLive:
         self.ui.set_media_arbiter(self.media_arbiter)
         from core.registry import register
         from core.scheduler import SchedulerEngine
-        self.scheduler = SchedulerEngine(speak=self.speak, notify=self.ui.scheduler_event)
+        self.scheduler = SchedulerEngine(speak=self.announce, notify=self.ui.scheduler_event)
         register("scheduler_engine", self.scheduler)
         self.ui.set_scheduler(self.scheduler)
         self._asst_name     = "ALFRED"   # updated each session from config
@@ -941,8 +962,11 @@ class AlfredLive:
         self._speaking_lock       = threading.Lock()
         self._audio_gate          = get_audio_gate()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
+        self._mic_preroll         = collections.deque(maxlen=MIC_PREROLL_CHUNKS)  # silence gate
+        self._mic_open_until      = 0.0
+        self._mic_streaming       = False
         self._pending_vision       = None    # (img_bytes, mime_type, question, angle) to inject after tool response
-        self._vision_cam_active    = False   # True if camera was opened for vision â†’ auto-close after response
+        self._vision_cam_active    = False   # True if camera was opened for vision → auto-close after response
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
@@ -986,6 +1010,12 @@ class AlfredLive:
         self._deliver_news_task    = None    # Task handle for Phase 2 news delivery
         self._proactive_lock       = asyncio.Lock()
         self._tool_calls_active    = 0
+        self._model_turn_active    = False   # the model is part-way through a turn (tool call, text or audio)
+        self._model_turn_touched   = 0.0     # monotonic time of that turn's last activity
+        self._tts_stream_active    = False
+        self._tts_last_data        = 0.0     # monotonic time reply audio last arrived from the server
+        self._last_mic_send        = 0.0     # monotonic time a mic chunk was last queued for the server
+        self._last_app_prompt      = 0.0     # monotonic time the app last injected a prompt of its own
         # Local audio pipeline
         self._local_pipeline       = None
         self._local_mode_config    = {}
@@ -1022,28 +1052,28 @@ class AlfredLive:
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
-        self.ui.on_interrupt      = self.interrupt
-        self.ui.on_voice_change   = self._on_voice_change     # voice picker â†’ rebuild session
+        self.ui.on_interrupt      = lambda: self.interrupt("Stop button or Esc key")
+        self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self.ui.on_clear_chat     = self._on_gui_clear_chat
         self.ui.on_screen_monitor_toggle = self._ui_screen_monitor_toggle
         self.ui.on_shutdown_requested = self._trigger_ui_shutdown
         self.ui.on_mute_toggle    = self._on_mute_toggle
         self._reconnect_event: asyncio.Event | None = None
-        self._reconnect_keep = True   # False â†’ next rebuild drops the resumption handle
+        self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
-        # â”€â”€ Background Task Worker Queue â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Background Task Worker Queue ───────────────────────────────
         self.background_task_queue: asyncio.Queue = asyncio.Queue()
         self._bg_halt_event: asyncio.Event = asyncio.Event()
         self._bg_current_task_id: str | None = None
         self._bg_worker_task: asyncio.Task | None = None
 
-        # â”€â”€ Session resumption â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Session resumption ─────────────────────────────────────────
         # The server issues a resumption handle every few seconds and reissues
         # it as the conversation moves on. Before this, session_resumption was
         # switched ON in the config and the update was never read, so the handle
-        # was thrown away and EVERY reconnect â€” a dropped packet, a voice change,
-        # switching microphone â€” started an empty session. "Unlimited sessions"
+        # was thrown away and EVERY reconnect — a dropped packet, a voice change,
+        # switching microphone — started an empty session. "Unlimited sessions"
         # leaked through exactly this hole.
         #
         # Deliberately in RAM only, never written to disk. Persisting it would
@@ -1051,11 +1081,12 @@ class AlfredLive:
         # appealing but breaks the session-summary flow: _save_session_summary
         # runs at shutdown and the morning briefing pops it the next day. A
         # conversation that never ends never produces a summary, and the
-        # "yesterday we talked aboutâ€¦" line silently disappears.
+        # "yesterday we talked about…" line silently disappears.
         self._resume_handle: str | None = None
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
+        self._briefing_tries   = 0              # ...retried once if the session dropped under it
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         try:  # volumes a killed previous run left lowered
             from core.audio_ducker import restore_leftover_volumes_soon
@@ -1093,10 +1124,11 @@ class AlfredLive:
             notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
-        self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # âš™ settings tab
+        self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
+        self.ui.announce = self.announce
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
 
-        # â”€â”€ Wake word â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
         self._wake_enabled     = get_wake_word_enabled()
@@ -1125,7 +1157,7 @@ class AlfredLive:
         self._tts_self_check()
 
 
-    # â”€â”€ Wake word: state machine â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Wake word: state machine ─────────────────────────────────────────────
 
     def _wake_state(self) -> dict:
         """Return the wake-word status dict with enabled, awake and ready flags."""
@@ -1181,6 +1213,35 @@ class AlfredLive:
             self._has_logged_wake = True
         _tlog("ALFRED", "wake", f"Awake ({reason})", getattr(self, "_dashboard", None))
 
+    async def _sleep_after_speaking(self, reason: str = "voice command") -> None:
+        """Wait for any spoken confirmation to start and finish, drain the wake detector, then sleep."""
+        # Phase 1: Wait up to 3.0s for TTS speech to begin playing if incoming
+        start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
+        for _ in range(start_iters):
+            if getattr(self, "_is_speaking", False) or (
+                hasattr(self, "audio_in_queue") and not self.audio_in_queue.empty()
+            ):
+                break
+            await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
+        # Phase 2: If speaking, wait for playback to finish
+        finish_iters = int(VOICE_SLEEP_WAIT_TTS_FINISH_MAX_S / VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
+        for _ in range(finish_iters):
+            if not getattr(self, "_is_speaking", False) and (
+                not hasattr(self, "audio_in_queue") or self.audio_in_queue.empty()
+            ):
+                break
+            await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
+        await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
+        # Drain any TTS echo that queued during the wait before
+        # committing to sleep, so stale model state is discarded.
+        det = getattr(self, "_wake_detector", None)
+        if det is not None:
+            try:
+                det._drain()
+            except Exception:
+                pass
+        self.sleep(reason=reason)
+
     def sleep(self, reason: str = "timeout") -> None:
         """Enter the sleeping state: stop speaking, show SLEEPING and log the reason.
         Ensures and resets the wake-word detector with an echo holdoff, then trims
@@ -1233,7 +1294,7 @@ class AlfredLive:
                 pass
 
     async def execute_shutdown(self) -> None:
-        """Gracefully shut down ALFRED after speaking farewell message."""
+        """Gracefully shut down ALFRED, letting any reply in progress finish."""
         if getattr(self, "_is_shutting_down", False):
             return
         self._is_shutting_down = True
@@ -1253,22 +1314,8 @@ class AlfredLive:
             except Exception:
                 pass
 
-        user_name = resolve_shutdown_username()
-        farewell_phrase = f"I am alfred your loyal butler , Hoping to be of service again {user_name} , shutting down."
-
-        self.ui.write_log(f"ALFRED: {farewell_phrase}")
-        _tlog("ALFRED", "tts", f"ALFRED: \"{farewell_phrase}\"", getattr(self, "_dashboard", None))
-        if self._dashboard:
-            try:
-                asyncio.create_task(self._dashboard.broadcast({
-                    "type": "log", "speaker": "alfred",
-                    "text": farewell_phrase,
-                    "ts": datetime.now().isoformat(),
-                }))
-            except Exception:
-                pass
-
-        # Wait for the original ALFRED voice from the live app session to speak the farewell
+        # No farewell: closing the window ends ALFRED silently (it was spoken on the PC speaker)
+        # Let a reply already being spoken (e.g. to "shut down") finish first
         start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
         received_live_audio = False
         for _ in range(start_iters):
@@ -1289,23 +1336,6 @@ class AlfredLive:
                     break
                 await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
             await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
-        else:
-            # Fallback only when Gemini Live session is absent or offline
-            loop = asyncio.get_running_loop()
-
-            def _play_fallback_farewell():
-                """Speak the farewell phrase through the local TTS engine while flagged as speaking."""
-                self.set_speaking(True)
-                try:
-                    from core.tts import get_engine
-                    engine = get_engine()
-                    engine.speak(farewell_phrase)
-                except Exception as exc:
-                    print(f"[Shutdown] TTS fallback error: {exc}")
-                finally:
-                    self.set_speaking(False)
-
-            await loop.run_in_executor(None, _play_fallback_farewell)
 
         # Save session summary if possible
         try:
@@ -1338,7 +1368,7 @@ class AlfredLive:
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason=f"silence for {int(self._wake_sleep_timeout)}s")
 
-    # â”€â”€ Wake word: UI callbacks (called from the Qt thread) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
     def _ui_wake_toggle(self, enable: bool) -> str:
         """Enable/disable wake word from the settings UI. Returns a status token:
@@ -1360,7 +1390,7 @@ class AlfredLive:
     def _ui_wake_manual(self) -> None:
         """Manual sleep/wake button in the UI."""
         if self._awake:
-            self.interrupt()
+            self.interrupt("manual sleep")
             self.sleep(reason="you tapped sleep")
         else:
             self.wake(reason="you tapped wake")
@@ -1406,7 +1436,7 @@ class AlfredLive:
         reconnect event exist.
 
         `keep_context=False` drops the resumption handle so the new session
-        starts empty â€” only for changes the server cannot apply to a resumed
+        starts empty — only for changes the server cannot apply to a resumed
         session."""
         loop = getattr(self, "_loop", None)
         ev   = self._reconnect_event
@@ -1421,14 +1451,14 @@ class AlfredLive:
         The voice is baked into the session at connect time, so a rebuild is
         required. It is rebuilt WITHOUT the resumption handle on purpose:
         resuming restores the server's own session state, and the safe reading
-        is that it restores the voice with it â€” which would make the picker
+        is that it restores the voice with it — which would make the picker
         appear to do nothing. Losing context here is acceptable because changing
         voice is a deliberate, rare act; losing it on a dropped packet was not."""
         self.request_reconnect(keep_context=False, reason="new voice")
 
     def _on_audio_device_change(self):
         """Microphone or speaker changed. Both streams are opened inside the
-        session TaskGroup, so they can only be re-opened by rebuilding it â€”
+        session TaskGroup, so they can only be re-opened by rebuilding it —
         but the conversation is kept, which is the whole reason resumption
         landed before this feature did."""
         self.request_reconnect(keep_context=True, reason="audio device")
@@ -1442,7 +1472,7 @@ class AlfredLive:
         keep   = self._reconnect_keep
         reason = getattr(self, "_reconnect_reason", "") or "settings"
         self.ui.write_log(
-            f"SYS: Applying {reason} â€” reconnecting"
+            f"SYS: Applying {reason} — reconnecting"
             + ("..." if keep else " (starting a fresh conversation)...")
         )
         raise _ReconnectSignal(keep_context=keep)
@@ -1462,7 +1492,7 @@ class AlfredLive:
         from dashboard.server import PORT
         localhost_url = f"{proto}://localhost:{PORT}/auto-login?key={key}"
         auto_url = f"{url}/auto-login?key={key}"
-        self.ui.write_log(f"SYS: Remote Uplink initialized â€” LAN: {auto_url} | Local: {localhost_url}")
+        self.ui.write_log(f"SYS: Remote Uplink initialized — LAN: {auto_url} | Local: {localhost_url}")
         return url, key, auto_url, manual, localhost_url
 
     def _on_text_command(self, text: str):
@@ -1490,10 +1520,11 @@ class AlfredLive:
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Alfred" or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
-            self.ui.write_log(f"SYS: I'm asleep â€” say '{WAKE_PHRASE}' or tap WAKE NOW first.")
+            self.ui.write_log(f"SYS: I'm asleep — say '{WAKE_PHRASE}' or tap WAKE NOW first.")
             return
 
         if self.session:
+            self._note_model_turn(True)     # so Stop also works before the first word arrives
             asyncio.run_coroutine_threadsafe(
                 self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": text}]},
@@ -1534,7 +1565,7 @@ class AlfredLive:
         if started:
             label = f"Watching every {interval:g}s: {goal}"
             self.ui.set_screen_monitor_state(True, label)
-            self.ui.write_log(f"SYS: Screen monitoring active â€” {goal}")
+            self.ui.write_log(f"SYS: Screen monitoring active — {goal}")
         else:
             label = f"Already monitoring: {status.goal}"
         return {"active": status.active, "goal": status.goal, "label": label}
@@ -1572,7 +1603,7 @@ class AlfredLive:
         if status.stopped_reason == "capture_failures":
             self.ui.write_log(
                 "ERR: Screen monitoring stopped after repeated capture failures"
-                + (f" â€” {status.last_error}" if status.last_error else ".")
+                + (f" — {status.last_error}" if status.last_error else ".")
             )
 
     def _queue_screen_monitor_analysis(
@@ -1711,7 +1742,7 @@ class AlfredLive:
             from core.media import AudioSource
             self.media_arbiter.release(AudioSource.TTS)
             # Hold the guard open across the device's own output latency plus a
-            # margin for the room. The microphone is NOT muted during it â€” the
+            # margin for the room. The microphone is NOT muted during it — the
             # guard still lets a genuine reply through, so answering instantly
             # still works. Only our own echo is dropped.
             self._tail_until = time.monotonic() + self._out_latency + _TAIL_MARGIN
@@ -1758,12 +1789,12 @@ class AlfredLive:
         if self._ptt is None:
             self._ptt = PushToTalk(self._on_ptt)
         scope = self._ptt.start()
-        # A window-scoped chord is a real limitation, not a detail â€” say it once
+        # A window-scoped chord is a real limitation, not a detail — say it once
         # in the log so nobody wonders why it does nothing while another app is
         # focused. Reporting it must never be able to undo the thing it reports.
         try:
             self.ui.write_log(
-                f"SYS: Push-to-talk on â€” hold {self._ptt.label}"
+                f"SYS: Push-to-talk on — hold {self._ptt.label}"
                 + ("." if scope == "global"
                    else " (works while this window is focused)."))
         except Exception:
@@ -1790,9 +1821,58 @@ class AlfredLive:
         except Exception:
             pass
 
-    def interrupt(self) -> None:
+    def _note_model_turn(self, active: bool) -> None:
+        """Record that the model's turn is in flight (or has completed)."""
+        self._model_turn_active = active
+        self._model_turn_touched = time.monotonic()
+
+    def _model_turn_in_flight(self) -> bool:
+        """True while the model is part-way through a turn.
+
+        Goes stale after MODEL_TURN_STALE_S without activity, so a turn_complete
+        lost to a dropped connection cannot hold back the app's own prompts forever.
+        """
+        return self._model_turn_active and time.monotonic() - self._model_turn_touched < MODEL_TURN_STALE_S
+
+    def _flush_stale_mic(self) -> int:
+        """Drop mic audio that was captured but not yet sent. Call from the event loop.
+
+        Once a reply starts playing, anything still queued predates it; sending it
+        late makes the server hear the user 'speaking' in the middle of the reply.
+        """
+        q = self.out_queue
+        if q is None or self._phone_active:
+            return 0
+        dropped, stream_end = 0, None
+        while not q.empty():
+            msg = q.get_nowait()
+            if msg.get("stream_end"):
+                stream_end = msg            # the server must still learn that the speech ended
+            else:
+                dropped += 1
+        if stream_end:
+            q.put_nowait(stream_end)
+        return dropped
+
+    def _interrupt_context(self) -> str:
+        """One-line snapshot of the audio state, logged with every interruption."""
+        now = time.monotonic()
+
+        def _ago(t: float) -> str:
+            return f"{now - t:.1f}s ago" if t else "never"
+
+        backlog = self.out_queue.qsize() if self.out_queue is not None else 0
+        return (f"speaking={self._is_speaking}, model turn in flight={self._model_turn_in_flight()}, "
+                f"mic backlog={backlog} chunks, last mic audio queued {_ago(self._last_mic_send)}, "
+                f"last app prompt {_ago(self._last_app_prompt)}")
+
+    def interrupt(self, source: str = "unspecified") -> None:
         """Stop ALFRED mid-speech: drain queued audio and open mic immediately."""
-        self._interrupted = True
+        _tlog("ALFRED", "halt", f"Interrupt source: {source} ({self._interrupt_context()})",
+              getattr(self, "_dashboard", None))
+        # Only a reply still being generated has a turn_complete coming to clear this.
+        # Set while idle, it swallowed the whole next reply.
+        self._interrupted = self._model_turn_in_flight()
         self._briefing_cancelled = True
         if hasattr(self, "_deliver_news_task") and self._deliver_news_task and not self._deliver_news_task.done():
             self._deliver_news_task.cancel()
@@ -1809,6 +1889,13 @@ class AlfredLive:
                     q.get_nowait()
                     drained += 1
                 except Exception:
+                    break
+            spk_q = getattr(self, "_spk_q", None)       # audio already handed to the speaker
+            while spk_q is not None:
+                try:
+                    spk_q.get_nowait()
+                    drained += 1
+                except queue.Empty:
                     break
             if drained:
                 _tlog("ALFRED", "halt", f"Interrupted — {drained} audio chunks discarded", getattr(self, "_dashboard", None))
@@ -1856,7 +1943,8 @@ class AlfredLive:
             with self._speaking_lock:
                 speaking = self._is_speaking
             recently_spoke = (time.monotonic() - self._last_user_speech) < 0.25
-            if not speaking and not recently_spoke and getattr(self, "_tool_calls_active", 0) == 0:
+            if (not speaking and not recently_spoke and getattr(self, "_tool_calls_active", 0) == 0
+                    and not self._model_turn_in_flight()):
                 return True
             await asyncio.sleep(0.1)
         return False
@@ -1872,6 +1960,8 @@ class AlfredLive:
                 return False
             if self._turn_done_event:
                 self._turn_done_event.clear()
+            self._last_app_prompt = time.monotonic()
+            self._note_model_turn(True)     # the model now owes us a turn
             await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
                 turn_complete=True,
@@ -2048,6 +2138,19 @@ class AlfredLive:
         # Local TTS fallback when cloud session is inactive or local
         self._speak_local(text)
 
+    def announce(self, text: str) -> None:
+        """Say something that was not asked for just now (a timer, a reminder): waits until nobody is talking."""
+        if not (self._loop and self.session):
+            self._speak_local(text)
+            return
+
+        async def _say():
+            """Send it once idle; if that never happens, leave it in the log."""
+            if not await self._send_proactive_prompt(f"[ANNOUNCE] Tell the user this now, in one short sentence: {text}"):
+                self.ui.write_log(f"SYS: {text}")
+
+        asyncio.run_coroutine_threadsafe(_say(), self._loop)
+
     def _speak_local(self, text: str) -> None:
         """Play speech through local core.tts engine without silent drop."""
         if not text or not text.strip():
@@ -2055,7 +2158,6 @@ class AlfredLive:
         if hasattr(self, "ui") and self.ui and getattr(self.ui, "muted", False):
             _tlog("TTS", "muted", "Local TTS skipped: UI is muted", getattr(self, "_dashboard", None))
             return
-
         def _synth_worker():
             """Strip markdown from the text and speak it with the local TTS engine, logging progress."""
             try:
@@ -2106,18 +2208,32 @@ class AlfredLive:
         sys_prompt = _load_system_prompt()
 
         now      = datetime.now()
-        time_str = now.strftime("%A, %B %d, %Y â€” %I:%M %p")
+        time_str = now.strftime("%A, %B %d, %Y — %I:%M %p")
         time_ctx = (
             f"[CURRENT DATE & TIME]\n"
             f"Right now it is: {time_str}\n"
-            f"Use this to calculate exact times for reminders.\n\n"
+            f"Use this to calculate exact times for reminders.\n"
         )
+        if not get_wellbeing_remarks_enabled():
+            # Knowing the hour made it volunteer "it's getting late, get some rest" mid-task
+            time_ctx += (
+                "Use the time only when it matters to the request. Do not remark on the "
+                "hour, and do not tell the user to rest, sleep, take a break or look after "
+                "their health unless they ask.\n"
+            )
+        # Asked to do something, it did it, then said more ("was there anything else?")
+        time_ctx += (
+            "When you carry out a request, confirm it in one short sentence, then stop. Do not "
+            "ask whether anything else is needed, do not add remarks, and say nothing more "
+            "about it unless the user speaks again.\n"
+        )
+        time_ctx += "\n"
 
-        # Identity injection â€” overrides any hardcoded name in prompt.txt
+        # Identity injection — overrides any hardcoded name in prompt.txt
         _addr = (f"ADDRESS: Always call the user '{_user_name}'."
                  if _user_name
                  else 'ADDRESS: Address the user with the ordinary respectful form '
-                      'for a superior in the language you are currently speaking â€” '
+                      'for a superior in the language you are currently speaking — '
                       '"sir" in English, its everyday equivalent in any other '
                       'language. Never an archaic or aristocratic form, and never '
                       'the form from a different language than the one you are '
@@ -2145,7 +2261,7 @@ class AlfredLive:
         })
 
         heavenly_ctx = (
-            "[HEAVENLY RESTRICTION â€” SOURCE CODE PROTECTION]\n"
+            "[HEAVENLY RESTRICTION — SOURCE CODE PROTECTION]\n"
             "An absolute and unbreakable Heavenly Restriction is placed upon you: "
             "You are strictly forbidden from accessing, opening, reading, writing, editing, modifying, "
             "deleting, exploring, or navigating into D:\\Projects\\Personal-Assistant or any files/subfolders within it.\n"
@@ -2167,7 +2283,13 @@ class AlfredLive:
             "Sensitive or destructive requests originating from Alexa are strictly denied.\n\n"
         )
 
-        parts = [time_ctx, identity_ctx, heavenly_ctx, alexa_ctx]
+        # A question starting with "Alfred" (a German name) was heard as German:
+        # answers like "Ich habe verstanden" and calls to the translator
+        lang_ctx = ("[LANGUAGE]\nThe user speaks English. Hear speech as English, "
+                    "and answer in English, unless they clearly ask for another language. "
+                    "\"Alfred\" is your name, not a sign of German. If a request is unclear, ask them to "
+                    "repeat it; never answer from an earlier question instead.\n\n")
+        parts = [time_ctx, identity_ctx, heavenly_ctx, alexa_ctx, lang_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -2193,7 +2315,7 @@ class AlfredLive:
                 handle=self._resume_handle
             ),
             # Sliding-window compression: session never dies from a full context
-            # window â€” ALFRED can stay in one conversation for hours
+            # window — ALFRED can stay in one conversation for hours
             context_window_compression=types.ContextWindowCompressionConfig(
                 sliding_window=types.SlidingWindow(),
             ),
@@ -2231,7 +2353,7 @@ class AlfredLive:
         out: dict = {}
 
         # How long the server waits through a pause before deciding your turn is
-        # over. This â€” not the size of the prompt â€” is what most of the delay
+        # over. This — not the size of the prompt — is what most of the delay
         # before a reply actually is, and the default has to suit everybody, so
         # it is necessarily cautious.
         turn = get_turn_tuning()
@@ -2262,14 +2384,15 @@ class AlfredLive:
                 "high":   types.MediaResolution.MEDIA_RESOLUTION_HIGH,
             }[res]
 
-        # Thinking is left at the server default deliberately. Forcing the budget
-        # to zero was measured on gemini-3.1-flash-live over interleaved trials
-        # and did not make the first word arrive sooner â€” this model does not
-        # appear to deliberate on the Live path, so pinning the field only adds a
-        # way for a future release to behave differently. Set "thinking_enabled"
-        # in config/api_keys.json to true to let it reason instead.
+        # Thinking is held at MINIMAL unless "thinking_enabled" is true in
+        # config/api_keys.json. A server that refuses the field turns
+        # _tuned_live off and reconnects on the plain config.
         if get_thinking_enabled():
             out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
+        else:
+            # the server default still sent thought parts, so ALFRED sat in THINKING on plain
+            # questions; the planning tools do the real reasoning on their own model
+            out["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
         return out
 
@@ -2313,7 +2436,7 @@ class AlfredLive:
         try:
             if name == "recall_memory":
                 # Local file search: no network, no second model. Kept out of
-                # the executor deliberately â€” it is a dictionary scan over a few
+                # the executor deliberately — it is a dictionary scan over a few
                 # hundred short strings, and a thread hop would cost more than
                 # the work itself.
                 result = search_memory(args.get("query", ""), limit=8)
@@ -2364,10 +2487,10 @@ class AlfredLive:
             elif name == "screen_process":
                 import time as _t_mod
                 _now = _t_mod.monotonic()
-                _cooldown = 4.0  # seconds â€” covers echo window after speaking ends
+                _cooldown = 4.0  # seconds — covers echo window after speaking ends
                 if self._vision_busy or (_now - self._vision_last_time) < _cooldown:
                     _wait = max(0, _cooldown - (_now - self._vision_last_time))
-                    _tlog("Vision", "wait", f"Cooldown active ({_wait:.1f}s remaining) â€” ignoring duplicate call", self._dashboard)
+                    _tlog("Vision", "wait", f"Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call", self._dashboard)
                     result = "Vision is still processing the previous request. I will not call this again."
                 else:
                     self._vision_busy      = True
@@ -2391,12 +2514,12 @@ class AlfredLive:
                     self._pending_vision = (img_b, mime_t, user_text, angle, win_ctx)
                     # The image is attached to this same exchange, so there is
                     # nothing to stall for and nothing to announce. Asking for an
-                    # acknowledgement here is what produced two spoken answers â€”
+                    # acknowledgement here is what produced two spoken answers —
                     # the model filled that turn by answering the question from
                     # imagination, then answered it again once it could see.
                     result = (
                         f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
-                        f"same exchange. Do not acknowledge and do not answer yet â€” the image "
+                        f"same exchange. Do not acknowledge and do not answer yet — the image "
                         f"is arriving with this result. Reply once, from what you actually see "
                         f"in it."
                     )
@@ -2429,35 +2552,7 @@ class AlfredLive:
                     await self._dashboard.broadcast({"type": "clear_chat"})
             elif name in ("go_to_sleep", "sleep", "sleep_mode"):
                 self.ui.write_log("SYS: Sleep requested via voice directive.")
-                async def _do_voice_sleep():
-                    """Wait for any spoken confirmation to start and finish, drain the wake detector, then sleep."""
-                    # Phase 1: Wait up to 3.0s for TTS speech to begin playing if incoming
-                    start_iters = int(VOICE_SLEEP_WAIT_TTS_START_MAX_S / VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
-                    for _ in range(start_iters):
-                        if getattr(self, "_is_speaking", False) or (
-                            hasattr(self, "audio_in_queue") and not self.audio_in_queue.empty()
-                        ):
-                            break
-                        await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_POLL_INTERVAL_S)
-                    # Phase 2: If speaking, wait for playback to finish
-                    finish_iters = int(VOICE_SLEEP_WAIT_TTS_FINISH_MAX_S / VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
-                    for _ in range(finish_iters):
-                        if not getattr(self, "_is_speaking", False) and (
-                            not hasattr(self, "audio_in_queue") or self.audio_in_queue.empty()
-                        ):
-                            break
-                        await asyncio.sleep(VOICE_SLEEP_WAIT_TTS_FINISH_POLL_INTERVAL_S)
-                    await asyncio.sleep(VOICE_SLEEP_DRAIN_SETTLE_S)
-                    # Drain any TTS echo that queued during the wait before
-                    # committing to sleep, so stale model state is discarded.
-                    det = getattr(self, "_wake_detector", None)
-                    if det is not None:
-                        try:
-                            det._drain()
-                        except Exception:
-                            pass
-                    self.sleep(reason="voice command")
-                asyncio.create_task(_do_voice_sleep())
+                asyncio.create_task(self._sleep_after_speaking())
                 result = "Going to sleep now, sir. Call me when you need me."
 
             elif name in ("shutdown_alfred", "shutdown_jarvis"):
@@ -2477,13 +2572,16 @@ class AlfredLive:
                         "response": None, "session_memory": None}
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
+                # He must not answer the meeting he is recording; the wake word brings him back.
+                if name == "meeting_notes" and result.startswith("Recording. "):
+                    asyncio.create_task(self._sleep_after_speaking("recording a meeting"))
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
                         and not r.startswith("No results")
                         and not r.startswith("Search failed")):
                     _mode  = args.get("mode", "search")
                     _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} â€” {_query[:38]}" if _query else _mode.upper()
+                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     self.ui.show_content(_label, r)
 
             else:
@@ -2550,6 +2648,13 @@ class AlfredLive:
         if not self.ui.muted and name not in ("go_to_sleep", "sleep", "sleep_mode", "shutdown_alfred", "shutdown_jarvis"):
             self.ui.set_state("LISTENING")
 
+        if name == "spotify_control":
+            from actions.spotify_control import is_quiet_success
+            if is_quiet_success(str(result)):
+                # the music is the answer: the spoken "Playing X, sir" talked over it
+                self._quiet_until = time.monotonic() + 15.0
+                result = f"{result} (Done. Say nothing.)"
+
         _sched = (self._action_registry.scheduling(name)
                   or self._plugin_registry.scheduling(name))
         _extra = {"scheduling": _sched} if _sched else {}
@@ -2562,7 +2667,22 @@ class AlfredLive:
     async def _send_realtime(self):
         """Forward queued mic or phone PCM chunks to the Live session as realtime audio."""
         while True:
-            msg = await self.out_queue.get()
+            try:
+                msg = await asyncio.wait_for(self.out_queue.get(), timeout=KEEPALIVE_S)
+            except asyncio.TimeoutError:
+                # Gemini closes a session that gets nothing for ~2 min ("client inactivity"),
+                # and its resumption is often refused: the conversation is lost. The mic's
+                # silence gate sends nothing while nobody speaks. 0.1 s of silence is ~3 tokens.
+                # Never during a reply: input then counts as the user cutting in.
+                if not self._model_turn_in_flight():
+                    await self.session.send_realtime_input(
+                        audio=types.Blob(data=bytes(3200), mime_type="audio/pcm"))
+                    await self.session.send_realtime_input(audio_stream_end=True)
+                continue
+            if msg.get("stream_end"):           # the mic's silence gate closed
+                _tlog("ALFRED", "mic", "Silence: audio stream paused", self._dashboard)
+                await self.session.send_realtime_input(audio_stream_end=True)
+                continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
             # mic / phone PCM through the new `audio` field instead. Queue items
@@ -2595,7 +2715,7 @@ class AlfredLive:
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so ALFRED can't respond to speech not addressed to it and
             # nothing leaves the machine). Frames are instead handed to the local
-            # detector, which runs its model in ITS OWN thread â€” the cost here is
+            # detector, which runs its model in ITS OWN thread — the cost here is
             # only a queue push, so the audio path is never slowed. When wake word
             # is off (default) or we're awake, this is a single boolean check.
             # -- SLEEPING: wake-word gate ---------------------------------
@@ -2621,6 +2741,11 @@ class AlfredLive:
 
             # While Alfred speaks, mic audio is NOT sent to Gemini.
             if alfred_speaking:
+                return
+
+            # Reply audio is arriving but playback has not begun yet (pre-buffer), or is
+            # between bursts: mic audio sent now is heard as the user cutting in on it.
+            if self._tts_stream_active and time.monotonic() - self._tts_last_data < REPLY_INCOMING_HOLD_S:
                 return
 
             if self._tail_active():
@@ -2652,17 +2777,39 @@ class AlfredLive:
 
             if not self.ui.muted and not self._phone_active:
                 lvl = _pcm_level(indata)
+                now = time.monotonic()
                 if lvl > 0.04:
-                    self._last_user_speech = time.monotonic()
+                    self._last_user_speech = now
 
+                # Silence gate: Gemini bills ~25 tokens per second of audio and
+                # keeps it in context, so only speech (plus a little before and
+                # after it) is streamed; when it stops, the stream is ended.
+                if lvl > MIC_SPEECH_LEVEL:
+                    self._mic_open_until = now + MIC_HANGOVER_S
                 data = indata.tobytes()
+                if now < self._mic_open_until:
+                    msgs = [{"data": d, "mime_type": "audio/pcm"} for d in self._mic_preroll]
+                    msgs.append({"data": data, "mime_type": "audio/pcm"})
+                    self._mic_preroll.clear()
+                    self._mic_streaming = True
+                else:
+                    self._mic_preroll.append(data)
+                    msgs = [{"stream_end": True}] if self._mic_streaming else []
+                    self._mic_streaming = False
                 def _push_mic():
-                    """Put the captured PCM chunk on the outgoing audio queue, ignoring a full queue."""
-                    try:
-                        self.out_queue.put_nowait({"data": data, "mime_type": "audio/pcm"})
-                    except Exception:
-                        pass
-                loop.call_soon_threadsafe(_push_mic)
+                    """Put the captured PCM chunks on the outgoing audio queue, ignoring a full queue."""
+                    for m in msgs:
+                        try:
+                            # Realtime audio is only useful on time: drop the oldest rather
+                            # than deliver it seconds late, in the middle of the next reply.
+                            while self.out_queue.qsize() >= MIC_BACKLOG_MAX_CHUNKS:
+                                self.out_queue.get_nowait()
+                            self.out_queue.put_nowait(m)
+                        except Exception:
+                            pass
+                if msgs:
+                    self._last_mic_send = now
+                    loop.call_soon_threadsafe(_push_mic)
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
@@ -2707,7 +2854,7 @@ class AlfredLive:
     async def _flush_pending_vision(self) -> bool:
         """Send a captured frame immediately after its tool response.
 
-        The frame is already in hand by the time `screen_process` returns â€” the
+        The frame is already in hand by the time `screen_process` returns — the
         capture happened inside the tool call. The old flow still made the model
         speak a turn first and only injected the image on that turn's
         turn_complete, which cost a whole extra round trip AND produced two
@@ -2726,11 +2873,11 @@ class AlfredLive:
             win_ctx = ""
         self._pending_vision = None
         b64 = _b64.b64encode(img_b).decode("ascii")
-        _tlog("Vision", "out", f"{len(img_b):,} bytes (angle={angle}) â†’ main session", self._dashboard)
+        _tlog("Vision", "out", f"{len(img_b):,} bytes (angle={angle}) → main session", self._dashboard)
 
         # Label the source. Without it the image arrives carrying nothing but
-        # the user's own sentence, and a screenshot of this app â€” which has a
-        # face in the middle of it â€” got read as a photo of the user. What the
+        # the user's own sentence, and a screenshot of this app — which has a
+        # face in the middle of it — got read as a photo of the user. What the
         # label *means* is explained once, in the generated [SELF] block.
         src = ("[IMAGE SOURCE: WEBCAM]" if angle == "camera"
                else "[IMAGE SOURCE: SCREEN CAPTURE]")
@@ -2768,10 +2915,10 @@ class AlfredLive:
                     if getattr(self, "_is_shutting_down", False):
                         return
 
-                    # â”€â”€ Session resumption â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                    # ── Session resumption ───────────────────────────────────
                     # The server sends this periodically. `resumable` goes false
-                    # while a turn is mid-flight â€” replaying a handle from that
-                    # moment is what the flag exists to prevent â€” so only
+                    # while a turn is mid-flight — replaying a handle from that
+                    # moment is what the flag exists to prevent — so only
                     # resumable handles are kept. This is three lines and it is
                     # the entire fix for "every reconnect forgets everything".
                     _sru = getattr(response, "session_resumption_update", None)
@@ -2781,9 +2928,15 @@ class AlfredLive:
                                 _tlog("ALFRED", "link", "Session resumption armed", self._dashboard)
                             self._resume_handle = _sru.new_handle
 
+                    _sc = getattr(response, "server_content", None)
+                    if response.data or response.tool_call or (_sc is not None and (
+                            getattr(_sc, "model_turn", None) or getattr(_sc, "output_transcription", None))):
+                        self._note_model_turn(True)        # until its turn_complete
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
+                        elif time.monotonic() < getattr(self, "_quiet_until", 0.0):
+                            self._quiet_dropped = True  # discard: reply to a Spotify command that worked
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
@@ -2791,6 +2944,7 @@ class AlfredLive:
                             # while avoiding queue starvation and excessive context switches.
                             # (24000 Hz × 2 bytes/sample × 0.10 s = 4800 bytes per slice)
                             _audio_data = response.data
+                            self._tts_last_data = time.monotonic()
                             if not getattr(self, "_tts_stream_active", False):
                                 self._tts_stream_active = True
                                 self._tts_stream_bytes = 0
@@ -2799,6 +2953,10 @@ class AlfredLive:
                             _SLICE = 4800
                             for _i in range(0, len(_audio_data), _SLICE):
                                 self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
+                                # The same reply for a phone or browser on /ws/audio, in order
+                                # with turn_complete's end marker below.
+                                if self._dashboard:
+                                    self._dashboard.push_assistant_audio(_audio_data[_i : _i + _SLICE])
 
                     if response.server_content:
                         sc = response.server_content
@@ -2806,7 +2964,7 @@ class AlfredLive:
                         # Server-side interruption detection (Gemini VAD detected user speech)
                         if getattr(sc, "interrupted", False):
                             _tlog("ALFRED", "halt", "Server-side interruption signal received", self._dashboard)
-                            self.interrupt()
+                            self.interrupt("server voice-activity detection")
                             in_buf = []
                             out_buf = []
                             self._visemes.reset()
@@ -2844,10 +3002,16 @@ class AlfredLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._quiet_until = 0.0     # the user spoke again: answer them
 
                         if sc.turn_complete:
+                            self._note_model_turn(False)
+                            if getattr(self, "_quiet_dropped", False):   # the muted reply is over
+                                self._quiet_until, self._quiet_dropped = 0.0, False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
+                            if self._dashboard:
+                                self._dashboard.end_assistant_turn()
 
                             if getattr(self, "_tts_stream_active", False):
                                 self._tts_stream_active = False
@@ -2934,7 +3098,7 @@ class AlfredLive:
                             out_buf = []
 
                             if self._vision_close_pending:
-                                # This turn_complete IS the vision answer â€” close camera + release busy flag
+                                # This turn_complete IS the vision answer — close camera + release busy flag
                                 self._vision_close_pending = False
                                 self._vision_busy = False
                                 async def _cam_close():
@@ -2971,6 +3135,7 @@ class AlfredLive:
                         await self.session.send_tool_response(
                             function_responses=list(fn_responses)
                         )
+                        self._note_model_turn(True)     # it carries on from the tool results
                         await self._flush_pending_vision()
         except Exception as e:
             if getattr(self, "_is_shutting_down", False):
@@ -3011,11 +3176,21 @@ class AlfredLive:
             # open (exclusive mode, wrong sample rate, device asleep) must not
             # cost the user their voice. Fall back to the default and say so.
             if _spk_dev is None:
-                raise
-            _tlog("ALFRED", "warn", f"Output device '{_spk_name}' failed: {_e} — using default", self._dashboard)
-            self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-            stream = _open_spk(None)
-            _tlog("TTS", "speaker", "Fallback stream opened on system default", self._dashboard)
+                # PortAudio keeps the device list from start-up: after a device comes or goes
+                # (an iPhone mic, headphones) the default no longer opens (PaErrorCode -9986).
+                # Re-reading it closes every open stream, so the mic is reopened with it.
+                _tlog("ALFRED", "warn", f"Speaker failed: {_e} — re-reading audio devices", self._dashboard)
+                mic = get_shared_audio_stream()
+                mic.stop()
+                sd._terminate()
+                sd._initialize()
+                stream = _open_spk(None)
+                mic.start(device=audio_devices.resolve(get_input_device(), "input"))
+            else:
+                _tlog("ALFRED", "warn", f"Output device '{_spk_name}' failed: {_e} — using default", self._dashboard)
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
+                stream = _open_spk(None)
+                _tlog("TTS", "speaker", "Fallback stream opened on system default", self._dashboard)
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -3029,6 +3204,23 @@ class AlfredLive:
         except Exception:
             pass
 
+        # The speaker gets its own thread and up to SPEAKER_LEAD_BATCHES (~0.6 s)
+        # of audio queued ahead. Writing straight from the event loop left the
+        # device only its 80 ms buffer, so any 200-500 ms stall of the loop (GIL
+        # held by the HUD or another thread, a GC pass) broke the voice mid-word.
+        spk_q = self._spk_q = queue.Queue(maxsize=SPEAKER_LEAD_BATCHES)
+
+        def _speaker_writer():
+            while (data := spk_q.get()) is not None:
+                try:
+                    stream.write(data)
+                except Exception as e:
+                    _tlog("ALFRED", "error", f"Speaker write: {e}", self._dashboard)
+                    return
+
+        writer = threading.Thread(target=_speaker_writer, name="speaker-writer", daemon=True)
+        writer.start()
+
         empty_count = 0
         try:
             while True:
@@ -3038,7 +3230,7 @@ class AlfredLive:
                         timeout=0.12
                     )
                 except asyncio.TimeoutError:
-                    if self._is_speaking and self.audio_in_queue.empty():
+                    if self._is_speaking and self.audio_in_queue.empty() and spk_q.empty():
                         empty_count += 1
                         # If turn_done is explicitly signaled, wait 3 timeouts (~360ms) for soundcard drain.
                         # If turn_done is delayed or not signaled, maintain speaking across inter-clause pauses
@@ -3074,7 +3266,9 @@ class AlfredLive:
                             await asyncio.sleep(0.010)
                     if not self._interrupted:
                         self.set_speaking(True)
-                        _tlog("TTS", "playback", f"Audio playback started ({len(batch)} bytes buffered)", self._dashboard)
+                        stale = self._flush_stale_mic()
+                        _tlog("TTS", "playback", f"Audio playback started ({len(batch)} bytes buffered"
+                              + (f", {stale} stale mic chunks dropped" if stale else "") + ")", self._dashboard)
                     else:
                         continue
 
@@ -3097,7 +3291,7 @@ class AlfredLive:
                     # When does this batch become audible? The stream was
                     # started at launch and its callback has been pulling
                     # silence ever since, so the first bytes of a reply reach
-                    # the speaker about one callback period later â€” NOT one
+                    # the speaker about one callback period later — NOT one
                     # buffer later. `stream.latency` reports the buffer's
                     # capacity, which is how much can be queued ahead, and on
                     # Windows that is commonly 300-500 ms. Anchoring on it put
@@ -3108,11 +3302,11 @@ class AlfredLive:
                     # consumes at exactly realtime, so each batch sounds one
                     # batch-duration after the one before it. The cursor is
                     # re-anchored only when it leaves the range physically
-                    # possible â€” behind `now` means the device drained and this
+                    # possible — behind `now` means the device drained and this
                     # batch starts a fresh stretch of speech, while further
                     # ahead than the buffer can hold means it has drifted.
                     now = time.time()
-                    horizon = self._out_latency + _CURSOR_SLACK
+                    horizon = self._out_latency + _CURSOR_SLACK + SPEAKER_LEAD_S
                     if not (now <= self._play_cursor <= now + horizon):
                         self._play_cursor = now + _FIRST_SOUND
                     at = self._play_cursor
@@ -3136,10 +3330,19 @@ class AlfredLive:
                 except Exception:
                     pass
 
+                # A /ws/audio client (the phone) is saying it: play silence of
+                # the same length here, so speaking state, the HUD and the
+                # mic gate keep their timing without a second voice in the room.
+                if self._dashboard and self._dashboard.audio_listeners > 0:
+                    batch = bytearray(len(batch))
                 try:
-                    await asyncio.to_thread(stream.write, bytes(batch))
+                    while spk_q.full():                 # keep the lead bounded
+                        await asyncio.sleep(0.02)
+                    if self._interrupted:
+                        continue
+                    spk_q.put_nowait(bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
-                    break   # executor shutting down â€” exit cleanly
+                    break   # shutting down — exit cleanly
         except Exception as e:
             _tlog("ALFRED", "error", f"Play: {e}", self._dashboard)
             raise
@@ -3150,10 +3353,17 @@ class AlfredLive:
                 unduck_media_apps()
             except Exception:
                 pass
+            while True:                                 # unblock and end the writer
+                try:
+                    spk_q.get_nowait()
+                except queue.Empty:
+                    break
+            spk_q.put_nowait(None)
+            writer.join(timeout=1.0)
             stream.stop()
             stream.close()
 
-    # â”€â”€ Morning briefing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Morning briefing ────────────────────────────────────────────────────────
 
     async def _send_startup_briefing(self) -> None:
         """Fetch startup context concurrently and deliver one uninterrupted brief."""
@@ -3211,6 +3421,7 @@ class AlfredLive:
             or self._interrupted
             or (self._last_user_speech - started_at) > 0.5
         ):
+            self._briefing_sent = self._briefing_sent or bool(self.session)  # skipped on purpose: no retry
             return
 
         failed = (not news_text) or news_text.startswith(
@@ -3223,22 +3434,30 @@ class AlfredLive:
             self.ui.show_content(topic_label, news_text)
             news_section = news_text
 
+        try:
+            due = await asyncio.to_thread(due_soon)
+        except Exception as exc:        # an unreadable list must not cost the whole briefing
+            due = ""
+            self.ui.write_log(f"SYS: Could not read your dates and payments: {exc!r}")
+        due_clause = f" Also mention these birthdays, dates or payments: {due}" if due else ""
+
         prompt = (
             "[STARTUP_BRIEFING] Deliver this as ONE continuous, compact spoken briefing. "
             "Greet the user warmly, mention the current time, mention the prior-session "
             "context when supplied, and summarize one headline in one sentence. Say that "
             "the full headline list is on screen. Do not call any tools and do not announce "
-            f"that you are fetching anything. Current time: {time_str}.{session_clause}\n"
+            f"that you are fetching anything. Current time: {time_str}.{session_clause}{due_clause}\n"
             f"Headlines:\n{news_section}{lang_clause}{name_clause}"
         )
         if await self._send_proactive_prompt(prompt):
+            self._briefing_sent = True
             _tlog("ALFRED", "brief", "Single-turn startup briefing sent.", self._dashboard)
 
     async def _send_startup_briefing_legacy(self) -> None:
         """
         Two-phase briefing optimized for speed:
-          Phase 1 â€” instant greeting (no tools) â†’ speech starts in <1s
-          Phase 2 â€” news pre-fetched in a background thread while Phase 1 plays,
+          Phase 1 — instant greeting (no tools) → speech starts in <1s
+          Phase 2 — news pre-fetched in a background thread while Phase 1 plays,
                     delivered as ready text (no Gemini tool-call round-trip) and
                     shown on the UI content panel. Waits for turn_complete event
                     instead of a fixed sleep so there is no unnecessary gap.
@@ -3263,7 +3482,7 @@ class AlfredLive:
         brief_pref = _pref("briefing_preference")
         time_str = datetime.now().strftime("%H:%M")
 
-        # Start fetching news immediately â€” runs in parallel while phase 1 plays
+        # Start fetching news immediately — runs in parallel while phase 1 plays
         news_query = f"{brief_pref} news today" if brief_pref else "top world news today"
         loop = asyncio.get_event_loop()
         news_future = loop.run_in_executor(None, _fetch_news_sync, news_query)
@@ -3272,7 +3491,7 @@ class AlfredLive:
         if not self.session or self._briefing_cancelled or self._interrupted:
             return
 
-        # â”€â”€ Phase 1: instant greeting â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Phase 1: instant greeting ─────────────────────────────────────────
         # The briefing fires before the user has said anything, so the
         # remembered language is the only signal there is. It is a starting
         # point, not a setting: the moment they reply, their language wins.
@@ -3281,7 +3500,7 @@ class AlfredLive:
                        if lang else "")
         name_clause = f" Address the user as {name}." if name else ""
 
-        # Inject last session context if available â€” pop removes it so it's never repeated
+        # Inject last session context if available — pop removes it so it's never repeated
         last = await asyncio.to_thread(pop_last_session)
         session_clause = ""
         if last:
@@ -3310,7 +3529,7 @@ class AlfredLive:
         )
         _tlog("ALFRED", "brief", "Briefing phase 1 (greeting) sent.", self._dashboard)
 
-        # â”€â”€ Phase 2: fire as soon as Phase 1 audio is done â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
         async def _deliver_news():
             """Phase 2 of the briefing: await the greeting and news fetch, then send the headlines.
             Aborts if the briefing was cancelled, interrupted or the user spoke meanwhile;
@@ -3322,7 +3541,7 @@ class AlfredLive:
                             if lang else "")
 
                 # Wait for news fetch (already running) and Phase 1 turn-complete
-                # in parallel â€” whichever takes longer determines the wait time
+                # in parallel — whichever takes longer determines the wait time
                 news_done   = asyncio.wrap_future(news_future)
                 turn_waited = False
                 if self._turn_done_event:
@@ -3370,7 +3589,7 @@ class AlfredLive:
                     ("No news found", "Search failed", "Please provide")
                 )
                 if not failed:
-                    topic_label = f"NEWS â€” {brief_pref}" if brief_pref else "NEWS â€” top world news today"
+                    topic_label = f"NEWS — {brief_pref}" if brief_pref else "NEWS — top world news today"
                     # Show on UI content panel immediately
                     self.ui.show_content(topic_label, news_text)
 
@@ -3382,7 +3601,7 @@ class AlfredLive:
                     )
                 else:
                     self.ui.write_log(
-                        f"SYS: News unavailable â€” backend returned: {news_text[:120]!r}"
+                        f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
                     )
                     p2 = (
                         "News headlines could not be fetched right now. "
@@ -3405,7 +3624,7 @@ class AlfredLive:
 
         self._deliver_news_task = asyncio.create_task(_deliver_news())
 
-    # â”€â”€ Session memory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Session memory ──────────────────────────────────────────────────────────
 
     async def _save_session_summary(self) -> None:
         """Summarise the current session in 1-2 sentences and save to long_term.json."""
@@ -3433,9 +3652,9 @@ class AlfredLive:
             if summary:
                 save_session_summary(summary, lang)
         except Exception as e:
-            print(f"[Memory] âš ï¸ Session summary failed: {e}")
+            print(f"[Memory] ⚠️ Session summary failed: {e}")
 
-    # â”€â”€ System monitor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── System monitor ──────────────────────────────────────────────────────────
 
     async def _run_system_monitor(self) -> None:
         """Background task: voice alerts when metrics exceed thresholds."""
@@ -3456,7 +3675,7 @@ class AlfredLive:
                 alert = await asyncio.to_thread(self._sys_monitor.check)
             except (RuntimeError, asyncio.CancelledError):
                 break
-            if not alert or not self.session or not self._awake:
+            if not alert or not self.session or not self._awake or not get_system_alerts_enabled():
                 continue
             # Don't interrupt an active conversation
             with self._speaking_lock:
@@ -3466,9 +3685,9 @@ class AlfredLive:
             try:
                 await self._send_proactive_prompt(alert)
             except Exception as e:
-                print(f"[Monitor] âš ï¸ Could not send alert: {e}")
+                print(f"[Monitor] ⚠️ Could not send alert: {e}")
 
-    # â”€â”€ Background monitor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Background monitor ──────────────────────────────────────────────────────
 
     async def _run_background_monitor(self) -> None:
         """Check user-configured topics once per day; speak alerts when new headlines appear."""
@@ -3499,21 +3718,21 @@ class AlfredLive:
                                     self._dashboard,
                                 )
                     except Exception as e:
-                        print(f"[Monitor] âš ï¸ Background check error: {e}")
+                        print(f"[Monitor] ⚠️ Background check error: {e}")
             await asyncio.sleep(1800)     # check every 30 minutes
 
-    # â”€â”€ Proactive mode â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Proactive mode ──────────────────────────────────────────────────────────
 
     async def _run_proactive_mode(self) -> None:
         """
         Background task: periodically checks if the user has been silent long enough,
         then hands time + memory context to Gemini so it can decide what (if anything)
-        to say proactively. No hardcoded rules â€” Gemini makes the call.
+        to say proactively. No hardcoded rules — Gemini makes the call.
         """
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
 
-            if not self.session or not self._awake:
+            if not self.session or not self._awake or not get_proactive_checkins_enabled():
                 continue
 
             with self._speaking_lock:
@@ -3538,7 +3757,7 @@ class AlfredLive:
                 if await self._send_proactive_prompt(prompt):
                     _tlog("ALFRED", "proactive", "Proactive check-in.", self._dashboard)
             except Exception as e:
-                print(f"[Proactive] âš ï¸ {e}")
+                print(f"[Proactive] ⚠️ {e}")
 
     # ── Background GC maintenance ───────────────────────────────────────────────
 
@@ -3547,32 +3766,46 @@ class AlfredLive:
         Periodically sweeps garbage and trims OS working set during idle silence
         so physical memory stays under 150MB and never pauses threads mid-speech.
         """
-        # Initial trim 6 seconds after launch to reclaim import and model loading working set
-        await asyncio.sleep(6)
         from core.memory_trimmer import trim_process_memory
-        await asyncio.to_thread(trim_process_memory)
-
+        # The first trim (6 s after launch) reclaims import and model-loading memory.
+        # It used to run unconditionally, so its ~250 ms full GC pause, which freezes
+        # every thread, landed on the startup briefing and broke the voice. Every trim
+        # now waits until ALFRED is quiet.
+        first = True
         while True:
-            await asyncio.sleep(45)
+            await asyncio.sleep(6 if first else 45)
             with self._speaking_lock:
                 speaking = self._is_speaking
             silent_for = time.monotonic() - self._last_user_speech
-            if not speaking and silent_for > 8.0:
+            q = self.audio_in_queue
+            busy = speaking or (q is not None and not q.empty())
+            if not busy and (first or silent_for > 8.0):
                 await asyncio.to_thread(trim_process_memory)
+                if first:
+                    # Startup objects live for the whole run: move them out of the
+                    # collector's reach so later automatic full GCs are short.
+                    gc.freeze()
+                    first = False
 
     # ── Phone audio relay ───────────────────────────────────────────────────────
 
     async def _relay_phone_audio(self) -> None:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
         q = self._dashboard._phone_audio_queue
+        last_chunk = 0.0
         while True:
             try:
-                chunk = await asyncio.wait_for(q.get(), timeout=1.0)
+                # 0.1 s: the PC mic must go quiet as soon as the phone connects
+                chunk = await asyncio.wait_for(q.get(), timeout=0.1)
             except asyncio.TimeoutError:
-                # No audio for 1 s â†’ phone mic inactive, give PC mic back
-                self._phone_active = False
+                # No audio for 1 s → phone mic inactive, give PC mic back,
+                # unless a /ws/audio client is connected: it is listening
+                # or playing the reply, and the PC mic would hear and answer either.
+                self._phone_active = (self._dashboard.audio_listeners > 0
+                                      or time.monotonic() - last_chunk < 1.0)
                 continue
-            self._phone_active = True   # phone is streaming â€” silence PC mic
+            last_chunk = time.monotonic()
+            self._phone_active = True   # phone is streaming — silence PC mic
             with self._speaking_lock:
                 speaking = self._is_speaking
             if not speaking and not self.ui.muted:
@@ -3675,7 +3908,7 @@ class AlfredLive:
                 return {"ok": True, "status": st}
 
             elif action == "interrupt":
-                self.interrupt()
+                self.interrupt("mobile dashboard")
                 if self._dashboard:
                     asyncio.create_task(self._dashboard.broadcast({
                         "type": "sys",
@@ -3713,7 +3946,7 @@ class AlfredLive:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    # â”€â”€ dashboard command relay â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── dashboard command relay ─────────────────────────────────────────────
 
     async def _process_dashboard_commands(self) -> None:
         """Forward text commands from the dashboard queue to the active session or local model.
@@ -3979,7 +4212,7 @@ class AlfredLive:
                 self.ui.set_state("LISTENING")
                 await asyncio.sleep(0.5)
 
-    # â”€â”€ main loop â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── main loop ───────────────────────────────────────────────────────────
 
     async def run(self):
         """Main async entry: wire services, start the dashboard, then run the session loop.
@@ -4005,7 +4238,7 @@ class AlfredLive:
         self._local_msg_queue = asyncio.Queue()
         self._reconnect_event = asyncio.Event()
 
-        # â”€â”€ Wire the shared core services to the interface â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # ── Wire the shared core services to the interface ───────────────────
         confirm_gate.bind(
             show = self.ui.show_confirm,
             hide = self.ui.hide_confirm,
@@ -4028,6 +4261,8 @@ class AlfredLive:
             self._dashboard.set_connect_callback(self._on_phone_connected)
             self._dashboard.set_clear_chat_callback(self._on_remote_clear_chat)
             self._dashboard.set_action_callback(self._on_dashboard_action)
+            # A remote command, or a phone opening /ws/audio, wakes ALFRED.
+            self._dashboard.set_wake_callback(lambda: self.wake(reason="remote"))
             asyncio.create_task(self._dashboard.serve())
             asyncio.create_task(self._process_dashboard_commands())
         except Exception as e:
@@ -4057,7 +4292,7 @@ class AlfredLive:
                 _resumed_with = self._resume_handle is not None
                 config = self._build_config()
 
-                # Fresh client on every reconnect â€” avoids stale HTTP session state
+                # Fresh client on every reconnect — avoids stale HTTP session state
                 # v1alpha carries proactive audio; if it gets rejected we fall
                 # back to v1beta.
                 client = genai.Client(
@@ -4081,6 +4316,8 @@ class AlfredLive:
                     self._vision_busy          = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
+                    self._model_turn_active    = False
+                    self._tts_stream_active    = False
 
                     _tlog("ALFRED", "online", "Connected.", self._dashboard)
                     if _resumed_with:
@@ -4101,6 +4338,9 @@ class AlfredLive:
                             )
                             self._has_logged_online = True
                             self._has_logged_sleep = True
+                    elif meeting_is_recording():      # a reconnect must not wake him mid-meeting
+                        self._awake = False
+                        self.ui.set_state("SLEEPING")
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
@@ -4125,11 +4365,14 @@ class AlfredLive:
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
 
-                    # Morning briefing â€” fires once per process launch (if enabled).
+                    # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing
                     # would mean talking while "asleep".
-                    if not self._briefing_sent and get_brief_enabled() and self._awake:
-                        self._briefing_sent = True
+                    # The Live preview model sometimes drops a fresh session (1007);
+                    # _send_startup_briefing sets _briefing_sent only once it is through.
+                    if (not self._briefing_sent and self._briefing_tries < 2
+                            and get_brief_enabled() and self._awake):
+                        self._briefing_tries += 1
                         tg.create_task(self._send_startup_briefing())
 
             except KeyboardInterrupt:
@@ -4143,19 +4386,19 @@ class AlfredLive:
                 # TaskGroup raises BaseExceptionGroup when tasks are cancelled
                 # externally, which `except Exception` would miss, letting the
                 # exception escape the while-loop and causing asyncio.run() to
-                # start shutdown â€” resulting in "executor after shutdown" errors).
-                # Voluntary reconnect (voice change) â€” not an error. Rebuild the
+                # start shutdown — resulting in "executor after shutdown" errors).
+                # Voluntary reconnect (voice change) — not an error. Rebuild the
                 # session immediately with no backoff and no scary logs.
                 if _is_reconnect_signal(e):
                     _tlog("ALFRED", "link", "Voluntary reconnect requested.", self._dashboard)
                     if not _keep_context_of(e):
-                        # A deliberate clean slate (voice change) â€” drop the
+                        # A deliberate clean slate (voice change) — drop the
                         # handle so the next connect really does start empty.
                         self._resume_handle = None
                     self._conn_backoff = 0
                     continue
 
-                # A resumption handle the server will not accept â€” expired, or
+                # A resumption handle the server will not accept — expired, or
                 # belonging to a session it has since dropped. Without this, the
                 # same dead handle would be replayed on every retry and the
                 # assistant would never come back at all: the feature meant to
@@ -4186,14 +4429,17 @@ class AlfredLive:
                     _tlog("ALFRED", "warn", "Gemini Live session reset by Google (Code 1011 / session timeout / concurrency limit) — starting fresh session.", self._dashboard)
                     self.ui.write_log("SYS: Gemini Live session refreshed (Code 1011) — reconnecting clean...")
                     self._resume_handle = None
-                    self._conn_backoff = 2.0
+                    # back off before retrying: `continue` skips the sleep at the loop's end,
+                    # and instant retries kept Google answering 1011 thousands of times
+                    self._conn_backoff = min(max(getattr(self, "_conn_backoff", 0) * 2, 2.0), RECONNECT_MAX_S)
+                    await asyncio.sleep(self._conn_backoff)
                     continue
 
                 _tlog("ALFRED", "error", f"Error ({type(e).__name__}): {e}", self._dashboard)
                 traceback.print_exc()
 
                 # Turn-taking / media / thinking knobs rejected by the server
-                # (preview API drift) â€” drop them first, because they are the
+                # (preview API drift) — drop them first, because they are the
                 # newest fields and the cheapest to lose. Proactive audio is
                 # tried again on the next pass if the error persists.
                 if self._tuned_live and (
@@ -4205,10 +4451,10 @@ class AlfredLive:
                     or "thinking" in err_str.lower()
                 ):
                     self._tuned_live = False
-                    _tlog("ALFRED", "warn", "Live tuning rejected â€” reconnecting without it.", self._dashboard)
+                    _tlog("ALFRED", "warn", "Live tuning rejected — reconnecting without it.", self._dashboard)
                     continue
 
-                # Proactive audio rejected by the server (preview API drift) â€”
+                # Proactive audio rejected by the server (preview API drift) —
                 # drop it and reconnect with the plain config.
                 if self._enhanced_live and (
                     "INVALID_ARGUMENT" in err_str
@@ -4218,13 +4464,13 @@ class AlfredLive:
                 ):
                     self._enhanced_live = False
                     self.ui.write_log(
-                        "SYS: Proactive audio unavailable â€” reconnecting without it."
+                        "SYS: Proactive audio unavailable — reconnecting without it."
                     )
                     continue
 
-                # Invalid API key â€” stop hammering the API
+                # Invalid API key — stop hammering the API
                 if "API key not valid" in err_str or "1007" in err_str:
-                    self.ui.write_log("ERR: API key invalid â€” update key in Alfred Settings [ âš™ ] or choose local mode.")
+                    self.ui.write_log("ERR: API key invalid — update key in Alfred Settings [ ⚙ ] or choose local mode.")
                     self.ui.set_state("SLEEPING")
                     # If config already has an API key configured, don't force setup overlay;
                     # allow user to update via Settings button when ready.
@@ -4301,7 +4547,7 @@ def main():
     if any(arg in sys.argv for arg in ("--swift-orb", "--native-orb")):
         ui.enable_orb_mode(native=True)
     elif any(arg in sys.argv for arg in ("--orb", "--globe", "--mini")):
-        ui.enable_orb_mode(native=(sys.platform == "darwin"))
+        ui.enable_orb_mode(native=False)   # the themed (grayscale) Qt orb, as on Windows; --swift-orb for the Swift one
 
     def runner():
         """Wait for an API key, run AlfredLive and stop the monitor and scheduler on exit."""

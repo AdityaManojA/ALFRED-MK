@@ -103,10 +103,10 @@ class TestRemoteKeyOverlay(unittest.TestCase):
     def test_mark_connected_state(self):
         """Verify connection handshake changes status indicators to green paired state."""
         self.overlay.mark_connected()
-        self.assertEqual(self.overlay._key_lbl.text(), "UPLINK ACTIVE")
+        self.assertEqual(self.overlay._key_lbl.text(), "Connected")
         self.assertEqual(self.overlay._qr_label.text(), "✓")
-        self.assertIn("telemetry uplink active", self.overlay._timer_lbl.text())
-        self.assertIn("HANDSHAKE VERIFIED", self.overlay._footer_lbl.text())
+        self.assertIn("Paired", self.overlay._timer_lbl.text())
+        self.assertIn("Your phone is connected", self.overlay._footer_lbl.text())
 
     def test_theme_retint_preserves_qr_scannability(self):
         """Retinting palette updates tactical colors while keeping QR high-contrast."""
@@ -121,7 +121,7 @@ class TestRemoteKeyOverlay(unittest.TestCase):
 
         # Check that tactical colors updated
         self.assertEqual(C.PRI, "#a8ff3e")
-        self.assertEqual(self.overlay._insignia_lbl.styleSheet(), f"color: {C.PRI};")
+        self.assertEqual(self.overlay._title_lbl.styleSheet(), f"color: {C.PRI};")
 
         # QR pixmap remains valid and intact
         self.assertFalse(self.overlay._qr_label.pixmap().isNull())

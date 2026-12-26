@@ -73,7 +73,7 @@ def show_crash_dialog(crash_report):
         error_text = crash_report.split("\n\nError: ", 1)[-1].split("\n\nTraceback:", 1)[0]
         msg.setInformativeText(error_text[:1000])
         msg.setDetailedText(crash_report)
-        report_button = msg.addButton("📧 Report to Developer", QMessageBox.ButtonRole.AcceptRole)
+        report_button = msg.addButton("Report to Developer", QMessageBox.ButtonRole.AcceptRole)
         close_button = msg.addButton("Close", QMessageBox.ButtonRole.RejectRole)
         msg.setDefaultButton(close_button)
         msg.setEscapeButton(close_button)

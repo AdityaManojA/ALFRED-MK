@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from PyQt6.QtCore import Qt
+from core.ui.fonts import ui_font
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -21,7 +22,7 @@ from PyQt6.QtWidgets import (
 from core.hud_video.layering import make_frameless_overlay, raise_overlay
 from core.integrations.alexa.policy import AlexaActionPolicy
 from core.secrets.store import SecretStore, get_secret_store
-from core.ui.themes import ThemeChrome
+from core.ui.themes import ThemeChrome, rgba
 
 
 CAPABILITY_DEFINITIONS = [
@@ -77,7 +78,7 @@ class AlexaPermissionsDialog(QDialog):
         self.setFixedSize(540, 580)
         self.setStyleSheet(f"""
             QDialog {{
-                background-color: #040c16;
+                background-color: {pal.panel};
                 border: 1px solid {pal.border_b};
                 border-radius: 8px;
             }}
@@ -90,13 +91,13 @@ class AlexaPermissionsDialog(QDialog):
         # Header
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("◈  ALEXA CAPABILITY PERMISSIONS")
-        title.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+        title = QLabel("What Alexa may ask for")
+        title.setFont(ui_font(10, QFont.Weight.Bold))
         title.setStyleSheet(f"color: {pal.pri};")
         title_box.addWidget(title)
 
-        sub = QLabel("ENABLE OR RESTRICT VOICE-CALLABLE DIRECTIVES")
-        sub.setFont(QFont("Consolas", 7))
+        sub = QLabel("Choose which commands work through Alexa")
+        sub.setFont(ui_font(7))
         sub.setStyleSheet(f"color: {pal.text_dim};")
         title_box.addWidget(sub)
         hdr.addLayout(title_box)
@@ -104,7 +105,7 @@ class AlexaPermissionsDialog(QDialog):
 
         close_btn = QPushButton("✕")
         close_btn.setFixedSize(24, 24)
-        close_btn.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        close_btn.setFont(ui_font(9, QFont.Weight.Bold))
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setStyleSheet(f"""
             QPushButton {{
@@ -125,15 +126,15 @@ class AlexaPermissionsDialog(QDialog):
         root.addWidget(sep)
 
         # Approved Capabilities Section
-        sec_lbl = QLabel("APPROVED VOICE DIRECTIVES")
-        sec_lbl.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        sec_lbl = QLabel("Allowed commands")
+        sec_lbl.setFont(ui_font(8, QFont.Weight.Bold))
         sec_lbl.setStyleSheet(f"color: {pal.acc};")
         root.addWidget(sec_lbl)
 
         for cap_id, cap_title, cap_desc, default_val in CAPABILITY_DEFINITIONS:
             row = QHBoxLayout()
-            cb = QCheckBox(f"✓  {cap_title}")
-            cb.setFont(QFont("Consolas", 8, QFont.Weight.DemiBold))
+            cb = QCheckBox(cap_title)
+            cb.setFont(ui_font(8, QFont.Weight.DemiBold))
             cb.setStyleSheet(f"""
                 QCheckBox {{
                     color: {pal.text_bright};
@@ -161,15 +162,15 @@ class AlexaPermissionsDialog(QDialog):
         root.addWidget(sep2)
 
         # Prohibited Capabilities Section
-        denied_lbl = QLabel("PROHIBITED CAPABILITIES (ALWAYS DENIED)")
-        denied_lbl.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        denied_lbl = QLabel("Never allowed")
+        denied_lbl.setFont(ui_font(7, QFont.Weight.Bold))
         denied_lbl.setStyleSheet(f"color: {pal.red};")
         root.addWidget(denied_lbl)
 
         for d_title, d_desc in PROHIBITED_CAPABILITIES:
             row = QHBoxLayout()
             lbl = QLabel(f"✕  {d_title}")
-            lbl.setFont(QFont("Consolas", 7))
+            lbl.setFont(ui_font(7))
             lbl.setStyleSheet(f"color: {pal.text_dim};")
             row.addWidget(lbl)
             root.addLayout(row)
@@ -178,8 +179,8 @@ class AlexaPermissionsDialog(QDialog):
 
         # Footer Buttons
         foot = QHBoxLayout()
-        reset_btn = QPushButton("RESET DEFAULTS")
-        reset_btn.setFont(QFont("Consolas", 7))
+        reset_btn = QPushButton("Reset")
+        reset_btn.setFont(ui_font(7))
         reset_btn.setFixedSize(110, 28)
         reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         reset_btn.setStyleSheet(f"""
@@ -188,20 +189,20 @@ class AlexaPermissionsDialog(QDialog):
                 color: {pal.text_med};
                 border: 1px solid {pal.border_a};
             }}
-            QPushButton:hover {{ color: #ffffff; border-color: #ffaa00; }}
+            QPushButton:hover {{ color: #ffffff; border-color: {pal.acc2}; }}
         """)
         reset_btn.clicked.connect(self._reset_defaults)
         foot.addWidget(reset_btn)
 
         foot.addStretch()
 
-        save_btn = QPushButton("SAVE PERMISSIONS ❯")
-        save_btn.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        save_btn = QPushButton("Save")
+        save_btn.setFont(ui_font(8, QFont.Weight.Bold))
         save_btn.setFixedSize(140, 28)
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(142, 155, 255, 0.2);
+                background: {rgba(pal.pri, 0.2)};
                 color: {pal.pri};
                 border: 1px solid {pal.pri};
             }}
@@ -242,5 +243,5 @@ class AlexaPermissionsDialog(QDialog):
         opt = QStyleOption()
         opt.initFrom(self)
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#040c16"))
+        p.fillRect(self.rect(), QColor(ThemeChrome.get_active().palette.panel))
         self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)

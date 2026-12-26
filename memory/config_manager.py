@@ -394,7 +394,23 @@ def _save_flag(key: str, value) -> None:
 
 
 def get_brief_enabled() -> bool:
-    return load_api_keys().get("morning_brief_enabled", True)
+    # Off unless turned on: an unasked "Good morning" briefing at every launch
+    return load_api_keys().get("morning_brief_enabled", False)
+
+
+# Unprompted speech, all off unless turned on in api_keys.json. ALFRED otherwise
+# talks on its own: check-ins after a silence, CPU/RAM alerts, and remarks on the
+# hour ("it's getting late, get some rest").
+def get_proactive_checkins_enabled() -> bool:
+    return bool(load_api_keys().get("proactive_checkins", False))
+
+
+def get_system_alerts_enabled() -> bool:
+    return bool(load_api_keys().get("system_alerts", False))
+
+
+def get_wellbeing_remarks_enabled() -> bool:
+    return bool(load_api_keys().get("wellbeing_remarks", False))
 
 
 def save_brief_enabled(enabled: bool) -> None:

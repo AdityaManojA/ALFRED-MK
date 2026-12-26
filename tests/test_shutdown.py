@@ -115,8 +115,8 @@ class TestShutdown(unittest.TestCase):
             finally:
                 loop.close()
 
-    def test_execute_shutdown_speaks_phrase_and_exits_after(self):
-        """Verify execute_shutdown speaks exact phrase and only exits after speech completes."""
+    def test_execute_shutdown_exits_without_a_goodbye(self):
+        """execute_shutdown says nothing (no PC-speaker goodbye) and exits."""
         from main import JarvisLive
 
         execution_order = []
@@ -155,14 +155,11 @@ class TestShutdown(unittest.TestCase):
             finally:
                 loop.close()
 
-            # Verify speech and exit happened in sequence
-            self.assertEqual(len(execution_order), 2)
-            self.assertEqual(execution_order[0], ("speak", expected_phrase))
-            self.assertEqual(execution_order[1], ("exit", 0))
+            self.assertEqual(execution_order, [("exit", 0)])
 
             # Verify UI was notified
             app.ui.write_log.assert_any_call("SYS: Shutdown requested.")
-            app.ui.write_log.assert_any_call(f"ALFRED: {expected_phrase}")
+            self.assertNotIn(((f"ALFRED: {expected_phrase}",),), app.ui.write_log.call_args_list)
 
 
 if __name__ == "__main__":

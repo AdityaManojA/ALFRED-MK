@@ -55,7 +55,7 @@ class BanePressureChamberVisual(SlotVisual):
         painter.setFont(self.font_hdr)
         painter.setPen(self.pen_wave)
         painter.drawText(QRectF(rect.x() + 8, rect.y() + 4, rect.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft, "● ● ●  VENOM PRESSURE // CHAMBER")
+                         Qt.AlignmentFlag.AlignLeft, "VENOM PRESSURE // CHAMBER")
         painter.drawLines(self.wave.lines)
 
 

@@ -49,7 +49,7 @@ _YT_VIDEO_FILTER = "EgIQAQ%3D%3D"
 @dataclass
 class PlayableRef:
     """A resolved playable media reference (kind, URI, display title, optional audio stream)."""
-    kind: Literal["youtube", "direct_url", "local_file"]
+    kind: Literal["youtube", "direct_url", "local_file"]    # "youtube": any page yt-dlp extracts
     uri: str                          # playable URI
     title: str                        # display + TTS (never a raw URL)
     thumb_url: str | None = None
@@ -182,6 +182,15 @@ class ResolveError(Exception):
     """Raised when no playable reference can be produced."""
 
 
+def _ytdlp_site(url: str) -> bool:
+    """True for a page on a site yt-dlp has an extractor for (its generic one aside)."""
+    try:
+        from yt_dlp.extractor import gen_extractor_classes
+    except ImportError:
+        return False
+    return any(ie.ie_key() != "Generic" and ie.suitable(url) for ie in gen_extractor_classes())
+
+
 def resolve(query: str, *, source_query: str = "") -> PlayableRef:
     """Resolve *query* to a PlayableRef.
 
@@ -211,6 +220,9 @@ def resolve(query: str, *, source_query: str = "") -> PlayableRef:
 
     # --- 2. Other HTTP(S) URL ---
     if _is_http_url(q):
+        if _ytdlp_site(q):      # Vimeo, Twitch, Dailymotion, X, Reddit, TikTok...: same path as YouTube
+            return PlayableRef(kind="youtube", uri=q, title=urlparse(q).netloc.removeprefix("www."),
+                               source_query=source_query or q)
         if _looks_like_media_url(q) or _probe_content_type(q):
             title = Path(urlparse(q).path).stem or "Video"
             return PlayableRef(

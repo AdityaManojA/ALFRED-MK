@@ -63,14 +63,21 @@ class FloatingFocusCard(QWidget):
         self._font_countdown = QFont("Consolas", 12, QFont.Weight.Bold)
         self._font_small = QFont("Segoe UI", 7, QFont.Weight.Bold)
 
-        self._bg_color = QColor(10, 16, 26, 225)
-        self._border_pen_normal = QPen(QColor(0, 240, 255, 120), 1.5)
-        self._border_pen_drift = QPen(QColor(255, 50, 75, 230), 2.0)
-        self._progress_pen = QPen(QColor(0, 240, 255, 220), 3.0)
-        self._progress_bg_pen = QPen(QColor(0, 80, 100, 80), 3.0)
-        self._text_color = QColor(240, 248, 255)
-        self._drift_text_color = QColor(255, 80, 100)
-        self._paused_text_color = QColor(255, 200, 60)
+        from core.ui.themes import ThemeChrome
+        pal = ThemeChrome.get_active().palette      # the theme's colours, not fixed cyan/navy
+
+        def _c(hex_col: str, alpha: int = 255) -> QColor:
+            c = QColor(hex_col); c.setAlpha(alpha); return c
+
+        self._bg_color = _c(pal.panel, 225)
+        self._border_pen_normal = QPen(_c(pal.pri, 120), 1.5)
+        self._border_pen_drift = QPen(_c(pal.red, 230), 2.0)
+        self._progress_pen = QPen(_c(pal.pri, 220), 3.0)
+        self._progress_bg_pen = QPen(_c(pal.pri_dim, 80), 3.0)
+        self._text_color = _c(pal.text)
+        self._status_color = _c(pal.pri, 180)
+        self._drift_text_color = _c(pal.red)
+        self._paused_text_color = _c(pal.acc2)
 
         self.hide()
 
@@ -134,17 +141,19 @@ class FloatingFocusCard(QWidget):
         """Show the focus context menu (snooze, lock tab, extend, excuse, pause/resume, end) and run the chosen engine action."""
         engine = get_focus_engine()
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background: rgba(10, 16, 26, 240);
-                color: #e0f0ff;
-                border: 1px solid rgba(0, 240, 255, 120);
+        from core.ui.themes import ThemeChrome, rgba
+        pal = ThemeChrome.get_active().palette
+        menu.setStyleSheet(f"""
+            QMenu {{
+                background: {rgba(pal.panel, 0.94)};
+                color: {pal.text};
+                border: 1px solid {rgba(pal.pri, 0.47)};
                 padding: 4px;
-            }
-            QMenu::item:selected {
-                background: rgba(0, 240, 255, 40);
-                color: #ffffff;
-            }
+            }}
+            QMenu::item:selected {{
+                background: {rgba(pal.pri, 0.16)};
+                color: {pal.text_bright};
+            }}
         """)
 
         act_snooze = menu.addAction("Snooze (15s)")
@@ -205,7 +214,7 @@ class FloatingFocusCard(QWidget):
 
         # Text Section: Status label + mm:ss countdown
         painter.setFont(self._font_small)
-        painter.setPen(QColor(0, 240, 255, 180) if not self._drifting else self._drift_text_color)
+        painter.setPen(self._status_color if not self._drifting else self._drift_text_color)
         status_label = "DRIFTING" if self._drifting else ("PAUSED" if self._paused else "FOCUS")
         painter.drawText(QRectF(50.0, 8.0, 110.0, 14.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, status_label)
 

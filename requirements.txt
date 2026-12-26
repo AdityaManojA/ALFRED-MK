@@ -22,8 +22,12 @@ soundfile>=0.12,<1          # wake word sample recording and the Kokoro voice
 # HTTP 403 (no speech at all), 7.3.1 is the first that works again.
 edge-tts>=7.3.1,<8
 
+# ── Offline speech-to-text (local models, no Gemini key) ──────────────────────
+faster-whisper>=1.0,<2
+
 # ── Web search & browser control ──────────────────────────────────────────────
 requests>=2.31,<3
+tzdata; platform_system == "Windows"   # world_clock: Windows has no time zone list of its own
 beautifulsoup4>=4.12,<5
 playwright>=1.40,<2
 
@@ -32,7 +36,7 @@ pyautogui
 pyperclip
 
 # ── Vision & media ────────────────────────────────────────────────────────────
-pillow>=10,<13
+pillow>=13,<14
 opencv-python>=4.8,<5
 mss>=9,<11
 
@@ -47,7 +51,7 @@ openpyxl
 # ── Remote dashboard (control from your phone) ────────────────────────────────
 fastapi>=0.110,<1
 uvicorn[standard]>=0.27,<1
-cryptography>=42,<50
+cryptography>=50,<52
 python-multipart>=0.0.9,<1
 qrcode[pil]>=7,<9
 
@@ -68,6 +72,9 @@ wmi;         sys_platform == "win32"
 winsdk;      sys_platform == "win32"  # SMTC session pause for exclusive playback
 pygetwindow; sys_platform == "win32"
 
+# ── macOS-only (pip skips these on Windows / Linux) ───────────────────────────
+pyobjc-framework-Cocoa>=10; sys_platform == "darwin"  # frosted windows, Dock name and icon
+
 # ── Linux-only (pip skips these automatically on Windows / macOS) ─────────────
 pulsectl;    sys_platform == "linux"
 
@@ -80,7 +87,7 @@ ddgs>=9,<10                  # web_search — the maintained successor to
                              # duckduckgo-search, which is tried first and
                              # falls back to the old name automatically
 pdfplumber                   # file_processor — PDF text and tables
-PyPDF2                       # file_processor — PDF fallback reader
+pypdf>=6                     # file_processor — PDF fallback reader
 python-docx                  # file_processor — .docx reading
 paho-mqtt                    # printer_control plugin — MQTT printers
 pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)

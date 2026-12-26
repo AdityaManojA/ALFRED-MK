@@ -42,7 +42,7 @@ class TestAudioCoreState(unittest.TestCase):
     def test_loaded_tron_track_starts_paused_with_play_button(self):
         self.assertFalse(self.engine.is_playing())
         self.assertEqual(self.widget._btn_play._mode, "play")
-        self.assertEqual(self.widget._vol_btn.text(), "PAUSED")
+        self.assertEqual(self.widget._vol_btn.text(), "Paused")
 
     def test_spotify_snapshot_updates_title_and_button(self):
         self.engine._apply_spotify_state({
@@ -53,11 +53,11 @@ class TestAudioCoreState(unittest.TestCase):
         })
         self.app.processEvents()
 
-        self.assertEqual(self.widget._hdr_lbl.text(), "SPOTIFY // LIVE")
+        self.assertEqual(self.widget._hdr_lbl.text(), "Spotify")
         self.assertIn("679", self.widget._track_lbl.text())
         self.assertIn("Fetty Wap", self.widget._track_lbl.text())
         self.assertEqual(self.widget._btn_play._mode, "pause")
-        self.assertEqual(self.widget._vol_btn.text(), "LIVE")
+        self.assertEqual(self.widget._vol_btn.text(), "Live")
         self.assertFalse(self.widget._vol_btn.isEnabled())
 
         self.engine._apply_spotify_state({
@@ -68,7 +68,7 @@ class TestAudioCoreState(unittest.TestCase):
         })
         self.app.processEvents()
         self.assertEqual(self.widget._btn_play._mode, "play")
-        self.assertEqual(self.widget._vol_btn.text(), "PAUSED")
+        self.assertEqual(self.widget._vol_btn.text(), "Paused")
 
 
 class TestSpotifyApiOnlyPlayback(unittest.TestCase):
