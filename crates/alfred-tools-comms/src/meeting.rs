@@ -152,7 +152,10 @@ impl Recorder {
             rec.hooks = Some((tap, mute));
         }
         let warn = "Others in the room should know they are being recorded.";
-        if ctx.services.wake.get().is_none_or(|w| w.status() != WakeState::Ready) {
+        // The detector only runs while he sleeps, so it reads Off now: ask whether it could run.
+        if !ctx.core.config.flag("wake_word_enabled")
+            || ctx.services.wake.get().is_none_or(|w| w.status() == WakeState::Unavailable)
+        {
             // Asleep with the wake word off the microphone is closed: the file would be silent.
             return Ok(format!(
                 "Recording. The wake word is off, so I stay awake; say 'stop the recording' \

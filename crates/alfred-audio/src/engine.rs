@@ -16,6 +16,10 @@ use crate::devices::{config_key, guarded, resolve, word};
 /// A stream rebuilt this often, each time within SETTLED_S of the last, counts as broken.
 const MAX_REBUILDS: u32 = 3;
 const SETTLED_S: f64 = 5.0;
+/// Before each quick try after a loss: macOS may name the dead device as default for a moment.
+const PAUSE_S: f64 = 0.5;
+/// Between tries for a failed line, for as long as it is wanted.
+const RETRY_S: f64 = 5.0;
 
 /// What the microphone and the speaker give the engine. All of it runs on the engine thread,
 /// except the pump itself.
@@ -32,7 +36,7 @@ enum Status {
     Closed,
     Opening,
     Open,
-    /// Asked for but not there. Stays so until close() or reopen.
+    /// Asked for but not there. Tried again every RETRY_S until close().
     Failed,
 }
 struct Line {
@@ -46,6 +50,8 @@ enum Cmd {
     Open(DeviceKind, u64, Arc<dyn Owner>),
     Close(DeviceKind),
     Trouble(DeviceKind, u64, Trouble),
+    /// The last value counts the rebuilds, this one included.
+    Retry(DeviceKind, u64, u32),
     #[cfg(test)]
     Ping(std::sync::mpsc::Sender<()>),
 }
@@ -152,19 +158,32 @@ impl Engine {
         let (input, output) = (self.name(DeviceKind::Input), self.name(DeviceKind::Output));
         self.core.bus.publish(Event::AudioStatus { input, output, ok, detail: detail.into() });
     }
-    fn fail(&self, kind: DeviceKind, id: u64, owner: &Arc<dyn Owner>, detail: &str) {
-        {
+    fn fail(self: &Arc<Self>, kind: DeviceKind, id: u64, owner: &Arc<dyn Owner>, detail: &str) {
+        let before = {
             let mut line = self.lines[kind as usize].lock();
             if line.id != id {
                 return; // closed or reopened meanwhile
             }
-            line.status = Status::Failed;
             self.live[kind as usize].store(0, Ordering::Release);
             self.quiet(kind);
+            std::mem::replace(&mut line.status, Status::Failed)
+        };
+        self.retry_after(RETRY_S, kind, id, MAX_REBUILDS);
+        if before == Status::Failed {
+            return; // a retry that failed is no news
         }
         log::warn!("audio.failed {detail}");
         owner.lost();
         self.report(false, detail);
+    }
+
+    /// Does nothing if the line is closed or reopened before then.
+    fn retry_after(self: &Arc<Self>, secs: f64, kind: DeviceKind, id: u64, rebuilds: u32) {
+        let me = self.clone();
+        let job = move || {
+            let _ = me.post(Cmd::Retry(kind, id, rebuilds));
+        };
+        self.core.timers.after(secs, Box::new(job));
     }
 
     fn post(self: &Arc<Self>, cmd: Cmd) -> Res<()> {
@@ -220,6 +239,12 @@ impl Engine {
                     self.trouble(kind, id, trouble, slot);
                 }
             }
+            Cmd::Retry(kind, id, rebuilds) => {
+                // A stale retry must not touch the stream that replaced its own.
+                if let Some(slot) = self.rebuild(kind, id, rebuilds) {
+                    slots[kind as usize] = Some(slot);
+                }
+            }
             #[cfg(test)]
             Cmd::Ping(reply) => {
                 for slot in slots.iter().flatten() {
@@ -244,27 +269,41 @@ impl Engine {
             return;
         }
         let Some((owner, opened_at, rebuilds)) = self.end(kind, slot) else { return };
-        let why = match what {
-            Trouble::Lost(why) => why,
-            _ => {
-                let settled = self.core.clock.mono() - opened_at >= SETTLED_S;
-                let rebuilds = if settled { 1 } else { rebuilds + 1 };
-                if rebuilds <= MAX_REBUILDS {
-                    let id = {
-                        let mut line = self.lines[kind as usize].lock();
-                        if line.id != id {
-                            return; // closed meanwhile
-                        }
-                        line.status = Status::Opening;
-                        self.renew(kind, &mut line)
-                    };
-                    *slot = self.start(kind, id, owner, rebuilds);
-                    return;
-                }
-                "its format keeps changing".into()
+        let settled = self.core.clock.mono() - opened_at >= SETTLED_S;
+        let rebuilds = if settled { 1 } else { rebuilds + 1 };
+        if rebuilds > MAX_REBUILDS {
+            let why = match what {
+                Trouble::Lost(why) => why,
+                _ => "its format keeps changing".into(),
+            };
+            self.fail(kind, id, &owner, &format!("Audio {} stopped: {why}", word(kind)));
+            return;
+        }
+        {
+            let mut line = self.lines[kind as usize].lock();
+            if line.id != id {
+                return; // closed meanwhile
             }
+            line.status = Status::Opening;
+        }
+        if let Trouble::Lost(why) = what {
+            log::warn!("audio.lost kind={} error={why}", word(kind));
+            self.retry_after(PAUSE_S, kind, id, rebuilds);
+        } else {
+            *slot = self.rebuild(kind, id, rebuilds);
+        }
+    }
+    /// A new stream for a line that is still wanted under this id.
+    fn rebuild(self: &Arc<Self>, kind: DeviceKind, id: u64, rebuilds: u32) -> Option<Slot> {
+        let (id, owner) = {
+            let mut line = self.lines[kind as usize].lock();
+            if line.id != id {
+                return None;
+            }
+            let owner = line.owner.clone()?;
+            (self.renew(kind, &mut line), owner)
         };
-        self.fail(kind, id, &owner, &format!("Audio {} stopped: {why}", word(kind)));
+        self.start(kind, id, owner, rebuilds)
     }
     fn default_name(&self, kind: DeviceKind) -> String {
         self.backend.default_name(kind).unwrap_or_else(|| "System default".into())
@@ -300,7 +339,11 @@ impl Engine {
                 Some(Slot { stream, id, owner, opened_at: self.core.clock.mono(), rebuilds })
             }
             Err(e) => {
-                self.fail(kind, id, &owner, &format!("Audio {} is unavailable: {e}", word(kind)));
+                if (1..MAX_REBUILDS).contains(&rebuilds) {
+                    self.retry_after(PAUSE_S, kind, id, rebuilds + 1);
+                } else {
+                    self.fail(kind, id, &owner, &format!("Audio {} is unavailable: {e}", word(kind)));
+                }
                 None
             }
         }

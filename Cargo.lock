@@ -378,7 +378,6 @@ dependencies = [
  "alfred-core",
  "log",
  "parking_lot",
- "regex",
  "serde_json",
 ]
 

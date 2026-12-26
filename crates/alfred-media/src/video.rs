@@ -7,6 +7,7 @@ use alfred_core::bus::{Event, EventKind, Playback, Subscription, VideoCmd};
 use alfred_core::proc::Cmd;
 use alfred_core::services::{Video, VideoStatus};
 use alfred_core::store::JsonExt;
+use alfred_core::tool::Cancel;
 use alfred_core::{Core, Res, Value, bail, user};
 use parking_lot::Mutex;
 use regex::Regex;
@@ -186,7 +187,7 @@ impl VideoService {
 }
 
 impl Video for VideoService {
-    fn play(&self, target: &str, start_s: f64) -> Res<String> {
+    fn play(&self, target: &str, start_s: f64, cancel: &Cancel) -> Res<String> {
         let target = target.trim();
         if target.is_empty() {
             bail!("What should I play?");
@@ -196,6 +197,9 @@ impl Video for VideoService {
         }
         let mine = self.newest.fetch_add(1, Ordering::SeqCst) + 1;
         let (url, title, headers) = self.resolve(target)?;
+        if cancel.is_set() {
+            return Ok(format!("{title} was cancelled."));
+        }
         if mine != self.newest.load(Ordering::SeqCst) {
             return Ok(format!("A newer video request replaced {title}."));
         }
@@ -206,6 +210,10 @@ impl Video for VideoService {
 
     fn command(&self, action: &str, value: f64) -> Res<String> {
         let mut action = action.trim().to_lowercase();
+        // Even with nothing loaded: a play that is still resolving must not start.
+        if action == "stop" {
+            self.newest.fetch_add(1, Ordering::SeqCst);
+        }
         let now = self.status();
         // After the end the player stays loaded (title kept); after a close the title is empty.
         if now.state == Playback::Error || (now.state == Playback::Stopped && now.title.is_empty()) {
@@ -339,7 +347,7 @@ mod tests {
     #[test]
     fn play_says_starting_and_publishes_the_stream() {
         let (bed, svc) = make(&json!({"entries": [null, info()]}));
-        assert_eq!(svc.play("dune: part two", 30.0).unwrap(), "Starting Keynote.");
+        assert_eq!(svc.play("dune: part two", 30.0, &Cancel::default()).unwrap(), "Starting Keynote.");
         let want = Event::VideoRequested {
             url: "https://cdn.example/k.mp4".into(),
             title: "Keynote".into(),
@@ -351,7 +359,7 @@ mod tests {
         assert_eq!(cmd.timeout_s, 45.0);
         assert_eq!(cmd.argv[1..11], OPTIONS);
         assert_eq!(cmd.argv[11..], ["-f", FORMAT, "--", "ytsearch1:dune: part two"]);
-        svc.play("https://example.com/v", 0.0).unwrap();
+        svc.play("https://example.com/v", 0.0, &Cancel::default()).unwrap();
         assert_eq!(bed.proc.argvs()[1][14], "https://example.com/v");
     }
 
@@ -362,7 +370,7 @@ mod tests {
             let name = cmd.argv.last().unwrap().trim_start_matches("ytsearch1:").to_owned();
             if name == "old" {
                 let svc = self.0.get().and_then(Weak::upgrade).unwrap();
-                assert_eq!(svc.play("new", 0.0).unwrap(), "Starting new.");
+                assert_eq!(svc.play("new", 0.0, &Cancel::default()).unwrap(), "Starting new.");
             }
             let out = json!({"title": name, "url": "https://cdn.example/x"}).to_string();
             ProcResult { code: 0, out: out.into(), err: String::new() }
@@ -384,30 +392,85 @@ mod tests {
         let proc = Arc::new(Overtaken(OnceLock::new()));
         let svc = Arc::new(VideoService::new(core_with(&bed, proc.clone(), bed.core.bus.clone())));
         proc.0.set(Arc::downgrade(&svc)).unwrap();
-        assert_eq!(svc.play("old", 0.0).unwrap(), "A newer video request replaced old.");
+        assert_eq!(svc.play("old", 0.0, &Cancel::default()).unwrap(), "A newer video request replaced old.");
         let sent = bed.seen(EventKind::VideoRequested);
         assert!(matches!(&sent[..], [Event::VideoRequested { title, .. }] if title == "new"));
+    }
+
+    /// What the user does while yt-dlp is still working.
+    struct Meanwhile(Box<dyn Fn() + Send + Sync>);
+    impl Proc for Meanwhile {
+        fn run(&self, _: &Cmd) -> ProcResult {
+            (self.0)();
+            ProcResult { code: 0, out: info().to_string().into(), err: String::new() }
+        }
+        fn spawn(&self, _: &Cmd) -> u32 {
+            0
+        }
+        fn which(&self, name: &str) -> Option<String> {
+            Some(name.into())
+        }
+        fn launches(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn stop_while_resolving_starts_nothing() {
+        let bed = TestBed::new();
+        let slot: Arc<OnceLock<Weak<VideoService>>> = Arc::default();
+        let held = slot.clone();
+        let proc = Arc::new(Meanwhile(Box::new(move || {
+            let svc = held.get().and_then(Weak::upgrade).unwrap();
+            assert_eq!(svc.command(" Stop ", 0.0).unwrap(), "No video is loaded.");
+        })));
+        let svc = Arc::new(VideoService::new(core_with(&bed, proc, bed.core.bus.clone())));
+        slot.set(Arc::downgrade(&svc)).unwrap();
+        svc.play("dune", 0.0, &Cancel::default()).unwrap();
+        assert!(bed.seen(EventKind::VideoRequested).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_hud_video_call_starts_nothing() {
+        let bed = TestBed::with(crate::register);
+        let ctx = bed.ctx();
+        let cancel = ctx.cancel.clone();
+        let proc = Arc::new(Meanwhile(Box::new(move || cancel.set())));
+        let svc = VideoService::new(core_with(&bed, proc, bed.core.bus.clone()));
+        bed.services.video.set(Arc::new(svc));
+        let args = json!({"action": "play", "target": "dune"});
+        assert_eq!(bed.registry.call("hud_video", args, &ctx, 4_000).text, "Keynote was cancelled.");
+        assert!(bed.seen(EventKind::VideoRequested).is_empty());
     }
 
     #[test]
     fn resolver_failure_is_a_sentence_and_nothing_is_published() {
         let (bed, svc) = make(&json!({"entries": []}));
-        assert_eq!(say(svc.play("nothing", 0.0)), "I found no video for nothing.");
+        assert_eq!(say(svc.play("nothing", 0.0, &Cancel::default())), "I found no video for nothing.");
         bed.proc.on(&["yt-dlp"], "null");
-        assert_eq!(say(svc.play("nothing", 0.0)), "I found no video for nothing.");
+        assert_eq!(say(svc.play("nothing", 0.0, &Cancel::default())), "I found no video for nothing.");
         bed.proc.on(&["yt-dlp"], "<html>");
-        assert!(say(svc.play("x", 0.0)).contains("unreadable"));
+        assert!(say(svc.play("x", 0.0, &Cancel::default())).contains("unreadable"));
         bed.proc.on_result(&["yt-dlp"], 1, "", "WARNING: x\nERROR: [youtube] abc123: Video unavailable.\n");
-        assert_eq!(say(svc.play("gone", 0.0)), "I could not load that video: Video unavailable.");
+        assert_eq!(
+            say(svc.play("gone", 0.0, &Cancel::default())),
+            "I could not load that video: Video unavailable."
+        );
         bed.proc.on_result(&["yt-dlp"], 1, "", "");
-        assert_eq!(say(svc.play("gone", 0.0)), "I could not load that video: unknown error.");
+        assert_eq!(
+            say(svc.play("gone", 0.0, &Cancel::default())),
+            "I could not load that video: unknown error."
+        );
         let webm = "ERROR: [youtube] abc: Requested format is not available. Use --list-formats for a list";
         bed.proc.on_result(&["yt-dlp"], 1, "", webm);
-        assert_eq!(say(svc.play("webm", 0.0)), NO_STREAM);
+        assert_eq!(say(svc.play("webm", 0.0, &Cancel::default())), NO_STREAM);
         bed.proc.on_result(&["yt-dlp"], 124, "", "timeout");
-        assert_eq!(say(svc.play("slow", 0.0)), "I could not load that video: it took too long.");
+        assert_eq!(
+            say(svc.play("slow", 0.0, &Cancel::default())),
+            "I could not load that video: it took too long."
+        );
         bed.proc.missing.lock().push("yt-dlp".into());
-        assert_eq!(say(svc.play("x", 0.0)), NO_YTDLP);
+        assert_eq!(say(svc.play("x", 0.0, &Cancel::default())), NO_YTDLP);
         assert!(bed.seen(EventKind::VideoRequested).is_empty());
     }
 
@@ -432,9 +495,12 @@ mod tests {
     #[test]
     fn no_player_and_no_target() {
         let (bed, svc) = make(&info());
-        assert_eq!(say(svc.play("  ", 0.0)), "What should I play?");
+        assert_eq!(say(svc.play("  ", 0.0, &Cancel::default())), "What should I play?");
         let alone = VideoService::new(core_with(&bed, bed.proc.clone(), Default::default()));
-        assert_eq!(say(alone.play("x", 0.0)), "The video player is not available right now.");
+        assert_eq!(
+            say(alone.play("x", 0.0, &Cancel::default())),
+            "The video player is not available right now."
+        );
     }
 
     #[test]
@@ -443,7 +509,7 @@ mod tests {
         let clip = bed.dir.join("home/my clip.mp4");
         std::fs::write(&clip, b"x").unwrap();
         let svc = VideoService::new(bed.core.clone());
-        assert_eq!(svc.play(clip.to_str().unwrap(), 0.0).unwrap(), "Starting my clip.");
+        assert_eq!(svc.play(clip.to_str().unwrap(), 0.0, &Cancel::default()).unwrap(), "Starting my clip.");
         let sent = bed.seen(EventKind::VideoRequested);
         assert!(matches!(&sent[..], [Event::VideoRequested { url, .. }]
             if url.starts_with("file:///") && url.ends_with("/my%20clip.mp4")));

@@ -6,7 +6,6 @@ use alfred_core::services::Ask;
 use alfred_core::store::atomic_write;
 use alfred_core::tool::{boolean, integer, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
-use regex::Regex;
 
 use crate::claude::{TIMEOUT_S, run_claude};
 
@@ -91,27 +90,57 @@ fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// The reply without the markdown fence around all of it. Fences inside belong to the file.
+fn unfence(text: &str) -> &str {
+    let text = text.trim();
+    let fence = &text[..text.len() - text.trim_start_matches('`').len()];
+    if fence.len() < 3 {
+        return text;
+    }
+    let Some((_, rest)) = text.split_once('\n') else { return text };
+    let (body, last) = rest.rsplit_once('\n').unwrap_or(("", rest));
+    if last.trim() == fence { body.trim_end() } else { text }
+}
+
 /// Code from the model, without the markdown fence it likes to add.
 fn generate(ctx: &ToolCtx, prompt: String) -> Res<String> {
     let text = ctx.services.llm.need()?.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
-    let text = text.trim();
-    let fenced =
-        Regex::new(r"(?s)```[^\n]*\n(.*?)```").ok().and_then(|re| re.captures(text)).and_then(|c| c.get(1));
-    let code = fenced.map_or(text, |m| m.as_str()).trim();
+    let code = unfence(&text);
     if code.is_empty() {
         bail!("I could not generate that code right now.");
     }
     Ok(format!("{code}\n"))
 }
 
-/// Write generated code; an existing file is replaced only after the on-screen Yes.
+/// Copy a file that is about to be replaced into the undo folder.
+fn copy_aside(ctx: &ToolCtx, path: &Path) -> Res<PathBuf> {
+    let dir = ctx.core.paths.cache_dir().join("undo");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let backup = dir.join(format!("{stamp}-{}", name_of(path)));
+    std::fs::copy(path, &backup)?;
+    Ok(backup)
+}
+
+/// Write generated code; an existing file is replaced only after the on-screen Yes, and undo restores it.
 fn save(ctx: &ToolCtx, path: PathBuf, code: String) -> Res<String> {
     let exists = path.exists();
     let (name, shown) = (name_of(&path), path.display().to_string());
     let (held, target) = (ctx.clone(), path);
     let write = move || {
-        atomic_write(&target, code.as_bytes())?;
         let name = name_of(&target);
+        let backup = if target.exists() { Some(copy_aside(&held, &target)?) } else { None };
+        atomic_write(&target, code.as_bytes())?;
+        if let Some(backup) = backup {
+            let (target, said) = (target.clone(), name.clone());
+            held.core.store.push_undo(
+                &format!("write {name}"),
+                Box::new(move || match std::fs::read(&backup).map(|old| atomic_write(&target, &old)) {
+                    Ok(Ok(())) => format!("Restored the previous {said}."),
+                    _ => format!("I could not restore {said}."),
+                }),
+            );
+        }
         held.show(&name, &code);
         let folder = target.parent().map(name_of).unwrap_or_default();
         Ok(format!("Saved {name} in {folder}."))
@@ -203,6 +232,7 @@ fn explain(args: &Args, ctx: &ToolCtx) -> Res<String> {
     Ok(answer.trim().chars().take(600).collect())
 }
 
+/// Run a script after the on-screen Yes: it can do anything the user can, past every guard.
 fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let path = existing(args, ctx)?;
     let suffix = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -212,6 +242,18 @@ fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
     };
     let Some(extra) = split_args(&args.str("args")) else { bail!("I could not read those arguments.") };
     let limit = args.int("timeout", 30)?.clamp(1, 120);
+    let script = std::fs::read(&path)?;
+    let text = String::from_utf8_lossy(&script);
+    if text.chars().count() > MAX_EDIT_CHARS {
+        bail!("That script is too large to show you before it runs."); // never run what was not shown
+    }
+    let name = name_of(&path);
+    let shown = path.display().to_string();
+    let given = extra.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(" ");
+    let given = if given.is_empty() { "none" } else { &given };
+    let detail = format!("File: {shown}\nArguments: {given}\n\n{text}");
+    let title = format!("Run {name}");
+    let held = ctx.clone();
     let mut argv: Vec<String> = interpreter.iter().map(|s| (*s).to_owned()).collect();
     argv.push(path.to_string_lossy().into_owned());
     argv.extend(extra);
@@ -219,26 +261,31 @@ fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if let Some(folder) = path.parent() {
         cmd = cmd.cwd(folder);
     }
-    let done = ctx.core.proc.run(&cmd);
-    let name = name_of(&path);
-    match done.code {
-        127 => bail!("{} is not installed.", interpreter[0]),
-        124 => bail!("{name} did not finish within {limit} seconds."),
-        _ => {}
-    }
-    let out = done.text();
-    let output = if done.ok() || done.err.is_empty() { out.trim() } else { done.err.trim() };
-    if !output.is_empty() {
-        ctx.show(&format!("Output of {name}"), &output.chars().take(4000).collect::<String>());
-    }
-    let skip = output.chars().count().saturating_sub(300);
-    let tail = output.chars().skip(skip).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(match (done.ok(), tail.is_empty()) {
-        (true, true) => format!("{name} ran without errors."),
-        (true, false) => format!("{name} ran without errors. Output: {tail}"),
-        (false, true) => format!("{name} exited with code {}.", done.code),
-        (false, false) => format!("{name} exited with code {}. {tail}", done.code),
-    })
+    Ok(ctx.confirm(&format!("code_run:{shown}"), &title, &detail, move || {
+        if std::fs::read(&path)? != script {
+            bail!("{name} changed after I showed it to you, so I did not run it.");
+        }
+        let done = held.core.proc.run(&cmd);
+        match done.code {
+            127 => bail!("{} is not installed.", interpreter[0]),
+            124 => bail!("{name} did not finish within {limit} seconds."),
+            _ => {}
+        }
+        let out = done.text();
+        let output = if done.ok() || done.err.is_empty() { out.trim() } else { done.err.trim() };
+        if !output.is_empty() {
+            held.show(&format!("Output of {name}"), &output.chars().take(4000).collect::<String>());
+        }
+        let skip = output.chars().count().saturating_sub(300);
+        let tail =
+            output.chars().skip(skip).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        Ok(match (done.ok(), tail.is_empty()) {
+            (true, true) => format!("{name} ran without errors."),
+            (true, false) => format!("{name} ran without errors. Output: {tail}"),
+            (false, true) => format!("{name} exited with code {}.", done.code),
+            (false, false) => format!("{name} exited with code {}. {tail}", done.code),
+        })
+    }))
 }
 
 /// Pick the action from what was given, without a model call.
@@ -350,7 +397,19 @@ pub(crate) fn register(reg: &mut Registry) {
 
 #[cfg(test)]
 mod tests {
-    use super::split_args;
+    use super::{split_args, unfence};
+
+    #[test]
+    fn only_a_fence_around_the_whole_reply_is_removed() {
+        let readme = "# App\n```bash\nmake\n```\nThen run it.";
+        assert_eq!(unfence(readme), readme);
+        assert_eq!(unfence(&format!("```markdown\n{readme}\n```\n")), readme);
+        assert_eq!(unfence(&format!("````md\n{readme}\n````")), readme);
+        let starts = "```bash\nmake\n```\nThen run it.";
+        assert_eq!(unfence(starts), starts);
+        assert_eq!(unfence("```py\n    x = 1\n```"), "    x = 1");
+        assert_eq!((unfence("```\n```"), unfence("```"), unfence("x")), ("", "```", "x"));
+    }
 
     #[test]
     fn arguments_split_like_a_shell_without_one() {

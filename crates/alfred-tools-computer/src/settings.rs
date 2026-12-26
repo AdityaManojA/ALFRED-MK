@@ -7,7 +7,7 @@ use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
 
 use crate::actions::{Act, MIC, STEP, TABLE, detect, suggest};
-use crate::windows;
+use crate::{no_question_open, windows};
 
 const DESCRIPTION: &str = "One computer control command: volume, brightness, window and tab \
     shortcuts, zoom, scrolling, copy and paste, typing, screenshots, lock screen, dark mode, WiFi, \
@@ -37,10 +37,13 @@ pub(crate) fn register(reg: &mut Registry) {
     );
 }
 
+fn table_act(action: &str, mac: bool) -> Option<Act> {
+    TABLE.iter().find(|r| r.0 == action).and_then(|r| if mac { r.1 } else { r.2 })
+}
+
 /// Makes the platform call of one table entry. Some(new state) for a toggle.
 fn call(p: &dyn Platform, action: &str, mac: bool) -> Res<Option<bool>> {
-    let row = TABLE.iter().find(|r| r.0 == action);
-    let Some(act) = row.and_then(|r| if mac { r.1 } else { r.2 }) else {
+    let Some(act) = table_act(action, mac) else {
         return Err(AlfredError::unsupported());
     };
     match act {
@@ -176,6 +179,7 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
             if key.is_empty() {
                 return Ok("No key specified.".into());
             }
+            no_question_open(ctx)?;
             p.press(&key.to_lowercase())?;
             return Ok(format!("Pressed {key}."));
         }
@@ -184,8 +188,10 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
             if text.is_empty() {
                 return Ok("No text provided to type.".into());
             }
+            no_question_open(ctx)?;
             p.paste_text(&text)?;
             if args.bool("press_enter", false) {
+                no_question_open(ctx)?; // one may have opened while pasting
                 p.press("enter")?;
             }
             return Ok(format!("Typed {} characters.", text.chars().count()));
@@ -206,6 +212,9 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
         return windows::place(ctx, place, "", 0, 0);
     }
 
+    if matches!(table_act(action, mac), Some(Act::Hot(_) | Act::Press(_))) {
+        no_question_open(ctx)?;
+    }
     let state = call(p, action, mac)?;
     match action {
         "mute" | "unmute" => {
@@ -308,6 +317,21 @@ mod tests {
         say(&bed, json!({"action": "shutdown"}));
         bed.answer(false);
         assert!(bed.platform.called().is_empty());
+    }
+
+    #[test]
+    fn an_open_confirmation_blocks_keys_but_not_volume() {
+        let bed = bed();
+        say(&bed, json!({"action": "shutdown"}));
+        for action in ["press_key", "type_text", "enter", "pause_video", "next_tab", "paste"] {
+            let out = say(&bed, json!({"action": action, "value": "space", "press_enter": true}));
+            assert!(out.contains("answer that one first"), "{action}: {out}");
+        }
+        assert!(bed.platform.called().is_empty());
+        say(&bed, json!({"action": "volume_set", "value": "30"}));
+        assert_eq!(bed.platform.called(), ["set_volume 30"]);
+        bed.answer(false);
+        assert_eq!(say(&bed, json!({"action": "enter"})), "Done: enter.");
     }
 
     #[test]

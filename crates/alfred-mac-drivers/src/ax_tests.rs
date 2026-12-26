@@ -335,3 +335,39 @@ fn windows_move_and_change_state() {
     assert_eq!(e, "That window would not fullscreen.");
     assert_eq!(say(ax.move_window("gone", 0, 0, 1, 1)), "That window is no longer open.");
 }
+
+#[test]
+fn text_is_inserted_into_a_document_not_put_over_it() {
+    let (bed, ax, did) = plain(node(vec![]));
+    let area = |value| vec![("AXRole", t("AXTextArea")), ("AXValue", value)];
+    let field = vec![("AXRole", t("AXTextField")), ("AXValue", t("old"))];
+    let last = || did.lock().last().cloned().unwrap();
+    *ax.refs.lock() = vec![
+        node(area(t("eggs"))),
+        node(vec![("AXRole", t("AXTextArea"))]), // its value cannot be read
+        node(area(t(""))),
+        node(field),
+        refusing(area(t("eggs")), &["AXSelectedText"]),
+    ];
+    for (n, set) in [(1, "AXSelectedText"), (2, "AXSelectedText"), (3, "AXValue"), (4, "AXValue")] {
+        assert_eq!(ax.set_text(n, "milk", false).unwrap(), "typed");
+        assert_eq!(last(), format!("{set}=Text(\"milk\")"));
+    }
+    bed.proc.on(&["osascript"], "");
+    ax.set_text(5, "milk", false).unwrap(); // typed at the cursor, never set as the value
+    assert_eq!(last(), "AXSelectedText=Text(\"milk\")");
+    assert_eq!(bed.proc.argvs(), [["osascript", "-", "milk"]]);
+}
+
+#[test]
+fn alfreds_own_windows_are_left_alone() {
+    let own = std::process::id() as i32;
+    let win = node(vec![("AXPosition", Val::Point(0.0, 0.0)), ("AXSize", Val::Size(9.0, 9.0))]);
+    let root = node(vec![("AXWindows", Val::Els(vec![win]))]);
+    let (_bed, ax, did) = with(root, |f| f.app = Some(App { pid: own, name: "Alfred".into() }));
+    assert_eq!(ax.list_windows().unwrap(), []);
+    assert_eq!(say(ax.move_window(&format!("{own}:0"), 0, 0, 1, 1)), "That window is no longer open.");
+    assert_eq!(say(ax.snapshot("Alfred")), "I cannot work in my own window.");
+    assert_eq!(say(ax.menu("Alfred", "File")), "I cannot work in my own window.");
+    assert!(did.lock().is_empty());
+}

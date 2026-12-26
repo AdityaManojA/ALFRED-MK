@@ -103,7 +103,7 @@
   <div id="feed" role="log" aria-live="polite" aria-label="Conversation"></div>
   <div id="note" role="status" aria-live="polite"></div>
   <div id="actions">
-    <button id="talk" type="button" aria-pressed="false">Talk</button>
+    <button id="listen" type="button" aria-pressed="false">Listen</button>
     <button id="wake" type="button">Wake</button>
     <button id="halt" type="button">Stop</button>
     <button id="mute" type="button" aria-pressed="false">Mute</button>
@@ -147,7 +147,7 @@
     token = "";
     try { localStorage.removeItem(KEY); } catch (e) { /* nothing stored */ }
     if (events) events.close();
-    stopTalk();
+    stopListening();
     show(false);
   }
 
@@ -214,8 +214,8 @@
     };
   }
 
-  // ---- voice: phone microphone in, Alfred's voice out -----------------------
-  var ctx = null, voice = null, mic = null, node = null, playAt = 0, playing = [];
+  // ---- voice: Alfred's voice on the phone -----------------------
+  var ctx = null, voice = null, playAt = 0, playing = [];
 
   function flush() {
     playing.forEach(function (s) { try { s.stop(); } catch (e) { /* already ended */ } });
@@ -233,59 +233,29 @@
     playing.push(src);
     src.onended = function () { playing = playing.filter(function (s) { return s !== src; }); };
   }
-  function capture(e) {
-    if (!voice || voice.readyState !== 1) return;
-    var input = e.inputBuffer.getChannelData(0), step = ctx.sampleRate / 16000;
-    var out = new Int16Array(Math.floor(input.length / step));
-    for (var i = 0; i < out.length; i++) {          // mean of each window: a cheap low-pass
-      var a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step)), sum = 0;
-      for (var j = a; j < b; j++) sum += input[j];
-      var v = Math.max(-1, Math.min(1, sum / (b - a)));
-      out[i] = v < 0 ? v * 32768 : v * 32767;
-    }
-    voice.send(out.buffer);
-  }
-  function stopTalk() {
-    $("talk").setAttribute("aria-pressed", "false");
+  function stopListening() {
+    $("listen").setAttribute("aria-pressed", "false");
     if (voice) { var ws = voice; voice = null; ws.close(); }
-    if (node) { node.disconnect(); node.onaudioprocess = null; node = null; }
-    if (mic) { mic.getTracks().forEach(function (t) { t.stop(); }); mic = null; }
     flush();
     if (ctx) { ctx.close(); ctx = null; }
   }
-  function startTalk() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return note("This browser does not allow the microphone here.");
-    }
+  function startListening() {
+    // Without this iOS mutes Web Audio while the silent switch is on.
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
     ctx = new (window.AudioContext || window.webkitAudioContext)();   // inside the tap gesture
     ctx.resume();
-    $("talk").setAttribute("aria-pressed", "true");
-    navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
-    }).then(function (stream) {
-      if (!ctx) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
-      mic = stream;
-      var ws = voice = new WebSocket(wsUrl("/ws/audio"));
-      ws.binaryType = "arraybuffer";
-      ws.onopen = function () {
-        ws.send(token);
-        var silent = ctx.createGain();
-        silent.gain.value = 0;                      // the node only runs when it reaches an output
-        node = ctx.createScriptProcessor(4096, 1, 1);
-        node.onaudioprocess = capture;
-        ctx.createMediaStreamSource(stream).connect(node);
-        node.connect(silent); silent.connect(ctx.destination);
-        post("/action", { action: "wake" });
-      };
-      ws.onmessage = function (e) {
-        if (typeof e.data === "string") { if (e.data === "flush") flush(); } else play(e.data);
-      };
-      ws.onclose = function (e) {
-        if (voice !== ws) return;
-        stopTalk();
-        if (e.code === 4001) forget(); else note("Voice link closed.");
-      };
-    }).catch(function () { stopTalk(); note("Microphone access was refused."); });
+    $("listen").setAttribute("aria-pressed", "true");
+    var ws = voice = new WebSocket(wsUrl("/ws/audio"));
+    ws.binaryType = "arraybuffer";
+    ws.onopen = function () { ws.send(token); };
+    ws.onmessage = function (e) {
+      if (typeof e.data === "string") { if (e.data === "flush") flush(); } else play(e.data);
+    };
+    ws.onclose = function (e) {
+      if (voice !== ws) return;
+      stopListening();
+      if (e.code === 4001) forget(); else note("Voice link closed.");
+    };
   }
 
   // ---- controls -------------------------------------------------------------
@@ -325,7 +295,7 @@
       if (ok) setMuted(!muted);
     });
   });
-  $("talk").addEventListener("click", function () { if (ctx) stopTalk(); else startTalk(); });
+  $("listen").addEventListener("click", function () { if (ctx) stopListening(); else startListening(); });
   $("attach").addEventListener("click", function () { $("file").click(); });
   $("file").addEventListener("change", function () {
     var file = $("file").files[0];

@@ -8,6 +8,7 @@ use alfred_core::tool::{boolean, integer, number, string};
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
 use crate::actions::normalise;
+use crate::no_question_open;
 
 const MAX_WAIT_S: f64 = 5.0;
 /// OCR text similarity that counts as "found".
@@ -123,6 +124,22 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let action = normalise(&args.str("action"));
     let p = ctx.platform.as_ref();
     let text = args.str("text");
+    if matches!(
+        action.as_str(),
+        "type"
+            | "smart_type"
+            | "click"
+            | "left_click"
+            | "double_click"
+            | "right_click"
+            | "hotkey"
+            | "press"
+            | "paste"
+            | "clear_field"
+            | "screen_click"
+    ) {
+        no_question_open(ctx)?;
+    }
 
     Ok(match action.as_str() {
         "type" | "smart_type" => {
@@ -222,6 +239,7 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
                     }
                     // a fraction of 1.0 is the last point, not one past it
                     let at = |f: f64, size: i32| ((f * f64::from(size)).round() as i32).min(size - 1);
+                    no_question_open(ctx)?; // one may have opened during the search
                     p.click(at(x, w), at(y, h), Button::Left, 1)?;
                     format!("Clicked {what}.")
                 }
@@ -297,6 +315,52 @@ mod tests {
                 "press backspace",
             ]
         );
+    }
+
+    #[test]
+    fn an_open_confirmation_blocks_clicks_and_keys() {
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(Eyes(vec![line("Yes, do it", 0.4, 0.6)])));
+        let yes = json!({"action": "screen_click", "description": "Yes, do it"});
+        bed.ctx().confirm("send", "Send the email", "", || Ok("Sent.".into()));
+        assert!(say(&bed, yes.clone()).contains("answer that one first"));
+        for action in ["click", "left_click", "double_click", "right_click"] {
+            let out = say(&bed, json!({"action": action, "x": 5, "y": 6}));
+            assert!(out.contains("answer that one first"), "{action}: {out}");
+        }
+        for action in ["type", "smart_type", "paste", "hotkey", "press", "clear_field"] {
+            let out = say(&bed, json!({"action": action, "text": "x", "keys": "shift+tab", "key": "enter"}));
+            assert!(out.contains("answer that one first"), "{action}: {out}");
+        }
+        assert!(bed.platform.called().is_empty());
+        assert!(bed.gate.pending_title().is_some());
+        bed.answer(false);
+        assert_eq!(say(&bed, yes), "Clicked Yes, do it.");
+    }
+
+    #[test]
+    fn a_confirmation_opened_during_the_search_blocks_the_click() {
+        struct Slow(ToolCtx);
+        impl Vision for Slow {
+            fn screen(&self, _: u32) -> Res<Capture> {
+                self.0.confirm("send", "Send the email", "", || Ok("Sent.".into()));
+                Ok(Capture::default())
+            }
+            fn camera(&self) -> Res<Capture> {
+                Err(AlfredError::unsupported())
+            }
+            fn close_camera(&self) -> String {
+                String::new()
+            }
+            fn ocr(&self, _: &[u8]) -> Res<Vec<OcrLine>> {
+                Ok(vec![line("Yes, do it", 0.4, 0.6)])
+            }
+        }
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(Slow(bed.ctx())));
+        let out = say(&bed, json!({"action": "screen_click", "description": "Yes, do it"}));
+        assert!(out.contains("answer that one first"), "{out}");
+        assert!(bed.platform.called().is_empty());
     }
 
     #[test]

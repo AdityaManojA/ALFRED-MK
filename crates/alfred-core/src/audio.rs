@@ -20,8 +20,8 @@ pub trait AudioDevices: Send + Sync {
 }
 
 pub trait MicSource: Send + Sync {
-    /// Opening twice is a no-op. A failure publishes AudioStatus{ok: false}; only reopen() or
-    /// close()+open() tries again. Must not block the caller for the device to start.
+    /// Opening twice is a no-op. A failure publishes AudioStatus{ok: false} once; the engine then
+    /// tries again every few seconds until close(). Must not block the caller for the device to start.
     fn open(&self, on_chunk: ChunkFn);
     /// Really closes the stream: zero callbacks, zero CPU. Resets Meter.mic.
     fn close(&self);

@@ -31,7 +31,7 @@ impl ToolReply {
 
 pub type Done = Box<dyn FnOnce(ToolReply) + Send>;
 pub type MakeCtx = Box<dyn Fn() -> ToolCtx + Send + Sync>;
-/// (tool, text) of a result that came after its timeout.
+/// (tool, text) of a result that came after its timeout or its connection.
 pub type OnLate = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub enum Started {
@@ -63,8 +63,8 @@ impl Ticket {
     pub fn cancel(&self) {
         self.job.ctx.cancel.set();
     }
-    /// After the timeout: what to answer now. The result will go to on_late. None when the tool
-    /// finished in the meantime, and `done` has it.
+    /// After the timeout, or when the link is gone: what to answer now. The result will go to
+    /// on_late. None when the tool finished in the meantime, and `done` has it.
     pub fn give_up(&self) -> Option<ToolReply> {
         let mut phase = self.job.phase.lock();
         if !matches!(*phase, Phase::Waiting(_)) {

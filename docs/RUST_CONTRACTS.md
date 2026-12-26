@@ -1504,11 +1504,16 @@ impl Guard {
     /// As check_read, and inside the user's home or /Volumes/<x>, outside ~/Library, ~/.alfred,
     /// the data root's config/ and memory/, and the code root. "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> { /* see the source */ }
-    /// Home, Desktop, Documents, Downloads, /, a volume root: never deletable.
+    /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
+    /// the code root, data root or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
         let (found, home) = (real(path), self.paths.user_home());
         ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))))
             || found.parent().is_none_or(|p| fold(p) == fold(Path::new("/Volumes")))
+            // check_write only refuses what is inside a closed root, not what contains one
+            || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
+                .iter()
+                .any(|r| inside(&real(r), &found))
     }
 }
 
@@ -2012,6 +2017,7 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::bus::{Playback, State};
+use crate::tool::Cancel;
 use crate::{AlfredError, Res};
 
 // ---- session (alfred-session) ----
@@ -2210,8 +2216,8 @@ pub struct VideoStatus {
     pub volume: u8,
 }
 pub trait Video: Send + Sync {
-    /// Query or URL; "Starting <title>."
-    fn play(&self, target: &str, start_s: f64) -> Res<String>;
+    /// Query or URL; "Starting <title>." Starts nothing once cancelled or stopped.
+    fn play(&self, target: &str, start_s: f64, cancel: &Cancel) -> Res<String>;
     /// toggle | pause | resume | stop | fullscreen | replay | seek | seek_rel | volume | louder |
     /// quieter | mute | unmute | query_time
     fn command(&self, action: &str, value: f64) -> Res<String>;
@@ -2642,8 +2648,8 @@ pub trait AudioDevices: Send + Sync {
 }
 
 pub trait MicSource: Send + Sync {
-    /// Opening twice is a no-op. A failure publishes AudioStatus{ok: false}; only reopen() or
-    /// close()+open() tries again. Must not block the caller for the device to start.
+    /// Opening twice is a no-op. A failure publishes AudioStatus{ok: false} once; the engine then
+    /// tries again every few seconds until close(). Must not block the caller for the device to start.
     fn open(&self, on_chunk: ChunkFn);
     /// Really closes the stream: zero callbacks, zero CPU. Resets Meter.mic.
     fn close(&self);

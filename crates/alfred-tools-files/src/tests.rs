@@ -195,8 +195,9 @@ fn create_write_append_and_undo() {
     assert_eq!(e.files(make), "Created todo.txt in Desktop.");
     let replaced = e.files(json!({"action": "write", "name": "todo.txt", "content": "two"}));
     assert!(replaced.starts_with("Replaced todo.txt"));
-    e.files(json!({"action": "write", "name": "todo.txt", "content": "!", "append": true}));
-    assert_eq!(std::fs::read_to_string(&f).unwrap(), "two!");
+    let added = e.files(json!({"action": "append", "name": "todo.txt", "content": "milk"}));
+    assert!(added.starts_with("Added to todo.txt"));
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "two\nmilk");
     assert_eq!(e.undo(), "Restored the previous todo.txt.");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
     e.undo();

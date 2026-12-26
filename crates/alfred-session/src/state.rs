@@ -78,6 +78,8 @@ pub struct TurnState {
     drained: Option<(f64, f64)>,
     /// The server is done, the speaker still plays.
     draining: bool,
+    /// The turn is complete and nothing has asked for another reply: more text is its late tail.
+    reply_over: bool,
     /// Tool calls not yet answered.
     tools: usize,
     /// A tool response was the last thing that happened.
@@ -113,6 +115,7 @@ impl TurnState {
             audio: false,
             drained: None,
             draining: false,
+            reply_over: false,
             tools: 0,
             after_tool: false,
             heard: false,
@@ -137,6 +140,7 @@ impl TurnState {
     }
     pub fn on_connected(&mut self, now: f64) {
         self.net = Net::Online;
+        self.reply_over = false;
         self.quiet_since = now;
         self.last_user.get_or_insert(now);
     }
@@ -160,6 +164,7 @@ impl TurnState {
         self.last_speech = now;
         if self.awake && !self.muted && !self.model_turn() {
             self.turn = Turn::User;
+            self.reply_over = false;
             self.last_event = now;
             self.clear_hold();
         }
@@ -172,6 +177,7 @@ impl TurnState {
         }
     }
     pub fn on_user_transcript(&mut self, now: f64) {
+        self.reply_over = false;
         self.last_user = Some(now);
         if !self.heard {
             self.heard = true;
@@ -185,6 +191,7 @@ impl TurnState {
     }
     pub fn on_user_text(&mut self, now: f64) {
         self.on_interrupted(now); // typed text cuts the model off
+        self.reply_over = false;
         self.epoch += 1;
         self.heard = true;
         self.prompt_tools = true;
@@ -205,6 +212,7 @@ impl TurnState {
             self.turn = Turn::Model;
         }
         self.draining = false;
+        self.reply_over = false;
         self.after_tool = false;
         self.last_event = now;
         self.clear_hold();
@@ -220,6 +228,7 @@ impl TurnState {
     pub fn on_tool_done(&mut self, now: f64) {
         self.tools = self.tools.saturating_sub(1);
         self.after_tool = true;
+        self.reply_over = false;
         self.last_event = now;
         if self.tools == 0 && self.turn == Turn::Tool {
             self.turn = Turn::Model;
@@ -233,6 +242,9 @@ impl TurnState {
         }
     }
     pub fn on_turn_done(&mut self, now: f64) {
+        // Not after a tool response or in the user's turn: a new reply is still to come.
+        let waits = self.after_tool || self.turn == Turn::User;
+        self.reply_over = !waits && (self.model_turn() || self.prompt_at.is_none());
         if !self.model_turn() {
             self.clear_prompt(); // turn complete for a turn we already left
         } else if self.tools > 0 {
@@ -246,10 +258,12 @@ impl TurnState {
             self.end_turn(now, Some(now + out_latency_s + self.t.echo_tail_s));
         } else if self.audio {
             self.drained = Some((now, out_latency_s));
+            self.last_event = now; // the wait for the rest of the turn starts here
         }
     }
     pub fn on_prompt_sent(&mut self, now: f64, tools_allowed: bool) {
         self.prompt_at = Some(now);
+        self.reply_over = false;
         self.prompt_tools = tools_allowed;
     }
 
@@ -335,6 +349,9 @@ impl TurnState {
     pub fn model_turn(&self) -> bool {
         matches!(self.turn, Turn::Model | Turn::Tool)
     }
+    pub fn reply_over(&self) -> bool {
+        self.reply_over
+    }
     pub fn awake(&self) -> bool {
         self.awake
     }
@@ -418,14 +435,11 @@ impl TurnState {
             out.push((at + t.prompt_turn_cap_s, Deadline::PromptCap));
         }
         if self.turn != Turn::Quiet {
-            let extra = if self.draining {
-                t.out_queue_s // a full speaker queue is legitimate silence
-            } else if self.turn == Turn::Tool {
-                t.tool_timeout_s // the dispatcher answers within this time
-            } else {
-                0.0
-            };
-            out.push((self.last_event + extra + t.stale_turn_s, Deadline::StaleTurn));
+            // A full speaker queue is legitimate silence, whether or not the server is done.
+            let playing = if self.audio && self.drained.is_none() { t.out_queue_s } else { 0.0 };
+            // The dispatcher answers within this time.
+            let tool = if self.turn == Turn::Tool { t.tool_timeout_s } else { 0.0 };
+            out.push((self.last_event + playing.max(tool) + t.stale_turn_s, Deadline::StaleTurn));
         } else if self.awake && self.wake_enabled && self.prompt_at.is_none() {
             let quiet = self.quiet_since + t.auto_sleep_s;
             out.push((quiet.max(self.holdoff_until).max(self.echo_until), Deadline::Sleep));

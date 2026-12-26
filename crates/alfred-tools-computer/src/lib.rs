@@ -5,7 +5,7 @@ mod open_app;
 mod settings;
 mod windows;
 
-use alfred_core::{Boot, Registry, Res};
+use alfred_core::{Boot, Registry, Res, ToolCtx, bail, confirm};
 
 /// Adds this crate's tools; called by install() and by the schema test.
 pub fn register(reg: &mut Registry) {
@@ -13,6 +13,14 @@ pub fn register(reg: &mut Registry) {
     control::register(reg);
     windows::register(reg);
     open_app::register(reg);
+}
+
+/// Refuses while a confirmation is on screen: a sent click or key could press its Yes button.
+pub(crate) fn no_question_open(ctx: &ToolCtx) -> Res<()> {
+    if let Some(title) = ctx.gate.pending_title() {
+        bail!("{}", confirm::busy(&title));
+    }
+    Ok(())
 }
 
 pub fn install(boot: &mut Boot) -> Res<()> {

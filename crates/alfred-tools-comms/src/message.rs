@@ -30,9 +30,14 @@ pub fn app_for(platform: &str) -> Option<&'static str> {
     APPS.iter().find(|(_, names)| names.iter().any(has)).map(|(app, _)| *app)
 }
 
-/// True when the app is frontmost, or the system cannot say which app is.
+/// True for the app's own name, or when the system cannot say which app is in front.
+fn is_app(front: &str, app: &str) -> bool {
+    front.is_empty() || front.to_lowercase().contains(&app.to_lowercase())
+}
+
+/// Waits for the app to come to the front.
 fn in_front(platform: &dyn Platform, clock: &dyn Clock, app: &'static str) -> bool {
-    let ours = move |name: &str| name.is_empty() || name.to_lowercase().contains(&app.to_lowercase());
+    let ours = move |name: &str| is_app(name, app);
     if ours(&platform.frontmost().0) {
         return true;
     }
@@ -46,33 +51,36 @@ fn in_front(platform: &dyn Platform, clock: &dyn Clock, app: &'static str) -> bo
     clock.wait(LAUNCH_S, &came) || ours(&platform.frontmost().0)
 }
 
-fn type_and_send(
+pub fn type_and_send(
     platform: &dyn Platform,
     clock: &dyn Clock,
     app: &'static str,
     receiver: &str,
     text: &str,
 ) -> Res<String> {
-    let pause = |steps: f64| clock.wait(STEP_S * steps, &Cancel::default());
     if platform.open_app(app).is_err() {
         return Ok(format!("I could not open {app}, so nothing was sent."));
     }
     if !in_front(platform, clock, app) {
         return Ok(format!("{app} did not come to the front, so nothing was sent."));
     }
-    pause(2.0);
-    platform.hotkey(&["mod", if app == "Discord" { "k" } else { "f" }])?; // find a chat
-    pause(1.0);
-    platform.paste_text(receiver)?;
-    // Also longer than paste_text's own clipboard restore, so the second paste saves the
-    // user's clipboard and not the contact name.
-    pause(2.0);
-    platform.press("enter")?;
-    pause(2.0);
-    platform.paste_text(text)?;
-    pause(1.0);
-    platform.press("enter")?;
-    Ok(format!("Message sent to {receiver} on {app}. It went to the first chat {app} found for that name."))
+    let find = || platform.hotkey(&["mod", if app == "Discord" { "k" } else { "f" }]); // find a chat
+    let name = || platform.paste_text(receiver);
+    let enter = || platform.press("enter");
+    let body = || platform.paste_text(text);
+    // (beats to wait, keystroke). The wait after the name is also longer than paste_text's own
+    // clipboard restore, so the second paste saves the user's clipboard and not the contact name.
+    let steps: [(f64, &dyn Fn() -> Res<()>); 5] =
+        [(2.0, &find), (1.0, &name), (2.0, &enter), (2.0, &body), (1.0, &enter)];
+    for (beats, act) in steps {
+        clock.wait(STEP_S * beats, &Cancel::default());
+        // The user may have clicked elsewhere: never type into another app.
+        if !is_app(&platform.frontmost().0, app) {
+            return Ok(format!("{app} lost focus, so I stopped. The message was not sent."));
+        }
+        act()?;
+    }
+    Ok(format!("I typed the message to {receiver} in {app}; please check that it went to the right chat."))
 }
 
 fn send_message(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -87,11 +95,10 @@ fn send_message(args: &Args, ctx: &ToolCtx) -> Res<String> {
         bail!("I need a contact and a message.");
     }
     let (platform, clock) = (ctx.platform.clone(), ctx.core.clock.clone());
-    let shown: String = text.chars().take(600).collect();
     Ok(ctx.confirm(
         "send_message",
         &format!("Send {app} message to {receiver}"),
-        &format!("{app} to {receiver}:\n\n{shown}"),
+        &format!("{app} to {receiver}:\n\n{text}"),
         move || type_and_send(&*platform, &*clock, app, &receiver, &text),
     ))
 }

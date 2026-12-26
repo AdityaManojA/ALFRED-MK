@@ -268,6 +268,51 @@ fn stale_turns() {
 }
 
 #[test]
+fn a_long_reply_is_not_stale_while_the_speaker_still_plays_it() {
+    let mut s = online(false);
+    s.on_model_audio(0.0); // generated faster than it plays; TurnDone comes late
+    assert!(s.on_deadline(25.0).is_empty() && s.model_turn());
+    s.on_drained(40.0, 0.08);
+    assert!(s.on_deadline(41.0).is_empty() && !s.may_send(MIC, 41.0));
+    s.on_turn_done(42.0);
+    assert_eq!(s.turn, Turn::Quiet);
+    s.on_model_audio(50.0); // a TurnDone that never comes
+    s.on_drained(51.0, 0.08);
+    assert!(near(s.next_deadline(), 71.0));
+}
+
+#[test]
+fn only_a_turn_with_nothing_to_follow_is_over() {
+    let mut s = online(false);
+    s.on_model_audio(1.0);
+    assert!(!s.reply_over());
+    let again: [fn(&mut TurnState); 7] = [
+        |s| s.on_model_audio(3.0),
+        |s| s.on_user_speech(3.0),
+        |s| s.on_user_transcript(3.0),
+        |s| s.on_user_text(3.0),
+        |s| s.on_prompt_sent(3.0, true),
+        |s| s.on_tool_done(3.0),
+        |s| s.on_connected(3.0),
+    ];
+    for next in again {
+        s.on_model_audio(1.0);
+        s.on_turn_done(2.0);
+        s.on_drained(2.0, 0.08);
+        assert!(s.reply_over());
+        next(&mut s);
+        assert!(!s.reply_over());
+    }
+    s.on_user_text(4.0);
+    s.on_turn_done(5.0); // of the reply the text cut off
+    assert!(!s.reply_over());
+    s.on_tool_calls(1, 6.0);
+    s.on_tool_done(7.0);
+    s.on_turn_done(8.0); // the model has yet to answer the tool response
+    assert!(!s.reply_over());
+}
+
+#[test]
 fn prompt_cap() {
     let mut s = online(false);
     s.on_prompt_sent(1.0, false);

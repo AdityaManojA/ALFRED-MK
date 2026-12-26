@@ -8,6 +8,7 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::bus::{Playback, State};
+use crate::tool::Cancel;
 use crate::{AlfredError, Res};
 
 // ---- session (alfred-session) ----
@@ -216,8 +217,8 @@ pub struct VideoStatus {
     pub volume: u8,
 }
 pub trait Video: Send + Sync {
-    /// Query or URL; "Starting <title>."
-    fn play(&self, target: &str, start_s: f64) -> Res<String>;
+    /// Query or URL; "Starting <title>." Starts nothing once cancelled or stopped.
+    fn play(&self, target: &str, start_s: f64, cancel: &Cancel) -> Res<String>;
     /// toggle | pause | resume | stop | fullscreen | replay | seek | seek_rel | volume | louder |
     /// quieter | mute | unmute | query_time
     fn command(&self, action: &str, value: f64) -> Res<String>;

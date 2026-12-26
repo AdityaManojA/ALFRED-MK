@@ -72,11 +72,16 @@ impl Guard {
         }
         Ok(found)
     }
-    /// Home, Desktop, Documents, Downloads, /, a volume root: never deletable.
+    /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
+    /// the code root, data root or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
         let (found, home) = (real(path), self.paths.user_home());
         ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))))
             || found.parent().is_none_or(|p| fold(p) == fold(Path::new("/Volumes")))
+            // check_write only refuses what is inside a closed root, not what contains one
+            || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
+                .iter()
+                .any(|r| inside(&real(r), &found))
     }
 }
 
@@ -240,5 +245,20 @@ mod tests {
         }
         assert!(g.is_protected_root(Path::new("/")) && g.is_protected_root(Path::new("/Volumes/Backup")));
         assert!(!g.is_protected_root(&home.join("Desktop/old")));
+    }
+
+    #[test]
+    fn folders_that_hold_alfred_are_protected() {
+        let (_bed, _, home) = guard();
+        let at = |p: &str| home.join("Desktop").join(p);
+        for d in ["code/Alfred", "data/Alfred/data", "state/.alfred", "other"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        let g =
+            Guard::new(Paths::new(at("code/Alfred"), at("data/Alfred"), at("state/.alfred"), home.clone()));
+        for d in ["code", "code/Alfred", "data", "data/Alfred", "state", "state/.alfred"] {
+            assert!(g.is_protected_root(&at(d)), "{d}");
+        }
+        assert!(!g.is_protected_root(&at("data/Alfred/data")) && !g.is_protected_root(&at("other")));
     }
 }

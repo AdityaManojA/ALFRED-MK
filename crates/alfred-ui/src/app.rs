@@ -208,7 +208,14 @@ impl App {
     fn on_event(&mut self, ctx: &Context, event: Event) {
         self.view.apply(&event);
         match event {
-            Event::ShowWindow | Event::OpenSettings => self.show(ctx),
+            // All but the first two draw into the window, which may be hidden in the tray.
+            Event::ShowWindow
+            | Event::OpenSettings
+            | Event::ConfirmRequested { .. }
+            | Event::NeedsSetup { .. }
+            | Event::ShowContent { .. }
+            | Event::ShowImage { .. }
+            | Event::VideoRequested { .. } => self.show(ctx),
             Event::ConfigChanged { keys } => {
                 let has = |k: &str| keys.iter().any(|x| x == k);
                 if has("assistant_name") {

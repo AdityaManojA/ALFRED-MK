@@ -323,7 +323,7 @@
     ],
     "behavior": null,
     "scheduling": null,
-    "description": "Manages files and folders: open files in their default apps, explore/reveal folders in File Explorer, list directory contents, create, delete, move, copy, rename, read, write, search/find files, and check disk usage."
+    "description": "Manages files and folders: open files in their default apps, explore/reveal folders in File Explorer, list directory contents, create, delete, move, copy, rename, read, write (replaces the whole file), append (adds to the end), search/find files, and check disk usage."
   },
   "file_processor": {
     "params": {
@@ -779,18 +779,15 @@
   },
   "reminder": {
     "params": {
+      "action": "STRING",
       "date": "STRING",
       "time": "STRING",
       "message": "STRING"
     },
-    "required": [
-      "date",
-      "time",
-      "message"
-    ],
+    "required": [],
     "behavior": null,
     "scheduling": null,
-    "description": "Sets a timed reminder using Task Scheduler."
+    "description": "Lists or cancels reminders, those from schedule_task included: 'what reminders do I have', 'stop the vitamins reminder'. Also sets one for an exact date and time that you worked out yourself; for 'in ten minutes' or 'every day at eight' use schedule_task."
   },
   "save_memory": {
     "params": {
@@ -820,7 +817,7 @@
     "required": [],
     "behavior": null,
     "scheduling": null,
-    "description": "Schedule a local reminder or an opt-in local macro. Understands 'in 10 minutes', 'at 23:35', and 'every day at 8:00 AM'."
+    "description": "Schedule a local reminder or an opt-in local macro. Understands 'in 10 minutes', 'at 23:35', 'every day at 8:00 AM', and 'tomorrow at 9 am'. Any other day needs the reminder tool."
   },
   "screen_find": {
     "params": {

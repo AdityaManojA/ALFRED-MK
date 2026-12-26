@@ -17,11 +17,11 @@ use parking_lot::Mutex;
 const GRACE_S: i64 = 3600; // a task missed by more than this is marked missed, not spoken
 const RECHECK_S: f64 = 300.0; // timers stand still while the Mac sleeps: re-read the wall clock
 
-fn due(task: &Value) -> Option<NaiveDateTime> {
+pub(crate) fn due(task: &Value) -> Option<NaiveDateTime> {
     parse_iso(task.s("trigger_time"))
 }
 
-fn message(task: &Value) -> String {
+pub(crate) fn message(task: &Value) -> String {
     match &task["payload"] {
         Value::Object(p) => p.get("message").map(plain).unwrap_or_default(),
         other => plain(other),

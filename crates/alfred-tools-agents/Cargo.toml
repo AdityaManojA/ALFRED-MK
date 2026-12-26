@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 alfred-core.workspace = true
 log.workspace = true
-regex.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

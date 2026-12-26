@@ -177,6 +177,11 @@ impl Rig {
         self.engine.settle();
         self.drains.load(Ordering::SeqCst)
     }
+    /// Lets the timers of this long run, and what they posted.
+    fn pass(&self, secs: f64) {
+        self.time.advance(secs);
+        self.engine.settle();
+    }
     fn set(&self, key: &str, name: &str) {
         self.core.config.set(key, json!(name)).unwrap();
     }
@@ -389,7 +394,7 @@ fn mic_falls_back_to_the_default_then_fails_softly() {
     assert_eq!((input.as_str(), ok, rig.mic.is_open()), ("USB Mic", false, false));
     assert_eq!(detail, "Audio input is unavailable: error -9986");
     let count = rig.bed.seen(EventKind::AudioStatus).len();
-    rig.mic.open(on_chunk); // only reopen() tries again
+    rig.mic.open(on_chunk); // no second try at once
     rig.engine.settle();
     assert_eq!(rig.bed.seen(EventKind::AudioStatus).len(), count);
     rig.sound.broken.lock().clear();
@@ -399,16 +404,66 @@ fn mic_falls_back_to_the_default_then_fails_softly() {
 }
 
 #[test]
-fn an_unplugged_mic_is_reported_and_not_retried() {
+fn an_unplugged_mic_moves_to_the_default_device() {
     let rig = mic_rig();
-    let (_, on_chunk) = listener();
+    let (heard, on_chunk) = listener();
+    rig.set("input_device", "USB Mic");
     rig.mic.open(on_chunk);
     rig.engine.settle();
     rig.sound.stream(0).feed_pcm(&[2000; 512]);
+    rig.sound.inputs.lock().retain(|n| n != "USB Mic");
     rig.sound.stream(0).trouble(Trouble::Lost("the device went away".into()));
     rig.engine.settle();
-    assert_eq!((rig.status().2, rig.mic.is_open(), rig.core.meter.mic()), (false, false, 0.0));
     assert_eq!((rig.sound.opened(), rig.sound.stream(0).running()), (1, false));
+    assert_eq!((rig.mic.is_open(), rig.core.meter.mic()), (true, 0.0));
+    rig.pass(0.5);
+    assert_eq!((rig.sound.opened(), rig.mic.is_open()), (2, true));
+    assert_eq!(rig.status(), ("Built-in Mic".into(), String::new(), true, String::new()));
+    rig.sound.stream(1).feed_pcm(&[100; 512]);
+    assert_eq!(heard.lock().len(), 2);
+}
+
+#[test]
+fn the_only_mic_comes_back_when_it_is_plugged_in_again() {
+    let rig = mic_rig();
+    rig.mic.open(listener().1);
+    rig.engine.settle();
+    *rig.sound.broken.lock() = vec![""];
+    rig.sound.stream(0).trouble(Trouble::Lost("the device went away".into()));
+    rig.engine.settle();
+    for _ in 0..2 {
+        rig.pass(0.5);
+        assert!(rig.mic.is_open()); // still trying
+    }
+    rig.pass(0.5);
+    assert_eq!((rig.status().2, rig.mic.is_open()), (false, false));
+    let count = rig.bed.seen(EventKind::AudioStatus).len();
+    for _ in 0..4 {
+        rig.pass(5.0);
+    }
+    assert_eq!(rig.bed.seen(EventKind::AudioStatus).len(), count); // said once
+    rig.sound.broken.lock().clear();
+    rig.pass(5.0);
+    assert_eq!((rig.sound.opened(), rig.mic.is_open(), rig.status().2), (2, true, true));
+}
+
+#[test]
+fn a_waiting_retry_never_undoes_a_close_or_a_reopen() {
+    let rig = mic_rig();
+    let lose = |i: usize| {
+        rig.sound.stream(i).trouble(Trouble::Lost("the device went away".into()));
+        rig.engine.settle();
+    };
+    rig.mic.open(listener().1);
+    rig.engine.settle();
+    lose(0);
+    rig.mic.reopen();
+    rig.pass(10.0);
+    assert_eq!((rig.sound.opened(), rig.sound.stream(1).running()), (2, true));
+    lose(1);
+    rig.mic.close();
+    rig.pass(10.0);
+    assert_eq!((rig.sound.opened(), rig.mic.is_open()), (2, false));
 }
 
 #[test]
@@ -578,19 +633,41 @@ fn without_a_device_every_play_is_a_drain() {
 }
 
 #[test]
-fn an_unplugged_speaker_drains_reports_and_reopens() {
+fn an_unplugged_speaker_plays_on_through_the_default_device() {
+    let rig = rig_with(24_000, 1, |t| t.out_prebuffer_samples = 1);
+    rig.set("output_device", "Headphones");
+    rig.speaker.open();
+    rig.engine.settle();
+    let dead = rig.sound.stream(0);
+    assert_eq!(dead.device.as_deref(), Some("Headphones"));
+    rig.speaker.play(&[1, 2]);
+    rig.sound.outputs.lock().retain(|n| n != "Headphones");
+    dead.trouble(Trouble::Lost("the device went away".into()));
+    rig.engine.settle();
+    dead.trouble(Trouble::Lost("again".into())); // late news of a dead stream
+    rig.pass(0.5);
+    assert_eq!((rig.sound.opened(), dead.running()), (2, false));
+    assert_eq!(rig.status(), (String::new(), "Built-in Out".into(), true, String::new()));
+    assert_eq!((rig.sound.stream(1).pull(2), rig.drained()), (vec![1, 2], 1));
+}
+
+#[test]
+fn a_speaker_that_keeps_dying_drains_reports_and_recovers() {
     let rig = speaker_rig(1);
     rig.speaker.play(&[1; 50]);
-    let dead = rig.sound.stream(0);
-    dead.trouble(Trouble::Lost("the device went away".into()));
-    assert_eq!(rig.drained(), 1); // what was playing will never end by itself
+    for i in 0..4 {
+        rig.sound.stream(i).trouble(Trouble::Lost("the device went away".into()));
+        rig.engine.settle();
+        if i < 3 {
+            rig.pass(0.5);
+        }
+    }
+    assert_eq!((rig.sound.opened(), rig.drained()), (4, 1)); // what was playing will never end by itself
     let (_, _, ok, detail) = rig.status();
     assert_eq!((ok, detail.as_str()), (false, "Audio output stopped: the device went away"));
     rig.speaker.play(&[1; 50]);
-    assert_eq!((rig.drained(), rig.speaker.pending_s(), dead.running()), (2, 0.0, false));
-    dead.trouble(Trouble::Lost("again".into())); // late news of a dead stream
-    rig.speaker.reopen();
-    rig.engine.settle();
+    assert_eq!((rig.drained(), rig.speaker.pending_s()), (2, 0.0));
+    rig.pass(5.0);
     rig.speaker.play(&[1]);
     assert_eq!((rig.status().2, rig.speaker.idle_since()), (true, None));
 }

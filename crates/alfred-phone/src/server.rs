@@ -203,7 +203,7 @@ fn upgrade(app: App, ws: WebSocketUpgrade, feed: broadcast::Sender<Message>, hel
 }
 
 /// Browsers cannot set headers on a WebSocket, so the first frame is the token. Whatever the phone
-/// sends afterwards (its microphone included) is read and dropped.
+/// sends afterwards is read and dropped.
 async fn socket(app: App, mut ws: WebSocket, feed: broadcast::Sender<Message>, hello: bool) {
     let mut closed = app.feeds.closed.subscribe();
     let first = tokio::time::timeout(Duration::from_secs(5), ws.recv()).await;

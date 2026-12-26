@@ -521,6 +521,27 @@ fn app_task_steps() {
 }
 
 #[test]
+fn an_open_confirmation_stops_an_app_task() {
+    if !MAC {
+        return;
+    }
+    let steps = [
+        json!({"do": "press", "ref": 1}),
+        json!({"do": "type", "ref": 1, "text": "x", "submit": true}),
+        json!({"do": "key", "keys": "shift+tab"}),
+        json!({"do": "menu", "path": "File > Send"}),
+    ];
+    for step in steps {
+        let (bed, _, ax) = bed();
+        bed.ctx().confirm("send", "Send the email", "", || Ok("Sent.".into()));
+        replies(&bed, std::slice::from_ref(&step));
+        assert!(app(&bed, "Notes").contains("answer that one first"), "{step}");
+        assert_eq!(ax.log.calls(), ["open_app Notes"], "{step}");
+        assert!(bed.gate.pending_title().is_some());
+    }
+}
+
+#[test]
 fn a_decimal_element_number_is_still_that_element() {
     if !MAC {
         return;

@@ -2,9 +2,23 @@
 use std::path::Path;
 
 use alfred_core::proc::Cmd;
+use alfred_core::tool::Cancel;
 use alfred_core::{Res, bail};
 
 use crate::MacPlatform;
+
+/// Argv: pid, window title. AXMain is not settable everywhere; AXRaise is what must work.
+const RAISE: &str = r#"on run argv
+    set wanted to item 2 of argv
+    tell application "System Events"
+        set p to first process whose unix id is ((item 1 of argv) as integer)
+        set w to first window of p whose name is wanted
+        try
+            set value of attribute "AXMain" of w to true
+        end try
+        perform action "AXRaise" of w
+    end tell
+end run"#;
 
 /// Spoken name -> the name `open -a` knows. Exact match only: "code" must not catch "Xcode".
 fn alias(spoken: &str) -> Option<&'static str> {
@@ -117,6 +131,8 @@ impl MacPlatform {
         Ok(())
     }
 
+    /// True once the app is in front, with the window that has this title on top: the caller may
+    /// type into it next.
     pub(crate) fn focus_window(&self, title: &str) -> bool {
         let want = title.trim().to_lowercase();
         if want.is_empty() {
@@ -124,7 +140,23 @@ impl MacPlatform {
         }
         let windows = self.ax.list_windows().unwrap_or_default();
         let hit = windows.iter().find(|w| format!("{} {}", w.title, w.app).to_lowercase().contains(&want));
-        self.running(hit.map_or(title, |w| &w.app)).is_some_and(|pid| self.os.activate(pid))
+        let Some(pid) = self.running(hit.map_or(title, |w| &w.app)) else { return false };
+        // Activating shows the app's last used window; found by title, it may be another one.
+        if let Some(w) = hit.filter(|w| !w.app.to_lowercase().contains(&want))
+            && windows.iter().filter(|o| o.app == w.app).count() > 1
+            && let Err(e) = self.osa(RAISE, &[&pid.to_string(), &w.title], "I could not raise that window.")
+        {
+            log::warn!("focus_window: {}", e.say);
+            return false;
+        }
+        // Accepted is not done: macOS switches later, or not at all.
+        self.os.activate(pid)
+            && (0..20).any(|_| {
+                self.os.front().is_some_and(|(front, _)| front == pid) || {
+                    self.core.clock.wait(0.1, &Cancel::default());
+                    false
+                }
+            })
     }
 }
 
@@ -136,7 +168,7 @@ mod tests {
     use alfred_core::platform::{WinState, WindowInfo};
     use parking_lot::Mutex;
 
-    use crate::testing::Rig;
+    use crate::testing::{EVIL, Rig};
 
     #[test]
     fn the_front_app_is_native() {
@@ -172,6 +204,39 @@ mod tests {
         assert_eq!(r.os.done(), ["activate 8", "activate 8"]);
         assert!(!r.p().focus_window("nothing like it") && !r.p().focus_window(" "));
         assert!(r.p().page().is_some() && r.p().ax().is_some());
+    }
+
+    #[test]
+    fn focus_window_waits_until_the_app_is_in_front() {
+        let r = Rig::new();
+        *r.os.late.lock() = 5;
+        assert!(r.p().focus_window("notes"));
+        assert_eq!(r.p().frontmost().0, "Notes");
+        *r.os.late.lock() = usize::MAX; // macOS ignores the request
+        assert!(!r.p().focus_window("safari"));
+        assert_eq!(r.os.done(), ["activate 8", "activate 7"]);
+    }
+
+    #[test]
+    fn focus_window_raises_the_window_it_found() {
+        let r = Rig::new();
+        let win = |app: &str, title: &str| WindowInfo {
+            app: app.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        *r.ax.windows.lock() =
+            Ok(vec![win("Notes", "prod server"), win("Notes", EVIL), win("Safari", "Apple")]);
+        r.bed.proc.on(&["osascript"], "");
+        assert!(r.p().focus_window("do shell script"));
+        assert_eq!(r.bed.proc.argvs(), [["osascript", "-", "8", EVIL]]);
+        assert!(r.scripts()[0].contains("AXRaise") && !r.scripts()[0].contains("rm -rf"));
+        // nothing to choose: found by app name, or the only window
+        assert!(r.p().focus_window("notes") && r.p().focus_window("apple"));
+        assert_eq!(r.bed.proc.argvs().len(), 1);
+        r.bed.proc.on_result(&["osascript"], 1, "", "Can't get window");
+        assert!(!r.p().focus_window("prod server"));
+        assert_eq!(r.os.done(), ["activate 8", "activate 8", "activate 7"]);
     }
 
     #[test]

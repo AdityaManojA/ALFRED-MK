@@ -22,6 +22,9 @@ pub struct FakeNative {
     pub front_fn: Arc<Mutex<Option<FrontFn>>>,
     /// Whether actions succeed.
     pub works: Mutex<bool>,
+    /// Looks at `front` before an activated app is there.
+    pub late: Mutex<usize>,
+    coming: Mutex<Option<i32>>,
     audio: Mutex<HashMap<(u32, u32), [u8; 4]>>,
 }
 impl FakeNative {
@@ -41,7 +44,13 @@ impl FakeNative {
 }
 impl Native for FakeNative {
     fn front(&self) -> Option<(i32, String)> {
-        self.apps.lock().first().cloned()
+        let (mut apps, mut late, mut coming) = (self.apps.lock(), self.late.lock(), self.coming.lock());
+        if *late > 0 {
+            *late -= 1;
+        } else if let Some(pid) = coming.take() {
+            apps.sort_by_key(|(p, _)| *p != pid);
+        }
+        apps.first().cloned()
     }
     fn title(&self, pid: i32) -> String {
         if pid == 7 { "Apple".into() } else { String::new() }
@@ -61,6 +70,7 @@ impl Native for FakeNative {
         self.did(format!("quit {pid}"))
     }
     fn activate(&self, pid: i32) -> bool {
+        *self.coming.lock() = Some(pid);
         self.did(format!("activate {pid}"))
     }
     fn terminate_pid(&self, pid: i32) -> bool {
@@ -217,6 +227,8 @@ impl Rig {
             clipboard: Mutex::new("mine".into()),
             front_fn: Arc::default(),
             works: Mutex::new(true),
+            late: Mutex::default(),
+            coming: Mutex::default(),
             audio: Mutex::default(),
         });
         let ax = Arc::new(FakeAx {

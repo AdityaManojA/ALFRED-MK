@@ -288,11 +288,10 @@ fn gmail_manager(args: &Args, ctx: &ToolCtx) -> Res<String> {
             if body.is_empty() {
                 bail!("What should the email say?");
             }
-            let shown: String = body.chars().take(600).collect();
             Ok(ctx.confirm(
                 "gmail_send",
                 &format!("Send email to {to}"),
-                &format!("To: {to}\nSubject: {subject}\n\n{shown}"),
+                &format!("To: {to}\nSubject: {subject}\n\n{body}"),
                 move || mail.send(&to, &subject, &body),
             ))
         }

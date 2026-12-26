@@ -138,6 +138,11 @@ fn parse_combo(combo: &str) -> Res<(u16, u64)> {
     Ok((code, flags))
 }
 
+/// Accessibility calls on Alfred itself run AppKit on the calling worker thread, which traps.
+fn is_self(pid: i32) -> bool {
+    pid.unsigned_abs() == std::process::id()
+}
+
 /// "File > New Window" as its names.
 fn menu_names(path: &str) -> Vec<&str> {
     path.split('>').map(str::trim).filter(|p| !p.is_empty()).collect()
@@ -197,6 +202,9 @@ impl<N: Native> Ax<N> {
     }
     fn app_root(&self, name: &str) -> Res<N::El> {
         let app = self.native.running(name).ok_or_else(|| user!("{name} is not running."))?;
+        if is_self(app.pid) {
+            bail!("I cannot work in my own window.");
+        }
         Ok(self.native.app_element(app.pid))
     }
 
@@ -332,6 +340,7 @@ impl<N: Native> AxDriver for Ax<N> {
         Ok(format!("clicked at {},{}", x as i32, y as i32))
     }
 
+    /// Fills a one-line field; in a text area that is not empty, inserts at the cursor.
     /// Secure (password) fields are refused: only the user types those.
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String> {
         let el = self.numbered(n)?;
@@ -342,11 +351,15 @@ impl<N: Native> AxDriver for Ax<N> {
         }
         let focused = self.native.set(&el, "AXFocused", &Val::Bool(true))
             || matches!(self.native.attr(&el, "AXFocused"), Some(Val::Bool(true)));
-        if !self.native.set(&el, "AXValue", &Val::Text(text.into())) {
+        // AXValue of a text area is the whole document; one that cannot be read may not be empty
+        let insert = self.text(&el, "AXRole") == "AXTextArea"
+            && !matches!(self.native.attr(&el, "AXValue"), Some(Val::Text(s)) if s.is_empty());
+        let name = if insert { "AXSelectedText" } else { "AXValue" };
+        if !self.native.set(&el, name, &Val::Text(text.into())) {
             if !focused {
                 bail!("I could not put the cursor in that field."); // keys would land somewhere else
             }
-            // the field refuses a direct value: type it (argv, never part of the script)
+            // the field refuses it: type it (argv, never part of the script)
             let script =
                 "on run argv\ntell application \"System Events\" to keystroke (item 1 of argv)\nend run";
             let res = self.core.proc.osascript(script, &[text], 20.0);
@@ -396,14 +409,14 @@ impl<N: Native> AxDriver for Ax<N> {
         bail!("The menu path is empty.")
     }
 
-    /// Every window of every regular app; empty without the Accessibility permission. The ids are
-    /// good until the next call.
+    /// Every window of every regular app but Alfred; empty without the Accessibility permission. The
+    /// ids are good until the next call.
     fn list_windows(&self) -> Res<Vec<WindowInfo>> {
         if !self.native.trusted() {
             return Ok(vec![]);
         }
         let (mut wins, mut out) = (HashMap::new(), vec![]);
-        for app in self.native.regular_apps() {
+        for app in self.native.regular_apps().into_iter().filter(|a| !is_self(a.pid)) {
             let root = self.native.app_element(app.pid);
             for (i, win) in self.elements(&root, "AXWindows").into_iter().enumerate() {
                 let Some((x, y, w, h)) = self.frame(&win) else { continue };

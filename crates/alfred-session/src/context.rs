@@ -42,7 +42,7 @@ impl ContextFactory {
         }
         .ctx()
     }
-    /// A result that missed its timeout is told as soon as the conversation is idle.
+    /// A result that missed its timeout or its connection is told as soon as the conversation is idle.
     pub fn on_late(&self) -> OnLate {
         let services = self.services.clone();
         Arc::new(move |name, text| {

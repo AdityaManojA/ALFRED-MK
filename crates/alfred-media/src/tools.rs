@@ -218,7 +218,7 @@ fn hud_video(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let (target, stamp) = (args.str("target"), args.str("timestamp"));
     if action == "play" && !target.is_empty() {
         let start = parse_time(&stamp).filter(|(_, relative)| !relative).map_or(0.0, |(s, _)| s);
-        return video.play(&target, start);
+        return video.play(&target, start, &ctx.cancel);
     }
     if action == "play" {
         // "play" with nothing new to play means the loaded video
@@ -470,6 +470,7 @@ mod tests {
     use alfred_core::bus::{Event, EventKind, Playback};
     use alfred_core::services::{Video, VideoStatus};
     use alfred_core::testkit::TestBed;
+    use alfred_core::tool::Cancel;
     use alfred_core::{AlfredError, json};
     use parking_lot::Mutex;
     use std::sync::Arc;
@@ -480,7 +481,7 @@ mod tests {
     #[derive(Default)]
     struct FakeVideo(Mutex<Vec<(String, f64)>>);
     impl Video for FakeVideo {
-        fn play(&self, target: &str, start_s: f64) -> Res<String> {
+        fn play(&self, target: &str, start_s: f64, _: &Cancel) -> Res<String> {
             self.0.lock().push((format!("play {target}"), start_s));
             Ok(format!("Starting {target}."))
         }

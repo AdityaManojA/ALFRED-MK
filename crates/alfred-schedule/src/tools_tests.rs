@@ -185,3 +185,76 @@ fn stopwatch() {
     assert_eq!(watch("status"), "stopwatch: 1 minute 15 seconds");
     assert_eq!(watch("stopwatch_stop"), "Stopped at 1 minute 15 seconds.");
 }
+
+#[test]
+fn timers_and_the_stopwatch_count_through_sleep() {
+    let bed = bed();
+    let sleep_until = |s: &str| bed.time.set_now(alfred_core::text::parse_iso(s).unwrap());
+    start(&bed, 3600.0, "laundry");
+    bed.call("timer", json!({"action": "stopwatch_start"}));
+    bed.time.advance(600.0);
+    sleep_until("2026-03-10T09:50:00");
+    assert_eq!(status(&bed), "laundry: 10 minutes left; stopwatch: 50 minutes");
+    bed.time.advance(599.0);
+    assert!(bed.session.texts().is_empty());
+    bed.time.advance(1.0);
+    assert_eq!(bed.session.texts(), ["The laundry timer is finished."]);
+    assert_eq!(bed.time.armed(), 0);
+    // over before the lid opened: rings at the next look
+    start(&bed, 3600.0, "tea");
+    sleep_until("2026-03-10T12:00:00");
+    bed.time.advance(60.0);
+    assert_eq!(bed.session.texts()[1], "The tea timer is finished.");
+}
+
+#[test]
+fn a_timer_can_be_cancelled_after_it_was_armed_again() {
+    let bed = bed();
+    start(&bed, 600.0, "pasta");
+    bed.time.advance(150.0);
+    assert_eq!(cancel(&bed, "pasta"), "Cancelled.");
+    assert_eq!(bed.time.armed(), 0);
+}
+
+#[test]
+fn reminders_can_be_listed_and_cancelled() {
+    let bed = bed();
+    let said = |args: Value| bed.call("reminder", args);
+    let stop = |message: &str| said(json!({"action": "cancel", "message": message}));
+    assert_eq!(said(json!({"action": "list"})), "No reminders are set.");
+    bed.call("schedule_task", json!({"text": "every day at 8 am take vitamins"}));
+    bed.call("schedule_task", json!({"text": "at 10 am call Sam"}));
+    said(json!({"date": "2026-03-10", "time": "17:00", "message": "call Sam"}));
+    assert_eq!(
+        said(json!({"action": "list"})),
+        "call Sam, today at 10:00 AM; call Sam, today at 5:00 PM; take vitamins, every day at 8:00 AM."
+    );
+    // every task is named "voice reminder" or "reminder": that must not match them all
+    assert!(stop("reminder").starts_with("No reminder matches. Reminders: call Sam"));
+    let several = "Several match: call Sam, today at 10:00 AM; call Sam, today at 5:00 PM. Which one?";
+    assert_eq!(stop("call sam"), several);
+    assert!(stop("").starts_with("Several match"));
+    assert_eq!(tasks(&bed).len(), 3);
+    assert_eq!(stop("Vitamins"), "Cancelled: take vitamins, every day at 8:00 AM.");
+    assert_eq!(
+        said(json!({"action": "cancel", "message": "call Sam", "time": "17:00"})),
+        "Cancelled: call Sam, today at 5:00 PM."
+    );
+    bed.call("schedule_task", json!({"text": "at 10 am call Sam"}));
+    assert_eq!(stop("call Sam"), "Cancelled: call Sam, today at 10:00 AM.");
+    assert!(tasks(&bed).is_empty());
+    bed.time.advance(2.0 * 86400.0);
+    assert!(bed.session.texts().is_empty());
+}
+
+#[test]
+fn schedule_task_takes_the_day_from_either_argument() {
+    let bed = bed();
+    let out = bed.call("schedule_task", json!({"text": "call the bank at 10 am", "schedule": "tomorrow"}));
+    assert_eq!(out, "Reminder set. Tomorrow at 10:00 AM: call the bank.");
+    let out = bed.call("schedule_task", json!({"text": "water plants at 10 am", "schedule": "every Monday"}));
+    assert!(out.contains("reminder tool") && out.contains("not supported"), "{out}");
+    let out = bed.call("schedule_task", json!({"text": "pack for tomorrow", "schedule": "at 9 pm"}));
+    assert_eq!(out, "Reminder set. Today at 9:00 PM: pack for tomorrow.");
+    assert_eq!(tasks(&bed).len(), 2);
+}

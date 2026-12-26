@@ -10,7 +10,7 @@ use crate::desktop::{copy, listing, move_all, move_path, organize};
 use crate::{existing, name_of, size, storage, text_of, walk};
 
 const READ_CAP: usize = 3900; // the registry cuts a reply at 4,000; leave room for the note
-const ACTIONS: [&str; 16] = [
+const ACTIONS: [&str; 17] = [
     "open",
     "explore",
     "list",
@@ -22,6 +22,7 @@ const ACTIONS: [&str; 16] = [
     "rename",
     "read",
     "write",
+    "append",
     "find",
     "largest",
     "disk_usage",
@@ -35,15 +36,16 @@ pub(crate) fn register(reg: &mut Registry) {
             "file_controller",
             "Works with the user's files and folders by name: open, show in the file manager, \
              list, create, move, copy, rename, read or write text, find by name, largest files, \
-             free space. Delete moves to the Trash. To search inside documents use \
-             search_documents.",
+             free space. write replaces the whole file; to add to a file use append. Delete moves \
+             to the Trash. To search inside documents use search_documents.",
             run,
         )
         .param(
             "action",
             string(
                 "open | explore | list | create_file | create_folder | delete | move | copy | \
-                 rename | read | write | find | largest | disk_usage | organize_desktop | info",
+                 rename | read | write (replaces the whole file) | append (adds content as new \
+                 lines at the end) | find | largest | disk_usage | organize_desktop | info",
             ),
         )
         .param(
@@ -55,7 +57,7 @@ pub(crate) fn register(reg: &mut Registry) {
         )
         .param("destination", string("Target folder or path for move and copy."))
         .param("new_name", string("New name for rename."))
-        .param("content", string("Text for create_file and write."))
+        .param("content", string("Text for create_file, write and append."))
         .param("name", string("File name inside path; for find, the part of the name to look for."))
         .param("extension", string("For find, e.g. .pdf"))
         .param("count", integer("How many results for find and largest."))
@@ -83,14 +85,13 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
     let p = text_of(&p);
     match action {
         "open" | "explore" | "list" | "read" | "info" => look(ctx, action, &name, &p),
-        "create_file" | "write" => {
+        "create_file" | "write" | "append" => {
             let content = match a.raw("content") {
                 Some(serde_json::Value::String(s)) => s.clone(),
                 Some(v) => plain(v),
                 None => String::new(),
             };
-            let append = action == "write" && a.bool("append", false);
-            write(ctx, &guard.check_write(&p)?, &content, append)
+            write(ctx, &guard.check_write(&p)?, &content, action == "append")
         }
         "create_folder" => create_folder(ctx, guard.check_write(&p)?),
         "delete" => {
@@ -278,6 +279,10 @@ fn write(ctx: &ToolCtx, p: &Path, content: &str, append: bool) -> Res<String> {
     if append {
         let Ok(old) = String::from_utf8(std::fs::read(p)?) else { bail!("{n} is not a text file.") };
         bytes = old.into_bytes();
+        // "add milk" must not turn a last line "eggs" into "eggsmilk"
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") && !content.starts_with('\n') {
+            bytes.push(b'\n');
+        }
     }
     bytes.extend_from_slice(content.as_bytes());
     let dir = ctx.core.paths.cache_dir().join("undo");

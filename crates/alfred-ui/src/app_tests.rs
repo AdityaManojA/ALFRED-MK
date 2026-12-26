@@ -395,8 +395,24 @@ fn a_hidden_window_still_shows_and_quits() {
     };
     hidden(&mut rig, false);
     assert!(rig.app.hidden);
-    rig.bed.core.bus.publish(Event::ShowWindow);
-    assert!(hidden(&mut rig, false).contains(&ViewportCommand::Visible(true)));
+    let text = String::new;
+    for event in [
+        Event::ShowWindow,
+        Event::OpenSettings,
+        Event::ConfirmRequested { key: text(), title: text(), detail: text(), timeout_s: 90.0 },
+        Event::NeedsSetup { reason: "invalid_key".into() },
+        Event::ShowContent { title: text(), text: text() },
+        Event::ShowImage { path: text(), caption: text(), index: 0, total: 1 },
+        Event::VideoRequested { url: text(), title: text(), start_s: 0.0, headers: Default::default() },
+    ] {
+        rig.app.hide(&rig.ctx.clone());
+        hidden(&mut rig, false);
+        rig.bed.core.bus.publish(event.clone());
+        assert!(hidden(&mut rig, false).contains(&ViewportCommand::Visible(true)), "{event:?}");
+        assert!(!rig.app.hidden, "{event:?}");
+    }
+    rig.app.hide(&rig.ctx.clone());
+    hidden(&mut rig, false);
     assert!(hidden(&mut rig, true).contains(&ViewportCommand::CancelClose));
     rig.bed.core.bus.publish(Event::ShuttingDown);
     assert!(hidden(&mut rig, false).contains(&ViewportCommand::Close));

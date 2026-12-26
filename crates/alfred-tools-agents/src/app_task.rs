@@ -1,7 +1,7 @@
 //! app_task.
 use alfred_core::platform::AxDriver;
 use alfred_core::tool::string;
-use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, confirm};
 
 use crate::browser_task::{Brief, Job, needed, run_loop, text_of};
 
@@ -19,13 +19,17 @@ const SHELLS: [&str; 11] = [
     "shortcuts",
 ];
 const APP_STEPS: &str = r#"{"do":"press","ref":12}        press or click element 12
-{"do":"type","ref":7,"text":"...","submit":false}   put text in field 7; submit presses Return
+{"do":"type","ref":7,"text":"...","submit":false}   put text in field 7; submit presses Return.
+                               A text area that has text gets it at the cursor, which may be
+                               at the start: move there first (cmd+down is the end). To
+                               replace everything, press cmd+a first
 {"do":"key","keys":"cmd+n"}    a key or shortcut: cmd, shift, option, ctrl + a key; return,
                                escape, tab, delete, up, down
 {"do":"menu","path":"File > New Note"}   choose a menu-bar item; often quicker than buttons
 {"do":"open","app":"Finder"}   switch to (or start) another app"#;
 
 struct App<'a> {
+    ctx: &'a ToolCtx,
     ax: &'a dyn AxDriver,
     app: String,
 }
@@ -60,6 +64,10 @@ impl Job for App<'_> {
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
+        // A sent click or key could press Yes. Asked at every step: a question can open mid-job.
+        if let Some(title) = self.ctx.gate.pending_title() {
+            return Err(AlfredError::needs_user(confirm::busy(&title)));
+        }
         match verb {
             "press" => self.ax.press(number(step)?),
             "type" => {
@@ -101,7 +109,7 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         source: "app window",
         steps: APP_STEPS,
     };
-    run_loop(ctx, &brief, &mut App { ax: ax.as_ref(), app }, vec![])
+    run_loop(ctx, &brief, &mut App { ctx, ax: ax.as_ref(), app }, vec![])
 }
 
 pub(crate) fn register(reg: &mut Registry) {

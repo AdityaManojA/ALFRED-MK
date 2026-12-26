@@ -557,7 +557,17 @@ impl Task {
         self.keepalive_at = None;
         self.go_away_at = None;
         self.phase = Phase::Idle { auth: false };
-        self.calls.clear();
+        // The work goes on: its result is told later instead of being the reply to a dead call.
+        let on_late = self.contexts.on_late();
+        for c in self.calls.drain(..) {
+            match (c.reply, c.ticket) {
+                (Some(r), _) if r.result.is_some() && r.scheduling != Some("SILENT") => {
+                    on_late(&c.call.name, &r.text);
+                }
+                (None, Some(ticket)) => drop(ticket.give_up()),
+                _ => {}
+            }
+        }
         self.server_turn = false;
         self.discard = false;
         self.then_armed = self.then != Then::Nothing;

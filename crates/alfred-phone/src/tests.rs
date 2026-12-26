@@ -331,6 +331,15 @@ fn only_the_listed_routes_exist_with_security_headers() {
     }
 }
 
+/// Nothing on the Mac takes phone audio, so the page must not record it or wake the room.
+#[test]
+fn the_page_only_listens() {
+    let page = include_str!("phone.html");
+    assert!(page.contains(">Listen</button>") && page.contains("/ws/audio"));
+    assert!(!page.contains("getUserMedia") && !page.contains(">Talk<"));
+    assert_eq!(page.matches(r#"action: "wake""#).count(), 1); // the Wake button alone
+}
+
 #[test]
 fn state_text_and_actions_reach_the_bus() {
     let rig = rig();
@@ -427,7 +436,7 @@ fn sockets_need_the_token_and_mirror_the_conversation() {
     rig.speaker.play(&[9]); // nobody listening to the voice yet
     let (_, mut audio) = rig.socket("/ws/audio", None);
     send(&mut audio, 1, token.as_bytes());
-    send(&mut audio, 2, &[1, 0, 2, 0]); // the microphone is ignored
+    send(&mut audio, 2, &[1, 0, 2, 0]); // anything else the phone sends is ignored
     wait_for(|| rig.link.feeds().unwrap().audio.receiver_count() == 1);
     rig.speaker.play(&[1, -2]);
     assert_eq!(recv(&mut audio), (2, vec![1, 0, 0xfe, 0xff]));

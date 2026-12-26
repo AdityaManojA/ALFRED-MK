@@ -6,11 +6,11 @@ use std::sync::atomic::Ordering;
 use alfred_core::audio::{ChunkFn, MicSource, TapFn, WakeDetector};
 use alfred_core::bus::{Event, EventKind, State, WakeState};
 use alfred_core::confirm::pending;
-use alfred_core::platform::Guarded;
+use alfred_core::platform::{Guarded, Platform};
 use alfred_core::services::Mail;
-use alfred_core::testkit::{TestBed, assert_matches_legacy, rt};
+use alfred_core::testkit::{FakePlatform, TestBed, assert_matches_legacy, rt};
 use alfred_core::tool::Then;
-use alfred_core::{Lifecycle, json};
+use alfred_core::{Lifecycle, Res, json};
 use parking_lot::Mutex;
 
 use crate::gmail::{Fail, Gmail, Login, NOT_SET_UP, Outgoing, Wire};
@@ -75,13 +75,13 @@ impl MicSource for FakeMic {
         "fake".into()
     }
 }
-struct ReadyWake;
-impl WakeDetector for ReadyWake {
+struct Wake(WakeState);
+impl WakeDetector for Wake {
     fn start(&self, _: Arc<dyn Fn(f32) + Send + Sync>) {}
     fn stop(&self) {}
     fn feed(&self, _: &[i16]) {}
     fn status(&self) -> WakeState {
-        WakeState::Ready
+        self.0
     }
 }
 
@@ -319,7 +319,7 @@ fn message_waits_for_yes() {
     let text = bed.call("send_message", message("Mum", "wp"));
     assert_eq!(text, pending("Send WhatsApp message to Mum"));
     assert!(bed.platform.called().is_empty());
-    assert!(bed.answer(true).starts_with("Message sent to Mum on WhatsApp."));
+    assert!(bed.answer(true).starts_with("I typed the message to Mum in WhatsApp;"));
     assert_eq!(
         bed.platform.called(),
         [
@@ -342,6 +342,59 @@ fn message_no_sends_nothing_and_never_types_into_another_app() {
     bed.call("send_message", message("Mum", "discord"));
     assert!(bed.answer(true).contains("nothing was sent")); // frontmost stays Finder
     assert_eq!(bed.platform.called(), ["open_app Discord"]);
+}
+
+/// The fake platform, but the user clicks into Terminal after `after` actions.
+struct Wanders {
+    inner: FakePlatform,
+    after: usize,
+}
+impl Platform for Wanders {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn frontmost(&self) -> (String, String) {
+        let app = if self.inner.called().len() < self.after { "WhatsApp" } else { "Terminal" };
+        (app.into(), String::new())
+    }
+    fn open_app(&self, name: &str) -> Res<String> {
+        self.inner.open_app(name)
+    }
+    fn hotkey(&self, keys: &[&str]) -> Res<()> {
+        self.inner.hotkey(keys)
+    }
+    fn paste_text(&self, text: &str) -> Res<()> {
+        self.inner.paste_text(text)
+    }
+    fn press(&self, key: &str) -> Res<()> {
+        self.inner.press(key)
+    }
+}
+
+#[test]
+fn message_stops_when_the_app_loses_focus() {
+    let bed = bed();
+    for after in 2..=5 {
+        let platform = Wanders { inner: FakePlatform::default(), after };
+        let said = message::type_and_send(&platform, &*bed.core.clock, "WhatsApp", "Mum", "Hi").unwrap();
+        assert_eq!(said, "WhatsApp lost focus, so I stopped. The message was not sent.");
+        assert_eq!(platform.inner.called().len(), after); // no keystroke after the switch
+    }
+}
+
+#[test]
+fn the_confirmation_shows_the_whole_text() {
+    let long = format!("{}the end", "word ".repeat(200));
+    let (bed, _) = mail_bed(FakeWire::default());
+    let mail = json!({"mode": "send", "to": "sam@example.com", "body": long});
+    let chat = json!({"receiver": "Mum", "message_text": long, "platform": "Signal"});
+    for (tool, args) in [("gmail_manager", mail), ("send_message", chat)] {
+        bed.call(tool, args);
+        let asked = bed.seen(EventKind::ConfirmRequested);
+        let Some(Event::ConfirmRequested { detail, .. }) = asked.last() else { panic!("not asked") };
+        assert!(detail.ends_with(&long), "{tool}");
+        bed.answer(false);
+    }
 }
 
 #[test]
@@ -393,7 +446,8 @@ fn wav_header_bytes() {
 #[test]
 fn meeting_records_and_writes_notes() {
     let (bed, mic, rec) = meeting_bed();
-    bed.services.wake.set(Arc::new(ReadyWake));
+    // what the real detector reports while Alfred is awake
+    bed.services.wake.set(Arc::new(Wake(WakeState::Off)));
     rec.piece_s.store(1, Ordering::Relaxed);
     let out = bed.run("meeting_notes", json!({"action": "start", "title": "Budget: Q3/plan"}));
     assert!(out.text.starts_with("Recording.") && out.then == Then::Sleep);
@@ -466,4 +520,12 @@ fn meeting_start_refusals_wake_word_off_and_shutdown() {
     rec.stop(); // the app is closing: the file is finished
     assert_eq!(std::fs::read(&files(&bed, "wav")[0]).unwrap()[..44], wav_header(20));
     assert!(mic.taps.lock().is_empty());
+
+    for (enabled, status) in [(false, WakeState::Off), (true, WakeState::Unavailable)] {
+        let (bed, _, _) = meeting_bed();
+        bed.core.config.set("wake_word_enabled", enabled.into()).unwrap();
+        bed.services.wake.set(Arc::new(Wake(status)));
+        let out = bed.run("meeting_notes", json!({"action": "start"}));
+        assert!(out.text.contains("stay awake") && out.then == Then::Nothing, "{status:?}");
+    }
 }

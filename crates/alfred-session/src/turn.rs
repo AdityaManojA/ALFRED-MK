@@ -64,6 +64,7 @@ impl Task {
                     }
                 }
             }
+            ServerEvent::OutputText(text) if self.ts.reply_over() => self.late_text(&text),
             ServerEvent::OutputText(text) => {
                 self.model_output();
                 self.ts.on_model_text(now);
@@ -135,6 +136,19 @@ impl Task {
         self.line(Role::User, &heard);
         self.line(Role::Alfred, &said);
         self.last_fragment.clear();
+    }
+    /// Transcripts can trail the end of their turn: this extends the finished line and opens no
+    /// turn, because no second TurnDone would close it.
+    fn late_text(&mut self, text: &str) {
+        let who = format!("{}: ", self.core.config.assistant_name());
+        let said = self.lines.last().and_then(|l| l.strip_prefix(&who)).unwrap_or_default().to_owned();
+        if said.ends_with(text.trim()) || (text.chars().count() >= 12 && said.contains(text)) {
+            return; // sent again
+        }
+        if !said.is_empty() {
+            self.lines.pop();
+        }
+        self.line(Role::Alfred, &(said + text));
     }
     fn line(&mut self, role: Role, text: &str) {
         let text = text.trim();
@@ -299,7 +313,7 @@ impl Task {
             Cmd::QuitSeen => self.from_bus = true,
             Cmd::Drained => self.drained(),
             Cmd::ToolDone(serial, reply) => {
-                // Not in the list any more: cancelled, or of an earlier connection.
+                // Not in the list any more: cancelled.
                 if let Some(call) = self.calls.iter_mut().find(|c| c.serial == serial) {
                     call.reply = Some(reply);
                     self.answer_calls().await;

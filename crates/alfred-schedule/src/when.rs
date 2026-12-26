@@ -8,13 +8,32 @@ fn re(pattern: &str) -> Regex {
     #[allow(clippy::unwrap_used)] // literal patterns, covered by the tests
     Regex::new(pattern).unwrap()
 }
-static IN: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)\bin\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b"));
+static IN: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)\bin\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b",
+        r"(?:\s*,?\s*(?:and\s+)?(\d+)\s*(minutes?|mins?|seconds?|secs?)\b)?"
+    ))
+});
 // The trailing group stands in for Python's (?!\w); the match ends before it.
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(every\s*day\s+)?at\s+(\d{1,2})(?::(\d{2}))?(?:\s*(a\.?m\.?|p\.?m\.?))?(?:\W|$)")
 });
 static EVERY_DAY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bevery\s*day\b"));
+/// Days and repeats that cannot be stored from a phrase. Taking the clock time alone would fire on
+/// the wrong day.
+static OTHER_DAY: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|week(?:day|end)s?",
+        r"|every\s+(?:\w+\s+days?|(?:\w+\s+)?(?:minute|hour|morning|afternoon|evening|night|week|month|year)s?)",
+        r"|next\s+(?:week|month|year)|in\s+\w+\s+(?:day|week|month|year)s?",
+        r"|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d+",
+        r"|\d+(?:st|nd|rd|th)|day\s+after\s+tomorrow|tomorrow\s+(?:afternoon|evening|night))\b"
+    ))
+});
+// "tomorrow" is the day of the reminder at the start, after "remind me" or next to the time.
+// Anywhere else it may belong to the message ("at 9 pm pack for tomorrow").
+static TOMORROW_FIRST: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(^\W*|\bme\s+)tomorrow(?:\s+morning)?\b"));
+static TOMORROW_LAST: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\btomorrow(?:\s+morning)?\W*$"));
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^.*?\b(?:remind|tell)\s+me\s+(?:to\s+|that\s+)?"));
 static LEAD: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(?:to|that)\s+"));
 
@@ -23,24 +42,34 @@ pub(crate) fn without_prefix(text: &str) -> String {
     PREFIX.replace(text, "").into_owned()
 }
 
-/// "in N seconds/minutes/hours" or "[every day] at H[:MM] [am|pm]" gives
-/// (when, "once" | "daily", what is left of the sentence). None when no time is found.
+/// "in N seconds/minutes/hours [and N minutes/seconds]" or "[every day | tomorrow] at H[:MM] [am|pm]"
+/// gives (when, "once" | "daily", what is left of the sentence). None when no time is found or the
+/// phrase names a day or repeat this cannot store.
 pub(crate) fn parse_schedule(
     text: &str,
     now: NaiveDateTime,
 ) -> Option<(NaiveDateTime, &'static str, String)> {
-    let (when, recurrence, start, end) = if let Some(m) = IN.captures(text) {
-        let unit = match m[2].chars().next()?.to_ascii_lowercase() {
-            's' => 1,
-            'm' => 60,
-            _ => 3600,
+    let (when, recurrence, joined) = if let Some(m) = IN.captures(text) {
+        let secs = |n: &str, unit: &str| {
+            let unit = match unit.chars().next()?.to_ascii_lowercase() {
+                's' => 1,
+                'm' => 60,
+                _ => 3600,
+            };
+            n.parse::<i64>().ok()?.checked_mul(unit)
         };
-        let secs = m[1].parse::<i64>().ok()?.checked_mul(unit)?;
-        let when = now.checked_add_signed(Duration::try_seconds(secs)?)?;
+        let mut secs_total = secs(&m[1], &m[2])?;
+        if let (Some(n), Some(unit)) = (m.get(3), m.get(4)) {
+            secs_total = secs_total.checked_add(secs(n.as_str(), unit.as_str())?)?;
+        }
+        let when = now.checked_add_signed(Duration::try_seconds(secs_total)?)?;
         let all = m.get(0)?;
-        (when, "once", all.start(), all.end())
+        (when, "once", format!("{} {}", &text[..all.start()], &text[all.end()..]))
     } else {
         let m = AT.captures(text)?;
+        if OTHER_DAY.is_match(text) {
+            return None;
+        }
         let mut hour: u32 = m[2].parse().ok()?;
         let minute: u32 = m.get(3).map_or(Some(0), |g| g.as_str().parse().ok())?;
         let half = m.get(4).map(|g| g.as_str().replace('.', "").to_lowercase());
@@ -50,18 +79,27 @@ pub(crate) fn parse_schedule(
         if let Some(half) = &half {
             hour = hour % 12 + if half == "pm" { 12 } else { 0 };
         }
+        let end = m.get(4).or_else(|| m.get(3)).or_else(|| m.get(2))?.end();
+        let (before, after) = (&text[..m.get(0)?.start()], &text[end..]);
+        let joined = format!(
+            "{} {}",
+            TOMORROW_FIRST.replace(&TOMORROW_LAST.replace(before, ""), "$1"),
+            TOMORROW_FIRST.replace(after, "$1")
+        );
+        if joined.to_lowercase().contains("tomorrow") {
+            return None;
+        }
+        let tomorrow = text.to_lowercase().contains("tomorrow");
         let mut when = now.date().and_hms_opt(hour, minute, 0)?;
-        if when <= now {
+        if tomorrow || when <= now {
             when = when.checked_add_signed(Duration::days(1))?;
         }
         let daily = m.get(1).is_some() || EVERY_DAY.is_match(text);
-        let end = m.get(4).or_else(|| m.get(3)).or_else(|| m.get(2))?.end();
-        (when, if daily { "daily" } else { "once" }, m.get(0)?.start(), end)
+        (when, if daily { "daily" } else { "once" }, joined)
     };
     if when.year() > 9999 {
         return None;
     }
-    let joined = format!("{} {}", &text[..start], &text[end..]);
     let rest = EVERY_DAY.replace_all(&joined, "");
     let rest = without_prefix(rest.trim_matches([' ', '.', ',']));
     let rest = LEAD.replace(&rest, "");
@@ -100,6 +138,15 @@ mod tests {
             ("remind me in 10 minutes to call Sam", "2026-03-10T09:10", "once", "call Sam"),
             ("in 2 hours check the oven", "2026-03-10T11:00", "once", "check the oven"),
             ("stretch in 30 seconds", "2026-03-10T09:00:30", "once", "stretch"),
+            ("remind me in 1 hour and 30 minutes to leave", "2026-03-10T10:30", "once", "leave"),
+            ("in 2 hours 15 minutes call Sam", "2026-03-10T11:15", "once", "call Sam"),
+            ("in 1 minute 30 seconds flip it", "2026-03-10T09:01:30", "once", "flip it"),
+            ("in 10 minutes 5 pushups", "2026-03-10T09:10", "once", "5 pushups"),
+            ("in 5 minutes plan Monday", "2026-03-10T09:05", "once", "plan Monday"),
+            ("remind me tomorrow at 10 am to call the bank", "2026-03-11T10:00", "once", "call the bank"),
+            ("remind me to call the bank at 10 am tomorrow", "2026-03-11T10:00", "once", "call the bank"),
+            ("remind me tomorrow to call the bank at 10", "2026-03-11T10:00", "once", "call the bank"),
+            ("Tomorrow morning at 8 standup", "2026-03-11T08:00", "once", "standup"),
             ("in 1 hour", "2026-03-10T10:00", "once", ""),
             ("at 23:35 take the bins out", "2026-03-10T23:35", "once", "take the bins out"),
             ("remind me at 7 pm to water the plants", "2026-03-10T19:00", "once", "water the plants"),
@@ -119,6 +166,19 @@ mod tests {
             "at 9:75",
             "in 99999999999999999 hours tea",
             "in 999999999999999999999 hours",
+            "every Monday at 10 am water the plants",
+            "every weekday at 10",
+            "every other day at 10 am run",
+            "every morning at 10",
+            "every 2 days at 10",
+            "at 10 am on the weekend",
+            "next week at 10 am",
+            "in 3 days at 10 am call Sam",
+            "on March 15 at 10 am",
+            "on the 15th at 10 am",
+            "the day after tomorrow at 10 am",
+            "tomorrow evening at 7",
+            "at 9 pm pack for tomorrow",
         ] {
             assert_eq!(parse_schedule(phrase, now), None, "{phrase}");
         }
