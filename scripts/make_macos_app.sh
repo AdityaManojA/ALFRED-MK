@@ -147,6 +147,12 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 PLIST
 plutil -lint "$CONTENTS/Info.plist"
 
+# A local self-signed identity, when the keychain has one, keeps the signature (and so the
+# privacy permissions) the same across rebuilds.
+if [[ -z "${ALFRED_SIGN_ID:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -q '"Alfred Local Signing"'; then
+  ALFRED_SIGN_ID="Alfred Local Signing"
+fi
+
 # Copied files can carry Finder attributes, which codesign rejects.
 xattr -cr "$APP"
 
