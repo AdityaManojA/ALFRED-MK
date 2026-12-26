@@ -1,0 +1,11 @@
+[project]
+name = "alfred"
+version = "11.0.0"
+description = "Alfred Mark XI: a desktop voice assistant."
+requires-python = ">=3.12"
+# Dependencies stay in requirements.txt (unchanged from the legacy app).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"

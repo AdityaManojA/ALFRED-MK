@@ -1,0 +1,1175 @@
+{
+  "air_quality": {
+    "params": {
+      "city": "STRING"
+    },
+    "required": [
+      "city"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Today's air quality, UV index, chance of rain, sunrise and sunset in a city: 'how is the air', 'when is sunset', 'do I need an umbrella or sunscreen'."
+  },
+  "app_task": {
+    "params": {
+      "goal": "STRING",
+      "app": "STRING"
+    },
+    "required": [
+      "goal",
+      "app"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Does a whole job inside a Mac app (Notes, Finder, Mail, Messages, Calendar, Music, System Settings, Spotify, WhatsApp or any other app), step after step, until it is finished: opens or switches to the app, reads its window, presses buttons, picks menu items, types text, and answers from what it sees. E.g. 'make a new note saying buy milk', 'what files are in my Downloads folder', 'play my Discover Weekly in Spotify'. Pass the user's whole request as goal; do not split it into separate calls. Not for websites (use browser_task). It stops and returns a question before buying, sending, posting, deleting or passwords."
+  },
+  "ask_claude": {
+    "params": {
+      "request": "STRING",
+      "new_conversation": "BOOLEAN"
+    },
+    "required": [
+      "request"
+    ],
+    "behavior": "NON_BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Hand a request to Claude (Claude Code on the user's own Claude subscription) and get its answer. Call it whenever the user names Claude (\"ask Claude…\", \"tell Claude to…\", \"have Claude…\"); speech-to-text may write the name as cloud, clod or Claud. Do not answer such a request yourself or with another tool. Claude can read the user's Gmail, Calendar, Drive, Docs, Sheets, meetings and Levern to-dos, and draft emails. Pass the request in their words, with anything it refers to (for example the clipboard's contents, which you fetch first). It takes 10 to 60 seconds: say briefly that you have asked Claude, then read Claude's answer when it arrives. Follow-ups continue the same Claude conversation unless new_conversation is true."
+  },
+  "audio_core": {
+    "params": {
+      "action": "STRING",
+      "volume_percent": "INTEGER"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": "WHEN_IDLE",
+    "description": "Controls ALFRED's tactical Audio Core (the background TRON Legacy ambient music engine in the HUD). Use when the user asks to pause, resume, play, stop, mute, or adjust volume for the 'audio core', 'tron music', 'background score', or 'ambient music' (e.g. 'pause audio core', 'resume audio core', 'audio core volume to 20%')."
+  },
+  "browser_control": {
+    "params": {
+      "action": "STRING",
+      "browser": "STRING",
+      "url": "STRING",
+      "query": "STRING",
+      "engine": "STRING",
+      "selector": "STRING",
+      "text": "STRING",
+      "description": "STRING",
+      "direction": "STRING",
+      "amount": "INTEGER",
+      "key": "STRING",
+      "path": "STRING",
+      "incognito": "BOOLEAN",
+      "clear_first": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls any web browser. Use for: opening websites, searching the web, clicking elements, filling forms, scrolling, screenshots, navigation, any web-based task. Simple open/search requests launch the user's own browser normally (their real profile and logged-in accounts); interactive actions (click, type, fill_form...) attach an automation browser. Always pass the 'browser' parameter when the user specifies a browser (e.g. 'open in Edge', 'use Firefox', 'open Chrome'). Multiple browsers can run simultaneously. For a job that needs several steps (search, then open, then click...), use browser_task instead: it does all of them in one go."
+  },
+  "browser_task": {
+    "params": {
+      "goal": "STRING",
+      "start_url": "STRING",
+      "browser": "STRING"
+    },
+    "required": [
+      "goal"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Does a whole job in the user's own browser (their Safari, Chrome, Brave or Edge, signed in as them), step after step, until it is finished: search, open results, click, fill forms, read pages and answer from them. Use this for anything that needs more than opening one page, e.g. 'search flights to Delhi and open the cheapest', 'open my last YouTube video and like it', 'what's the top story on Hacker News'. Pass the user's whole request as goal; do not split it into separate calls. It stops and returns a question before buying, sending, posting, deleting or passwords."
+  },
+  "budgets": {
+    "params": {
+      "action": "STRING",
+      "category": "STRING",
+      "amount": "NUMBER",
+      "currency": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Monthly spending limits, checked against the logged expenses: 'keep food under 6000 a month', 'am I within budget'."
+  },
+  "calculate": {
+    "params": {
+      "expression": "STRING",
+      "from_unit": "STRING",
+      "to_unit": "STRING"
+    },
+    "required": [
+      "expression"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Exact arithmetic, percentages and unit conversion (length, weight, volume, area, speed, time, temperature, data, energy). Always use it for sums beyond trivial ones instead of working them out yourself. For money between currencies use convert_currency."
+  },
+  "calendar_sync": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "date": "STRING",
+      "time": "STRING",
+      "duration_minutes": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Manages calendar events, meetings, and daily agenda. Allows creating meetings, checking today's schedule, or viewing upcoming appointments. Trigger when user says 'what's on my calendar', 'schedule a meeting', 'add to my calendar', or 'when is my next appointment'."
+  },
+  "clear_chat": {
+    "params": {},
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Wipes or clears the current conversation history, chat log, and terminal screen. Call this tool whenever the user asks to clear the chat, wipe conversation, clear history, wipe the terminal, or start a clean session."
+  },
+  "clipboard_history": {
+    "params": {
+      "action": "STRING",
+      "text": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Session clipboard history. Shows the last items copied during this session, clears history, or retrieves the most recent entry. Actions: show, clear, latest."
+  },
+  "clipboard_manager": {
+    "params": {
+      "action": "STRING",
+      "count": "INTEGER",
+      "query": "STRING",
+      "index": "STRING",
+      "text": "STRING",
+      "auto_paste": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Persistent, semantically indexed clipboard history with voice search and restoration. Allows viewing recent clips, searching historical copied text by keywords/meaning, and restoring prior clipboard entries to the active paste slot."
+  },
+  "close_camera": {
+    "params": {},
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Closes the live camera view shown on screen. Call when the user says (in ANY language): close camera, stop camera, turn off camera, that's creepy, etc."
+  },
+  "code_helper": {
+    "params": {
+      "action": "STRING",
+      "description": "STRING",
+      "language": "STRING",
+      "output_path": "STRING",
+      "file_path": "STRING",
+      "code": "STRING",
+      "args": "STRING",
+      "timeout": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Writes, edits, explains, runs, or builds code files."
+  },
+  "computer_control": {
+    "params": {
+      "action": "STRING",
+      "text": "STRING",
+      "x": "INTEGER",
+      "y": "INTEGER",
+      "keys": "STRING",
+      "key": "STRING",
+      "direction": "STRING",
+      "amount": "INTEGER",
+      "seconds": "NUMBER",
+      "title": "STRING",
+      "description": "STRING",
+      "type": "STRING",
+      "field": "STRING",
+      "clear_first": "BOOLEAN",
+      "path": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen."
+  },
+  "computer_settings": {
+    "params": {
+      "action": "STRING",
+      "description": "STRING",
+      "value": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls the computer: volume, brightness, window management, keyboard shortcuts, typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. Use for ANY single computer control command. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool."
+  },
+  "convert_currency": {
+    "params": {
+      "amount": "NUMBER",
+      "from_currency": "STRING",
+      "to_currencies": "ARRAY"
+    },
+    "required": [
+      "from_currency",
+      "to_currencies"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Converts money between currencies at today's rate, e.g. '200 dirhams in rupees'."
+  },
+  "daily_brief": {
+    "params": {
+      "city": "STRING",
+      "include_email": "BOOLEAN",
+      "include_weather": "BOOLEAN",
+      "include_reminders": "BOOLEAN",
+      "include_system": "BOOLEAN"
+    },
+    "required": [],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Delivers the morning or daily executive status briefing. Synthesizes personal salutation, live weather, unread Gmail summary, scheduled reminders, and system vitals into a concise spoken report. Trigger when user says 'good morning', 'morning brief', 'daily brief', 'what does my day look like', 'give me an update', or 'status report'. Call this tool alone for that request; it already reads memory, weather, mail, reminders, system status, and preferred news. Do not call those tools separately before or after it. DO NOT call this tool when the user asks to update, change, configure, or customize their daily briefing."
+  },
+  "day_review": {
+    "params": {},
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Reviews the user's day: tasks done and open, habits, spending, and what is planned tomorrow. Use for 'how was my day', 'wrap up my day', 'evening review'. The morning briefing is daily_brief."
+  },
+  "desktop_control": {
+    "params": {
+      "action": "STRING",
+      "path": "STRING",
+      "url": "STRING",
+      "mode": "STRING",
+      "task": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls the desktop: wallpaper, organize, clean, list, stats."
+  },
+  "dev_agent": {
+    "params": {
+      "action": "STRING",
+      "tool_name": "STRING",
+      "error_trace": "STRING",
+      "script_path": "STRING",
+      "auto_approve": "BOOLEAN",
+      "description": "STRING",
+      "language": "STRING",
+      "project_name": "STRING",
+      "timeout": "INTEGER"
+    },
+    "required": [],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Autonomous development, diagnostic, and self-repair engine. Builds multi-file projects, or heals tool execution errors with sandbox validation and unified diff approval."
+  },
+  "expenses": {
+    "params": {
+      "action": "STRING",
+      "amount": "NUMBER",
+      "currency": "STRING",
+      "category": "STRING",
+      "note": "STRING",
+      "date": "STRING",
+      "period": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Logs what the user spends and totals it: 'I spent 350 on lunch', 'how much this month', 'how much on fuel'."
+  },
+  "file_controller": {
+    "params": {
+      "action": "STRING",
+      "path": "STRING",
+      "destination": "STRING",
+      "new_name": "STRING",
+      "content": "STRING",
+      "name": "STRING",
+      "extension": "STRING",
+      "count": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Manages files and folders: open files in their default apps, explore/reveal folders in File Explorer, list directory contents, create, delete, move, copy, rename, read, write, search/find files, and check disk usage."
+  },
+  "file_processor": {
+    "params": {
+      "file_path": "STRING",
+      "action": "STRING",
+      "instruction": "STRING",
+      "format": "STRING",
+      "width": "INTEGER",
+      "height": "INTEGER",
+      "scale": "NUMBER",
+      "quality": "INTEGER",
+      "start": "STRING",
+      "end": "STRING",
+      "timestamp": "STRING",
+      "column": "STRING",
+      "value": "STRING",
+      "condition": "STRING",
+      "ascending": "BOOLEAN",
+      "save": "BOOLEAN",
+      "destination": "STRING"
+    },
+    "required": [],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Processes any file that the user has uploaded or dropped onto the interface. Use this when the user refers to an uploaded file and wants an action on it. Supports: images (describe/ocr/resize/compress/convert), PDFs (summarize/extract_text/to_word), Word docs & text files (summarize/fix/reformat/translate), CSV/Excel (analyze/stats/filter/sort/convert), JSON/XML (validate/format/analyze), code files (explain/review/fix/optimize/run/document/test), audio (transcribe/trim/convert/info), video (trim/extract_audio/extract_frame/compress/transcribe/info), archives (list/extract), presentations (summarize/extract_text). ALWAYS call this tool when a file has been uploaded and the user gives a command about it. If the user's command is ambiguous, pick the most logical action for that file type."
+  },
+  "flashcards": {
+    "params": {
+      "action": "STRING",
+      "deck": "STRING",
+      "cards": "ARRAY",
+      "question": "STRING",
+      "correct": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "items": {
+      "cards": {
+        "type": "OBJECT",
+        "properties": {
+          "question": {
+            "type": "STRING"
+          },
+          "answer": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "question",
+          "answer"
+        ]
+      }
+    },
+    "behavior": null,
+    "scheduling": null,
+    "description": "Study cards that return after a day, then three, then a week: 'make ten flashcards about the French Revolution', 'quiz me'. Ask one card at a time, judge the user's reply yourself, then call answer, which gives the next card."
+  },
+  "flight_finder": {
+    "params": {
+      "origin": "STRING",
+      "destination": "STRING",
+      "date": "STRING",
+      "return_date": "STRING",
+      "passengers": "INTEGER",
+      "cabin": "STRING",
+      "save": "BOOLEAN"
+    },
+    "required": [
+      "origin",
+      "destination",
+      "date"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Searches Google Flights and speaks the best options."
+  },
+  "focus_protocol": {
+    "params": {
+      "action": "STRING",
+      "duration_minutes": "INTEGER",
+      "task": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Controls deep work focus sessions and Pomodoro productivity intervals. Allows starting a focus block, checking time remaining, or concluding a session. Trigger when user says 'start focus mode', 'start a 25-minute focus session', 'deep work mode', 'how much time is left in my focus session', or 'end focus mode'."
+  },
+  "game_updater": {
+    "params": {
+      "action": "STRING",
+      "platform": "STRING",
+      "game_name": "STRING",
+      "app_id": "STRING",
+      "hour": "INTEGER",
+      "minute": "INTEGER",
+      "shutdown_when_done": "BOOLEAN"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "THE ONLY tool for ANY Steam or Epic Games request. Use for: installing, downloading, updating games, listing installed games, checking download status, scheduling updates. ALWAYS call directly for any Steam/Epic/game request. NEVER use browser_control or web_search for Steam/Epic."
+  },
+  "gmail_manager": {
+    "params": {
+      "mode": "STRING",
+      "user": "STRING",
+      "app_password": "STRING",
+      "query": "STRING",
+      "max_results": "INTEGER",
+      "to": "STRING",
+      "subject": "STRING",
+      "body": "STRING"
+    },
+    "required": [
+      "mode"
+    ],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Manages Gmail: checks unread emails, summarizes inbox status, searches messages, sends emails, or configures credentials (user email & 16-character Google App Password). Trigger when user asks about emails, messages in inbox, unread mail, to compose/send an email, or to configure/update Gmail credentials."
+  },
+  "go_to_sleep": {
+    "params": {},
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Puts ALFRED into sleep / standby mode. Call this whenever the user says 'go to sleep', 'sleep', 'take a nap', 'stand down', 'stop listening', or 'enter sleep mode'. In sleep mode, ALFRED stops streaming microphone audio to Gemini and waits for the wake phrase ('Alfred' or 'Hey Alfred') to wake up. This does NOT shut down or exit the application; it only puts ALFRED into standby."
+  },
+  "goals": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "amount": "NUMBER",
+      "unit": "STRING",
+      "by": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Goals with a number to reach and the progress towards them: 'my goal is to save 50000 by June', 'I read another book', 'how are my goals'. For something done every day use habits."
+  },
+  "habits": {
+    "params": {
+      "action": "STRING",
+      "habit": "STRING",
+      "yesterday": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Tracks daily habits and streaks: 'track a habit: reading', 'I did my workout', 'how are my habits'."
+  },
+  "health_log": {
+    "params": {
+      "action": "STRING",
+      "metric": "STRING",
+      "value": "NUMBER",
+      "unit": "STRING",
+      "days": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Logs body figures and shows how they develop: weight, sleep hours, water, steps, mood from 1 to 10. 'I weigh 74 kilos', 'I drank two glasses of water', 'how did I sleep this week'. Records only; give no medical advice from it."
+  },
+  "hud_video": {
+    "params": {
+      "action": "STRING",
+      "target": "STRING",
+      "timestamp": "STRING",
+      "locus_confirmed": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls the Visual HUD in-app video player. Use this tool when the user says play/watch/show/stream PLUS an in-app locus ('in the app', 'in the player', 'on the hud', 'on screen', 'in the batcomputer'), OR for transport controls ('pause', 'resume', 'replay', 'jump to 2:35', 'how much is left', 'close the Visual HUD') when a video is loaded. Bare 'play X' or 'play music' is ALWAYS spotify_control, never hud_video. For 'play the current video at 2:35', use action='seek' or action='play'."
+  },
+  "important_dates": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "date": "STRING",
+      "yearly": "BOOLEAN",
+      "other_date": "STRING",
+      "days": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Remembers birthdays, anniversaries and deadlines ('Mum's birthday is 3 May', 'whose birthday is next'), and counts with dates ('how many days until 20 June', 'what day is 90 days from now')."
+  },
+  "intel_notes": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "content": "STRING",
+      "note_type": "STRING"
+    },
+    "required": [
+      "content"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Records special notes, research links, URLs, structured data, code snippets, or reference material directly into the user's dedicated Intel & Notes Terminal. ALWAYS call this tool whenever providing links/URLs, detailed reference data, checklists, or saved notes instead of dumping them into the main chat, keeping the user's activity stream completely clean."
+  },
+  "journal": {
+    "params": {
+      "action": "STRING",
+      "text": "STRING",
+      "date": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "The user's private diary: 'dear diary', 'write in my journal that...', 'what did I write last Friday', 'when did I write about the trip'. Notes and links for work go to intel_notes."
+  },
+  "lists": {
+    "params": {
+      "action": "STRING",
+      "list_name": "STRING",
+      "items": "ARRAY"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Keeps the user's lists: to-do, shopping, packing or any named list. Use for 'add milk to my shopping list', 'what's on my to-do list', 'I finished the report'. For something with a time use schedule_task; for research notes use intel_notes."
+  },
+  "loans": {
+    "params": {
+      "action": "STRING",
+      "person": "STRING",
+      "amount": "NUMBER",
+      "currency": "STRING",
+      "note": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Remembers money between the user and other people: 'I lent Rahul 500', 'I owe Priya for dinner', 'Rahul paid me back', 'who owes me money'. It only keeps the record; it never moves money."
+  },
+  "make_password": {
+    "params": {
+      "length": "INTEGER",
+      "symbols": "BOOLEAN"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Makes a strong random password and puts it on the clipboard without showing it. Never invent one yourself."
+  },
+  "manage_monitor": {
+    "params": {
+      "action": "STRING",
+      "topic": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Add, remove, or list background monitoring topics. ALFRED checks these topics once a day and alerts the user when there is a new development. Use 'add' when the user says 'monitor X', 'track X', 'follow X'. Use 'remove' when the user says 'stop monitoring X'. Use 'list' when the user asks what is being monitored. Do not use this for the user's screen, an app, an IDE task, or Sentry Mode; those requests use screen_monitor. Do NOT add crypto, financial, or trading topics."
+  },
+  "market_sentry": {
+    "params": {
+      "action": "STRING",
+      "symbol": "STRING",
+      "threshold": "NUMBER",
+      "pct_delta": "NUMBER"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": "WHEN_IDLE",
+    "description": "Tracks financial markets, stock quotes, crypto prices, major indices (S&P 500, Nasdaq, Bitcoin), and manages price threshold/delta alerts under Sentry MONITOR. Use when the user asks: 'market update', 'how are markets doing', 'how is NVDA doing', 'check Apple price', 'watch NVDA above 140', 'alert me if TSLA drops 5 percent', 'stop watching BTC', or 'what am I watching'."
+  },
+  "meeting_notes": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Records a meeting, call or voice memo through the microphone and writes up a summary, decisions, to-dos and transcript. Start ONLY when the user asks for it: 'take notes of this meeting', 'record a memo'. 'Stop the recording' ends it."
+  },
+  "netflix_pilot": {
+    "params": {
+      "action": "STRING",
+      "query": "STRING",
+      "title": "STRING",
+      "profile": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls Netflix in the web browser or desktop app. Use this tool for: 'open Netflix', 'search Netflix for <query>', 'play <movie/show> on Netflix', 'browse <genre> on Netflix', or selecting profiles ('Who's watching?'). Routes to Netflix Pilot, never to Visual HUD or Spotify."
+  },
+  "network_tools": {
+    "params": {
+      "action": "STRING",
+      "host": "STRING",
+      "count": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Network diagnostics: check public/local IP, run a speed test, ping a host, or list active outbound TCP connections."
+  },
+  "news_brief": {
+    "params": {
+      "topic": "STRING",
+      "count": "INTEGER"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Fetch on-demand news headlines, optionally filtered by topic. Results are cached for 15 minutes. Use for: 'what's in the news', 'latest headlines on AI', 'give me tech news', 'any news about India'."
+  },
+  "open_app": {
+    "params": {
+      "app_name": "STRING"
+    },
+    "required": [
+      "app_name"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Opens any application on the computer. Use this whenever the user asks to open, launch, or start any app, website, or program. Always call this tool — never just say you opened it."
+  },
+  "process_manager": {
+    "params": {
+      "action": "STRING",
+      "name": "STRING",
+      "pid": "INTEGER",
+      "sort_by": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Manage running processes by voice. List top CPU/RAM consumers, find whether an app is running, kill or restart a process by name or PID, or suspend/resume a process."
+  },
+  "protocol_engine": {
+    "params": {
+      "action": "STRING",
+      "protocol_name": "STRING",
+      "variables": "OBJECT",
+      "steps": "ARRAY",
+      "triggers": "ARRAY",
+      "description": "STRING",
+      "ask_confirmation": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "items": {
+      "steps": {
+        "type": "OBJECT"
+      }
+    },
+    "behavior": null,
+    "scheduling": null,
+    "description": "Executes multi-step compound macro playbooks/workflows from config/protocols.yaml. Supports compound tasks (app launching, typing, settings, files), voice trigger matching, and interactive workflow creation ('LETS CREATE A WORKFLOW') with confirmation."
+  },
+  "qr_code": {
+    "params": {
+      "text": "STRING",
+      "label": "STRING",
+      "wifi_name": "STRING",
+      "wifi_password": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Makes a QR code for a link, a text or a Wi-Fi network guests can join, shows it and saves the picture."
+  },
+  "queue_background_task": {
+    "params": {
+      "task_type": "STRING",
+      "payload": "STRING"
+    },
+    "required": [
+      "task_type"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Queue a non-blocking background job (e.g. web scraping, video processing, graph indexing, mock task) so that voice interaction turns and PTT continue without blocking. Telemetry progress updates ([control] [background XX%]) are streamed via WebSockets to the dashboard and UI HUD."
+  },
+  "quick_translate": {
+    "params": {
+      "text": "STRING",
+      "target_lang": "STRING",
+      "source_lang": "STRING"
+    },
+    "required": [
+      "text",
+      "target_lang"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Translate text to any language. Uses Gemini for high-quality translation with no extra setup. Supports language names ('French') or codes ('fr')."
+  },
+  "random_pick": {
+    "params": {
+      "kind": "STRING",
+      "options": "ARRAY",
+      "count": "INTEGER",
+      "low": "INTEGER",
+      "high": "INTEGER"
+    },
+    "required": [
+      "kind"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Real chance, never make a result up: 'flip a coin', 'roll two dice', 'pick one of these', 'who goes first', 'split us into two teams'."
+  },
+  "recall_memory": {
+    "params": {
+      "query": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Look up a fact you have stored about the user but which is NOT in the memory block of your system prompt. The prompt lists the keys it did not have room for under '[ALSO REMEMBERED]' — if the user asks about anything named there, call this FIRST. Also call it before saying you do not know something personal, and when the user asks what you remember about them (leave query empty for everything). This is a local file search: it is instant and costs nothing."
+  },
+  "reminder": {
+    "params": {
+      "date": "STRING",
+      "time": "STRING",
+      "message": "STRING"
+    },
+    "required": [
+      "date",
+      "time",
+      "message"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Sets a timed reminder using Task Scheduler."
+  },
+  "save_memory": {
+    "params": {
+      "category": "STRING",
+      "key": "STRING",
+      "value": "STRING"
+    },
+    "required": [
+      "category",
+      "key",
+      "value"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Save an important personal fact about the user to long-term memory. Call this silently whenever the user reveals something worth remembering: name, age, city, job, preferences, hobbies, relationships, projects, or future plans. Do NOT call for: weather, reminders, searches, or one-time commands. Do NOT announce that you are saving — just call it silently. Values must be in English regardless of the conversation language."
+  },
+  "schedule_task": {
+    "params": {
+      "text": "STRING",
+      "schedule": "STRING",
+      "action_type": "STRING",
+      "target_app": "STRING",
+      "target_tab": "STRING",
+      "paste_text": "STRING",
+      "hit_run": "BOOLEAN"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Schedule a local reminder or an opt-in local macro. Understands 'in 10 minutes', 'at 23:35', and 'every day at 8:00 AM'."
+  },
+  "screen_find": {
+    "params": {
+      "target": "STRING"
+    },
+    "required": [
+      "target"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Local hybrid UI element grounding using RapidOCR and ONNX element detector. Finds coordinates of text, buttons, menus, and icons on the screen with sub-150ms latency."
+  },
+  "screen_monitor": {
+    "params": {
+      "action": "STRING",
+      "goal": "STRING",
+      "interval_seconds": "NUMBER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Start, stop, or inspect continuous SCREEN monitoring (never the camera). Use start when the user asks to watch an on-screen task and notify them when it finishes, for example an IDE agent, download, render, or test run. Use stop for phrases such as stop monitoring, stop watching my screen, or turn off sentry mode. Monitoring keeps only the latest frame in memory."
+  },
+  "screen_process": {
+    "params": {
+      "angle": "STRING",
+      "text": "STRING"
+    },
+    "required": [
+      "text"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Captures the screen or webcam image and lets you analyze it. MUST be called when user asks what is on screen, what you see, look at camera, analyze my screen, etc. You have NO visual ability without this tool. After the image is captured it is sent directly to you — describe what you see and answer the user's question. When using camera: the live view stays open until user says close it or calls close_camera."
+  },
+  "search_documents": {
+    "params": {
+      "words": "STRING",
+      "folder": "STRING"
+    },
+    "required": [
+      "words"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Finds the user's files by the words written INSIDE them ('which document mentions the deposit'). To find a file by name use file_controller; to open a result, pass its path there."
+  },
+  "send_message": {
+    "params": {
+      "receiver": "STRING",
+      "message_text": "STRING",
+      "platform": "STRING"
+    },
+    "required": [
+      "receiver",
+      "message_text",
+      "platform"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Sends a text message via WhatsApp, Telegram, or other messaging platform."
+  },
+  "sentry_focus": {
+    "params": {
+      "action": "STRING",
+      "duration_minutes": "INTEGER",
+      "intent": "STRING",
+      "minutes": "INTEGER",
+      "seconds": "INTEGER",
+      "reason": "STRING",
+      "lock_app": "BOOLEAN",
+      "lock_tab": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls Sentry FOCUS mode: manages distraction-free focus sessions, locks onto current window or tab, and handles drift controls. Use when user asks to: 'focus for 25', 'thirty minutes on this', 'lock on this tab', 'keep me in this tab', 'this is the tab', 'stay on this tab', 'pause focus', 'resume focus', 'give me ten more', 'snooze', 'excuse', 'be harsh today', or 'stop focus'."
+  },
+  "sentry_monitor": {
+    "params": {
+      "action": "STRING",
+      "target": "STRING",
+      "interval_seconds": "NUMBER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls Sentry MONITOR mode: watches terminal builds, window titles, files/logs, processes, shell commands, or screen regions. Use when user asks to: 'monitor this', 'keep an eye on ...', 'what are you monitoring', 'stop monitoring', 'stop monitoring <target>', 'monitor quieter', or 'monitor louder'."
+  },
+  "show_image": {
+    "params": {
+      "action": "STRING",
+      "query": "STRING",
+      "path": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Show a reference image or picture in the HUD, cycle candidate images, or close the viewer. Use action='search' with query='...' for 'show me a reference image of X' or 'pull up a picture of X'. Use action='next' for 'another one / next'. Use action='prev' for 'previous image'. Use action='close' for 'close the image'. Explicit local file paths stay local."
+  },
+  "show_image_popup": {
+    "params": {
+      "image_path": "STRING"
+    },
+    "required": [
+      "image_path"
+    ],
+    "behavior": null,
+    "scheduling": "WHEN_IDLE",
+    "description": "Show an image popup overlay with a dismiss button. Parameters: image_path (string, path to image file)."
+  },
+  "shutdown_alfred": {
+    "params": {
+      "confirmation": "BOOLEAN"
+    },
+    "required": [
+      "confirmation"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Shuts down the ALFRED assistant application completely. Call this ONLY when the user explicitly gives a direct, unambiguous verbal command to exit, quit, shut down, or close ALFRED (e.g. 'shut down Alfred', 'quit Alfred', 'exit the assistant'). NEVER call this on casual farewells, ambient background speech, song lyrics, music playback, or noise. Do NOT call this when the user asks to sleep, take a nap, or stand down — use go_to_sleep for sleep/standby mode. Requires confirmation=True."
+  },
+  "snippets": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "text": "STRING",
+      "from_clipboard": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Saves texts the user needs often and puts them on the clipboard: 'save my address as...', 'copy my address', 'save what I copied as invoice footer'. Not for passwords. Older clipboard contents are clipboard_manager."
+  },
+  "spotify_control": {
+    "params": {
+      "action": "STRING",
+      "query": "STRING",
+      "search_type": "STRING",
+      "uri": "STRING",
+      "device_id": "STRING",
+      "volume_percent": "INTEGER",
+      "state": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": "WHEN_IDLE",
+    "description": "Controls Spotify Connect playback, search, and queue through the authenticated Web API. It never opens the Spotify desktop app automatically; playback requires an available Connect device. By default, requests to play songs or music target Spotify. Use for: playing songs/tracks/albums/playlists, pause, resume, skip next, skip previous, volume, queue management, closing Spotify, and restoring the default TRON Legacy background score."
+  },
+  "storage_report": {
+    "params": {
+      "folder": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Shows free disk space, the biggest files and exact duplicate files in a folder: 'what is filling my disk', 'find duplicates in Downloads'. Deletes nothing; never delete from its list without the user naming the files."
+  },
+  "streaming_pilot": {
+    "params": {
+      "provider": "STRING",
+      "action": "STRING",
+      "query": "STRING",
+      "title": "STRING",
+      "profile": "STRING",
+      "surface": "STRING",
+      "audio_pref": "STRING"
+    },
+    "required": [
+      "provider",
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Controls streaming providers (Netflix, Crunchyroll) across native desktop apps and browsers. Supports open, search, play, profile selection, skip intro, and playback transport. Strictly respects user preference and readiness gates."
+  },
+  "subscriptions": {
+    "params": {
+      "action": "STRING",
+      "title": "STRING",
+      "amount": "NUMBER",
+      "currency": "STRING",
+      "every": "STRING",
+      "next_payment": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Keeps track of regular payments: subscriptions, rent, insurance, bills ('Netflix is 649 a month', 'what do my subscriptions cost', 'which bills are due'). It only keeps the list; it never pays or cancels anything."
+  },
+  "system_monitor": {
+    "params": {
+      "action": "STRING",
+      "pid": "INTEGER",
+      "pause": "BOOLEAN",
+      "cpu_threshold": "NUMBER",
+      "duration": "NUMBER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Monitors system metrics, process resource anomalies, and network sockets. Allows inspecting high-CPU process streaks (>90% for >10s), tracking outbound sockets, and throttling runaway tasks."
+  },
+  "system_status": {
+    "params": {},
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, uptime, process count, and ALFRED's own CPU and RAM use (alfred_*). Use only when the user asks about computer performance, temperature, memory, or resource usage; never bring these up unasked."
+  },
+  "timer": {
+    "params": {
+      "action": "STRING",
+      "seconds": "NUMBER",
+      "label": "STRING",
+      "all": "BOOLEAN"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Countdown timers (several at once, each with a label) and a stopwatch. Use for 'set a timer for ten minutes', 'pasta timer', 'how long is left'. Use schedule_task for reminders with a message or a clock time."
+  },
+  "travel_time": {
+    "params": {
+      "start": "STRING",
+      "end": "STRING"
+    },
+    "required": [
+      "start",
+      "end"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Road distance and driving time between two places: 'how long to drive from Pune to Goa', 'how far is the airport'. Without live traffic. If the start is not said or known, ask."
+  },
+  "undo": {
+    "params": {
+      "action": "STRING"
+    },
+    "required": [],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Reverse the last change YOU made to this computer — a file you moved, renamed, created or wrote, or a setting you changed such as volume, brightness, dark mode or WiFi. Call this whenever the user says undo, revert, take it back, put it back, cancel that, or tells you that you did the wrong thing, in ANY language. Use action='list' when they ask what can be undone. This only covers your own actions — it is not the Ctrl+Z of whatever application is on screen (that is computer_settings with action 'undo')."
+  },
+  "update_app_icon": {
+    "params": {
+      "icon_name": "STRING"
+    },
+    "required": [
+      "icon_name"
+    ],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Updates and switches the main application's window, taskbar, and chassis icon in realtime. Trigger when user says 'change app icon', 'switch icon to Batman Beyond', 'update icon to Arkham Asylum', 'change chassis badge to white bat', or asks to update the application insignia."
+  },
+  "update_daily_briefing": {
+    "params": {
+      "preferences": "STRING",
+      "city": "STRING",
+      "topics": "ARRAY"
+    },
+    "required": [
+      "preferences"
+    ],
+    "behavior": "BLOCKING",
+    "scheduling": "WHEN_IDLE",
+    "description": "Permanently records and updates the user's daily briefing preferences, topics, or location in long-term memory. DO NOT call this tool when the user only says 'update my daily briefing' without providing the details — first ask them what changes they would like to make. Call this tool once the user specifies what changes, topics, news categories, or location they want in their daily briefing."
+  },
+  "weather_report": {
+    "params": {
+      "city": "STRING"
+    },
+    "required": [
+      "city"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Gives the weather report to user"
+  },
+  "web_search": {
+    "params": {
+      "query": "STRING",
+      "mode": "STRING",
+      "items": "ARRAY",
+      "aspect": "STRING"
+    },
+    "required": [
+      "query"
+    ],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Searches the web. Use for ANY question about current facts, events, prices, or topics — always prefer this over guessing. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items)."
+  },
+  "window_manager": {
+    "params": {
+      "action": "STRING",
+      "window": "STRING",
+      "second_window": "STRING",
+      "width": "INTEGER",
+      "height": "INTEGER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Snap, resize, maximise, minimise, or tile open windows by voice. If no 'window' is given, acts on the currently focused window. Actions: list, snap_left, snap_right, snap_top, snap_bottom, top_left, top_right, bottom_left, bottom_right, fullscreen, minimise, restore, tile, centre."
+  },
+  "world_clock": {
+    "params": {
+      "zones": "ARRAY",
+      "time": "STRING",
+      "date": "STRING",
+      "from_zone": "STRING"
+    },
+    "required": [
+      "zones"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "The current time in other places, or what one time means elsewhere ('what is 6 pm here in London', 'a time that suits Dubai and New York')."
+  },
+  "youtube_video": {
+    "params": {
+      "action": "STRING",
+      "query": "STRING",
+      "save": "BOOLEAN",
+      "region": "STRING",
+      "url": "STRING"
+    },
+    "required": [],
+    "behavior": "NON_BLOCKING",
+    "behavior_was": null,
+    "scheduling": null,
+    "description": "Controls YouTube. Use for: playing videos, summarizing a video's content, getting video info, or showing trending videos."
+  }
+}

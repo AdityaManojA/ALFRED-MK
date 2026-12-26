@@ -98,3 +98,15 @@ ci-requirements.txt
 data/echo_wake_rejects/
 data/echo_requests/
 data/echo_address.txt
+
+# ── Mark XI ───────────────────────────────────────────────────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+*.tmp
+# machine-local state written into the data folder
+data/schedule.json
+data/watchlist.json
+# built by scripts/make_macos_app.py
+*.app/
