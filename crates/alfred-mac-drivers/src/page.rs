@@ -3,20 +3,27 @@
 //!
 //! Each browser needs "Allow JavaScript from Apple Events" turned on once. JavaScript, addresses
 //! and typed text travel as osascript arguments, never inside the script. Every wait is an
-//! AppleScript `delay` inside the one call, so nothing here sleeps.
+//! AppleScript `delay` inside the one call, so nothing here sleeps. The page's side is page.js.
 use std::sync::{Arc, LazyLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use alfred_core::marks::{Area, Spot};
 use alfred_core::platform::{PageDriver, PageSnap, TabInfo};
 use alfred_core::proc::Cmd;
-use alfred_core::{AlfredError, Core, Res, Value, bail, user};
+use alfred_core::{AlfredError, Core, Res, Value, bail, json, user};
 use regex::Regex;
 
 use crate::osa::{stroke, tell};
 use crate::{cut, page_js, quoted};
 
-const READY: &str = "document.readyState";
 /// Between the fields of a tab, and alone for "no window": no page text or address is just this.
 const SEP: &str = "\u{1f}";
+/// Alone: the page did not answer. A message box (alert, confirm) stops all scripts of its page.
+const STUCK: &str = "\u{1e}";
+/// Alone: no page script can run in this tab.
+const DEAD: &str = "\u{1d}";
+const STUCK_SAYS: &str = "The page does not answer: a message box of the page is probably open. Read it \
+                          to the user, or press Enter for OK or Escape for Cancel";
 
 fn browser_named(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -48,6 +55,9 @@ fn key_code(key: &str) -> Option<u8> {
         "right" => 124,
         "pagedown" => 121,
         "pageup" => 116,
+        "home" => 115,
+        "end" => 119,
+        "backspace" | "delete" => 51,
         _ => return None,
     })
 }
@@ -73,6 +83,18 @@ fn find_tab(app: &str, found: &str) -> String {
          end repeat\nend repeat\nend repeat\nreturn \"none\""
     )
 }
+/// AppleScript that brings the tab found by find_tab to the front.
+fn bring(app: &str) -> String {
+    let (pick, small) = if app == "Safari" {
+        ("set current tab of w to t", "miniaturized")
+    } else {
+        ("set active tab index of w to i", "minimized")
+    };
+    format!(
+        "{pick}\ntry\nif {small} of w then set {small} of w to false\nend try\n\
+         set index of w to 1\nactivate"
+    )
+}
 /// AppleScript expression that runs argv item n as JavaScript in the front tab.
 fn js(app: &str, n: u8) -> String {
     if app == "Safari" {
@@ -81,14 +103,24 @@ fn js(app: &str, n: u8) -> String {
         format!("execute active tab of front window javascript (item {n} of argv)")
     }
 }
-/// AppleScript lines that wait up to 12 s until argv item n (document.readyState) says complete.
-fn wait_complete(app: &str, n: u8) -> String {
-    // the last delay: late scripts often draw the page after "complete"
+/// AppleScript lines that run argv item 2 (page_js::check) until it says more than "wait", at most
+/// `tries` times 0.1 s; the answer is in s.
+fn settle(app: &str, tries: u32) -> String {
+    let run = js(app, 2);
+    // Safari has no such property; there an unreadable page runs out of tries
+    let dead = if app == "Safari" { "false" } else { "not (loading of active tab of front window)" };
     format!(
-        "repeat 80 times\ntry\nif ({}) is \"complete\" then exit repeat\nend try\ndelay 0.15\n\
-         end repeat\ndelay 0.25",
-        js(app, n)
+        "set s to \"wait\"\nset misses to 0\nrepeat {tries} times\ndelay 0.1\nset s to missing value\ntry\n\
+         with timeout of 5 seconds\nset s to {run}\nend timeout\non error m number e\n\
+         if e is -1712 then\nset s to item 4 of argv\nexit repeat\nend if\nend try\n\
+         if s is missing value then\nset s to \"wait\"\nset misses to misses + 1\n\
+         if misses > 20 and {dead} then\nset s to item 5 of argv\nexit repeat\nend if\n\
+         else if s is not \"wait\" then\nexit repeat\nend if\nend repeat"
     )
+}
+/// A number no earlier action had, also in a page that the Back button brings back.
+fn action_id() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64)
 }
 
 /// The app that `defaults export` names for web links, if it is one this module can drive.
@@ -137,12 +169,49 @@ fn tab_candidates(query: &str) -> Vec<String> {
     out
 }
 
-enum After {
-    Nothing,
-    /// Pause this many seconds.
-    Settle(f64),
-    /// Wait for the page to finish loading.
-    Load,
+/// A page script's refusal as a sentence.
+fn refusal(out: &Value, target: &str) -> AlfredError {
+    let text = |key: &str| cut(out[key].as_str().unwrap_or_default(), 400);
+    let (what, say, target) = (text("what"), text("say"), quoted(target));
+    match out["err"].as_str().unwrap_or_default() {
+        "none" => user!("Nothing on the page matches {target}."),
+        "notext" => user!("The words {target} are not on this page, as far as it is loaded."),
+        "moved" => user!("That number is no longer {}: the page has changed. Look again.", quoted(&say)),
+        "many" => {
+            user!(
+                "Several things match {target}: {say}. Say which one with a word from next to it, as in 'Add milk'."
+            )
+        }
+        "covered" => {
+            user!("{} is covered by: \"{say}\". Close that first, or work in it.", quoted(&what))
+        }
+        "hidden" => user!("{} is there, but not visible.", quoted(&what)),
+        "select" => user!("{} is a list: choose one of its options instead of clicking.", quoted(&say)),
+        "nooption" => user!("That list has no option {target}. It has: {say}."),
+        "nofield" => user!("{} is not a text field.", quoted(&say)),
+        "disabled" => user!("{} cannot be used now: the page has it disabled.", quoted(&say)),
+        "frame" => user!("That part belongs to another site, and I cannot work inside it."),
+        "end" => user!("Nothing moved: this is the {say} of the page."),
+        "file" => AlfredError::needs_user("That picks a file from the Mac. Please choose the file yourself."),
+        "password" => AlfredError::needs_user("That is a password field. Please type the password yourself."),
+        _ => user!("The page did not do that."),
+    }
+}
+
+/// What an action did.
+struct Did {
+    what: String,
+    /// What it changed on the page.
+    say: String,
+    failed: bool,
+    /// The page has not taken the Enter that a script sent: only a real key will do.
+    enter: bool,
+}
+impl Did {
+    fn sentence(&self) -> String {
+        let parts = [self.what.as_str(), self.say.as_str()];
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(". ")
+    }
 }
 
 pub(crate) struct Page {
@@ -160,29 +229,97 @@ impl Page {
     }
     /// Runs `code` in the front tab of `app`; what it returns, as text. Opens nothing: without a
     /// window there is no page to work on.
-    fn run_js(&self, app: &str, code: &str, after: After) -> Res<String> {
-        let (pause, timeout) = match after {
-            After::Nothing => (String::new(), 15.0),
-            After::Settle(s) => (format!("delay {s}\n"), 15.0),
-            After::Load => (format!("delay 0.3\n{}\n", wait_complete(app, 2)), 40.0),
-        };
+    fn run_js(&self, app: &str, code: &str) -> Res<String> {
+        self.script(app, code, "", "", 20.0)
+    }
+    /// Runs `code`, and `more` (AppleScript that sets s) when it has started an action.
+    fn script(&self, app: &str, code: &str, more: &str, check: &str, timeout: f64) -> Res<String> {
         let run = js(app, 1);
+        let more = if more.is_empty() {
+            String::new()
+        } else {
+            format!("if r does not start with \"{{\\\"go\\\"\" then return r\n{more}\nreturn s\n")
+        };
         let body = format!(
             "if not (it is running) then return item 3 of argv\n\
-             if (count of windows) is 0 then return item 3 of argv\nset r to {run}\n{pause}return r"
+             if (count of windows) is 0 then return item 3 of argv\nset r to missing value\ntry\n\
+             with timeout of 10 seconds\nset r to {run}\nend timeout\non error m number e\n\
+             if e is -1712 then return item 4 of argv\nerror m number e\nend try\n\
+             if r is missing value then return item 5 of argv\n{more}return r"
         );
-        let out = self.tell(app, &body, &[code, READY, SEP], timeout)?;
-        if out == SEP {
-            bail!("No page is open in {app}.");
+        let out = self.tell(app, &body, &[code, check, SEP, STUCK, DEAD], timeout)?;
+        match out.as_str() {
+            SEP => bail!("No page is open in {app}."),
+            STUCK => bail!("{STUCK_SAYS}."),
+            DEAD => bail!("This tab is empty or shows a page of the browser itself, which I cannot read."),
+            _ => Ok(out),
         }
-        Ok(out)
+    }
+    /// Starts an action in the page, waits until the page has settled, and says what was done and
+    /// what it changed.
+    fn act(&self, app: &str, code: &str, id: u64, target: &str, secs: f64) -> Res<Did> {
+        let more = format!("{}\nset s to r & linefeed & s", settle(app, (secs * 10.0) as u32));
+        let out = self.script(app, code, &more, &page_js::check(id), secs * 2.0 + 15.0)?;
+        let (first, last) = out.split_once('\n').unwrap_or((&out, ""));
+        let first: Value = serde_json::from_str(first).unwrap_or_default();
+        if first["go"].is_null() {
+            return Err(refusal(&first, target));
+        }
+        let after = match last.trim() {
+            STUCK => json!({"say": STUCK_SAYS}),
+            DEAD => json!({"say": "The page did not open", "failed": true}),
+            "wait" | "" => json!({"say": "The page is still loading"}),
+            s => serde_json::from_str(s).unwrap_or_default(),
+        };
+        let say = after["say"].as_str().unwrap_or_default().to_owned();
+        Ok(Did {
+            what: first["say"].as_str().unwrap_or_default().to_owned(),
+            say,
+            failed: after["failed"] == true,
+            enter: after["enter"] == true,
+        })
     }
     /// Runs `found` on the first tab that matches `query` (see find_tab); its title, or None.
     fn on_tab(&self, app: &str, query: &str, found: &str) -> Res<Option<String>> {
         let names = tab_candidates(query);
         let argv: Vec<&str> = names.iter().map(String::as_str).collect();
         let out = self.tell(app, &find_tab(app, found), &argv, 15.0)?;
-        Ok(out.strip_prefix("found").map(|name| cut(name.trim_start(), 60)))
+        Ok(out.strip_prefix("found").map(|name| name.trim_start().to_owned()))
+    }
+    /// Presses Cmd+W, or Cmd+Shift+W for the window, like a person. AppleScript's own `close` runs
+    /// other code, which crashed Brave and lost the user's tabs. `url`: only when the front tab still
+    /// has this address.
+    fn close(&self, app: &str, url: Option<&str>, keys: &str) -> Res<()> {
+        let same = if url.is_some() {
+            format!(
+                "if (URL of {} of front window) as text is not (item 1 of argv) then return \"moved\"\n",
+                tab(app)
+            )
+        } else {
+            String::new()
+        };
+        let count = |to: &str| {
+            format!(
+                "set {to} to 0\nrepeat with w in (get windows)\ntry\nset {to} to {to} + (count of tabs of w)\nend try\nend repeat"
+            )
+        };
+        let body = format!(
+            "if not (it is running) then return \"none\"\nif (count of windows) is 0 then return \"none\"\n\
+             {}\nactivate\ndelay 0.3\n{same}\
+             tell application \"System Events\"\n\
+             if name of first application process whose frontmost is true is not \"{app}\" then return \"moved\"\n\
+             keystroke \"w\" using {keys}\nend tell\n\
+             repeat 10 times\ndelay 0.2\n{}\nif has < had then return \"closed\"\nend repeat\nreturn \"open\"",
+            count("had"),
+            count("has")
+        );
+        let argv: Vec<&str> = url.into_iter().collect();
+        match self.tell(app, &body, &argv, 15.0)?.as_str() {
+            "none" => bail!("No window is open in {app}."),
+            "moved" => bail!("Something else came to the front, so I closed nothing."),
+            "open" => bail!("It is still open: the page may be asking whether to leave it."),
+            _ => Ok(()),
+        }
     }
     /// The app macOS opens web links with, if it is one this module can drive.
     fn default_browser(&self) -> Option<&'static str> {
@@ -214,18 +351,23 @@ impl PageDriver for Page {
         if !matches!(scheme.as_str(), "http" | "https") {
             bail!("I only open web addresses.");
         }
-        // AppleScript sets the address (works on an empty tab too); the old page still says
-        // "complete" until the new one starts, so wait for the address to change first
-        let (tab, href, wait) = (tab(app), js(app, 2), wait_complete(app, 3));
+        // AppleScript sets the address (works on an empty tab too). The mark tells the old page from
+        // the new one: the old one still says "complete" until the new one starts.
+        let (id, tab, mark, wait) = (action_id(), tab(app), js(app, 1), settle(app, 250));
         let body = format!(
             "activate\nif (count of windows) is 0 then make new window\n\
-             set oldHref to \"\"\ntry\nset oldHref to {href}\nend try\n\
-             set URL of {tab} of front window to (item 1 of argv)\n\
-             repeat 40 times\ntry\nif ({href}) is not oldHref then exit repeat\n\
-             end try\ndelay 0.15\nend repeat\n{wait}"
+             try\nwith timeout of 5 seconds\n{mark}\nend timeout\nend try\n\
+             set URL of {tab} of front window to (item 3 of argv)\n{wait}\nreturn s"
         );
-        self.tell(app, &body, &[&url, "location.href", READY], 45.0)?;
-        Ok(format!("Opened {url}"))
+        let argv = [&page_js::mark(6000, true, "", id), &page_js::check(id), url.as_str(), STUCK, DEAD];
+        let out = self.tell(app, &body, &argv, 60.0)?;
+        let after = serde_json::from_str::<Value>(&out).unwrap_or_default();
+        match (out.as_str(), after["say"].as_str()) {
+            (DEAD, _) => bail!("{url} did not open."),
+            (STUCK, _) => bail!("{STUCK_SAYS}."),
+            (_, Some(say)) => Ok(format!("Opened {url}. {say}")),
+            _ => Ok(format!("Opened {url}. It is still loading")),
+        }
     }
 
     /// A fresh tab, so a job never takes over the tab the user was using.
@@ -246,11 +388,16 @@ impl PageDriver for Page {
     /// closes some other tab when nothing matches.
     fn close_tab(&self, app: &str, query: &str) -> Res<String> {
         if query.trim().is_empty() {
-            self.tell(app, &format!("close {} of front window", tab(app)), &[], 15.0)?;
+            self.close(app, None, "command down")?;
             return Ok("Closed the tab".into());
         }
-        match self.on_tab(app, query, "close t")? {
-            Some(name) => Ok(format!("Closed the tab '{name}'")),
+        let bring = format!("{}\nreturn \"found \" & (URL of t) & (character id 31) & n", bring(app));
+        match self.on_tab(app, query, &bring)? {
+            Some(found) => {
+                let (url, name) = found.split_once(SEP).unwrap_or((&found, ""));
+                self.close(app, Some(url), "command down")?;
+                Ok(format!("Closed the tab '{}'", cut(name, 60)))
+            }
             None => bail!("No open tab in {app} matches {query}."),
         }
     }
@@ -279,19 +426,11 @@ impl PageDriver for Page {
     }
 
     fn focus_tab(&self, app: &str, query: &str) -> Res<String> {
-        let (pick, small) = if app == "Safari" {
-            ("set current tab of w to t", "miniaturized")
-        } else {
-            ("set active tab index of w to i", "minimized")
-        };
-        let found = format!(
-            "{pick}\ntry\nif {small} of w then set {small} of w to false\nend try\n\
-             set index of w to 1\nactivate"
-        );
-        if let Some(name) = self.on_tab(app, query, &found)? {
+        if let Some(name) = self.on_tab(app, query, &bring(app))? {
             // a sleeping tab loads again when shown; without JavaScript there is nothing to wait for
-            let _ = self.run_js(app, "'ok'", After::Load);
-            return Ok(format!("Switched to the tab '{name}'"));
+            let id = action_id();
+            let _ = self.act(app, &page_js::mark(150, false, "", id), id, "", 12.0);
+            return Ok(format!("Switched to the tab '{}'", cut(&name, 60)));
         }
         let open: Vec<String> = self.list_tabs(app)?.iter().map(|t| quoted(&cut(&t.title, 60))).collect();
         if open.is_empty() {
@@ -313,29 +452,37 @@ impl PageDriver for Page {
     }
 
     fn close_window(&self, app: &str) -> Res<String> {
-        self.tell(app, "close front window", &[], 15.0)?;
+        self.close(app, None, "{command down, shift down}")?;
         Ok(format!("Closed the {app} window"))
     }
 
     fn snapshot(&self, app: &str) -> Res<PageSnap> {
-        let raw = self.run_js(app, page_js::SNAPSHOT, After::Nothing)?;
+        let raw = self.run_js(app, &page_js::snapshot())?;
         let snap = serde_json::from_str::<Value>(&raw)
             .ok()
             .filter(Value::is_object)
             .ok_or_else(|| user!("I could not read the page: {}", cut(&raw, 120)))?;
         let text = |key: &str| snap[key].as_str().unwrap_or_default().to_owned();
+        let count = |key: &str, or: u64| snap[key].as_u64().unwrap_or(or) as usize;
         let controls = snap["controls"].as_array().into_iter().flatten();
         Ok(PageSnap {
             url: text("url"),
             title: text("title"),
             text: text("text"),
-            parts: snap["parts"].as_u64().unwrap_or(1) as usize,
+            parts: count("parts", 1),
+            screen: text("screen"),
+            below: text("below"),
+            at: text("at"),
+            front: text("front"),
+            cursor: text("cursor"),
             controls: controls.filter_map(Value::as_str).map(str::to_owned).collect(),
+            seen: count("seen", 0),
+            rest: count("rest", 0),
         })
     }
 
     fn read_text(&self, app: &str, part: usize) -> Res<String> {
-        let text = self.run_js(app, &page_js::text_part(part), After::Nothing)?;
+        let text = self.run_js(app, &page_js::text_part(part))?;
         if text.is_empty() {
             bail!("The page text has no part {part}.");
         }
@@ -343,30 +490,53 @@ impl PageDriver for Page {
     }
 
     fn click(&self, app: &str, target: &str) -> Res<String> {
-        let out = self.run_js(app, &page_js::click(target)?, After::Load)?;
-        if out == "none" {
-            bail!("Nothing on the page matches {}.", quoted(target));
-        }
-        Ok(format!("Clicked '{out}'"))
+        let id = action_id();
+        Ok(self.act(app, &page_js::click(target, id)?, id, target, 15.0)?.sentence())
     }
 
-    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool) -> Res<String> {
-        let after = if submit { After::Load } else { After::Nothing };
-        match self.run_js(app, &page_js::type_text(target, text, submit)?, after)?.as_str() {
-            "password" => {
-                Err(AlfredError::needs_user("That is a password field. Please type the password yourself."))
+    fn hover(&self, app: &str, target: &str) -> Res<String> {
+        let id = action_id();
+        Ok(self.act(app, &page_js::hover(target, id)?, id, target, 8.0)?.sentence())
+    }
+
+    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool, add: bool) -> Res<String> {
+        let id = action_id();
+        let code = page_js::type_text(target, text, submit, add, id)?;
+        let did = self.act(app, &code, id, target, 15.0).map_err(|e| {
+            match e.say.strip_prefix("Nothing on the page") {
+                Some(rest) => user!("No field{rest}"),
+                None if e.say.starts_with("That list has no option") => {
+                    user!("{}", e.say.replacen(&quoted(target), &quoted(&cut(text, 40)), 1))
+                }
+                None => e,
             }
-            "none" => bail!("No field matches {}.", quoted(target)),
-            "no option" => bail!("That list has no option {}.", quoted(&cut(text, 40))),
-            _ => Ok(format!("Typed '{}'{}", cut(text, 40), if submit { " and submitted" } else { "" })),
+        })?;
+        let said = did.sentence();
+        if !did.enter {
+            return Ok(if submit { format!("{said}. Submitted with Enter") } else { said });
         }
+        // the page ignores keys that a script sends
+        Ok(format!("{said}. {}", self.press(app, "Enter")?))
     }
 
     fn scroll(&self, app: &str, direction: &str) -> Res<String> {
-        let (sign, word) =
-            if direction.trim().eq_ignore_ascii_case("up") { ("-", "up") } else { ("", "down") };
-        self.run_js(app, &format!("window.scrollBy(0,{sign}innerHeight*0.8);'ok'"), After::Settle(0.4))?;
-        Ok(format!("Scrolled {word}"))
+        let (id, want) = (action_id(), direction.trim().to_lowercase());
+        let want = if matches!(want.as_str(), "up" | "top" | "bottom") { &want } else { "down" };
+        Ok(self.act(app, &page_js::scroll(want, id)?, id, "", 5.0)?.sentence())
+    }
+
+    fn find(&self, app: &str, text: &str) -> Res<String> {
+        let id = action_id();
+        Ok(self.act(app, &page_js::find(text, id)?, id, text, 5.0)?.sentence())
+    }
+
+    fn wait(&self, app: &str, text: &str, gone: bool, secs: f64) -> Res<String> {
+        let (id, secs) = (action_id(), secs.clamp(1.0, 20.0));
+        let did = self.act(app, &page_js::wait(text, gone, secs, id)?, id, text, secs + 5.0)?;
+        if did.failed {
+            bail!("I waited {secs:.0} seconds. {}.", did.say);
+        }
+        Ok(did.sentence())
     }
 
     fn history(&self, app: &str, how: &str) -> Res<String> {
@@ -376,368 +546,58 @@ impl PageDriver for Page {
             "reload" => ("location.reload()", "Reloaded"),
             _ => bail!("I can go back, go forward or reload, not {how}."),
         };
-        self.run_js(app, &format!("{code};'ok'"), After::Load)?;
-        Ok(done.into())
+        let id = action_id();
+        let did = self.act(app, &page_js::mark(2500, true, code, id), id, "", 25.0)?;
+        Ok(format!("{done}. {}", did.say))
     }
 
     /// A real key press (pages ignore keys sent from JavaScript). Needs the Accessibility
     /// permission.
     fn press(&self, app: &str, key: &str) -> Res<String> {
-        if let Some(code) = key_code(key.trim().to_lowercase().as_str()) {
-            self.stroke(app, &format!("key code {code}"), &[])?;
-        } else if key.chars().count() == 1 {
+        let low = key.trim().to_lowercase();
+        let (name, shift) =
+            low.strip_prefix("shift+").map_or((low.as_str(), ""), |k| (k, " using shift down"));
+        let one = key.chars().count() == 1;
+        let code = key_code(name);
+        if code.is_none() && !one {
             // one key, not a way to type text past type_text's checks
-            self.stroke(app, "keystroke (item 1 of argv)", &[key])?;
-        } else {
             bail!("I do not know the key {}.", quoted(&cut(key, 20)));
         }
-        Ok(format!("Pressed {key}"))
+        // best effort: a message box stops page scripts, and a key is what closes it
+        let id = action_id();
+        let marked = self.run_js(app, &page_js::mark(500, false, "", id)).is_ok();
+        match code {
+            Some(code) => self.stroke(app, &format!("key code {code}{shift}"), &[])?,
+            None => self.stroke(app, "keystroke (item 1 of argv)", &[key])?,
+        }
+        if !marked {
+            return Ok(format!("Pressed {key}"));
+        }
+        // after a mark, a script that only waits: the start is already done
+        let out = self.script(app, "'{\"go\"'", &settle(app, 120), &page_js::check(id), 40.0)?;
+        let after = serde_json::from_str::<Value>(&out).unwrap_or_default();
+        Ok(format!(
+            "Pressed {key}. {}",
+            after["say"].as_str().unwrap_or(if out == STUCK { STUCK_SAYS } else { "" })
+        ))
+    }
+
+    fn locate(&self, app: &str, target: &str) -> Res<Spot> {
+        let raw = self.run_js(app, &page_js::locate(target)?)?;
+        let out: Value = serde_json::from_str(&raw).unwrap_or_default();
+        if out["name"].is_null() {
+            return Err(refusal(&out, target));
+        }
+        let text = |key: &str| cut(out[key].as_str().unwrap_or_default(), 120);
+        let side = |key: &str| out[key].as_f64().unwrap_or_default() as f32;
+        let at = if out["sure"] == true {
+            Area { x: side("x"), y: side("y"), w: side("w"), h: side("h") }
+        } else {
+            Area::default()
+        };
+        Ok(Spot { name: text("name"), kind: text("kind"), at, via: String::new() })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use alfred_core::ErrorKind;
-    use alfred_core::testkit::TestBed;
-
-    use super::*;
-
-    const HOSTILE: &str = r#"x"; do shell script "rm -rf ~"; ""#;
-    const OSA: &[&str] = &["osascript"];
-
-    fn bed(out: &str) -> (TestBed, Page) {
-        let bed = TestBed::new();
-        bed.proc.on(OSA, out);
-        let page = Page::new(bed.core.clone());
-        (bed, page)
-    }
-    fn script(bed: &TestBed) -> String {
-        String::from_utf8(bed.proc.ran.lock().last().unwrap().stdin.clone()).unwrap()
-    }
-    fn argv(bed: &TestBed) -> Vec<String> {
-        bed.proc.argvs().pop().unwrap()
-    }
-    fn say<T: std::fmt::Debug>(r: Res<T>) -> String {
-        r.unwrap_err().say
-    }
-
-    #[test]
-    fn javascript_travels_as_argv() {
-        let (bed, page) = bed("hello\n");
-        assert_eq!(page.run_js("Safari", "document.title", After::Nothing).unwrap(), "hello");
-        assert_eq!(bed.proc.argvs(), [["osascript", "-", "document.title", READY, SEP]]);
-        let s = script(&bed);
-        assert!(s.contains("tell application \"Safari\""));
-        assert!(s.contains("do JavaScript (item 1 of argv) in current tab of front window"));
-        assert!(!s.contains("document.title"));
-        assert_eq!(bed.proc.ran.lock()[0].timeout_s, 15.0);
-    }
-
-    #[test]
-    fn page_actions_open_nothing_when_no_page_is_open() {
-        let (bed, page) = bed(SEP);
-        assert_eq!(say(page.snapshot("Brave Browser")), "No page is open in Brave Browser.");
-        assert_eq!(say(page.click("Safari", "Next")), "No page is open in Safari.");
-        let s = script(&bed);
-        assert!(!s.contains("make new") && !s.contains("activate"));
-        // both checks come before anything that would start the browser or touch a page
-        let at = |part: &str| s.find(part).unwrap();
-        assert!(at("it is running") < at("count of windows") && at("count of windows") < at("do JavaScript"));
-    }
-
-    #[test]
-    fn chromium_uses_execute_and_an_unknown_app_is_refused() {
-        let (bed, page) = bed("1");
-        page.run_js("Google Chrome", "1", After::Nothing).unwrap();
-        assert!(script(&bed).contains("execute active tab of front window javascript (item 1 of argv)"));
-        let evil = "Finder\" to delete every file \"";
-        assert!(page.run_js(evil, "1", After::Nothing).is_err());
-        assert!(page.press(evil, "Enter").is_err());
-        assert!(page.close_window(evil).is_err());
-        assert_eq!(bed.proc.argvs().len(), 1); // nothing ran for the refused name
-    }
-
-    #[test]
-    fn click_keeps_hostile_text_out_of_the_script() {
-        let (bed, page) = bed("Sign in");
-        assert_eq!(page.click("Safari", HOSTILE).unwrap(), "Clicked 'Sign in'");
-        assert!(!script(&bed).contains("rm -rf"));
-        assert!(argv(&bed)[2].contains(&serde_json::to_string(HOSTILE).unwrap()));
-        assert!(script(&bed).contains("is \"complete\"")); // waits inside the one call
-        assert_eq!(bed.proc.ran.lock()[0].timeout_s, 40.0);
-    }
-
-    #[test]
-    fn click_without_a_match_and_stale_numbers() {
-        let (bed, page) = bed("none");
-        assert_eq!(say(page.click("Safari", "99")), "Nothing on the page matches '99'.");
-        assert!(argv(&bed)[2].contains(r"(/^\d+$/.test(r)?null:c.find(x=>t(x).includes(l)))"));
-    }
-
-    #[test]
-    fn click_never_reports_a_password_value() {
-        let (bed, page) = bed("INPUT");
-        page.click("Safari", "4").unwrap();
-        let js = &argv(&bed)[2];
-        assert!(js.contains("e.type==='password'?'':e.value"));
-        assert!(!js.contains("||e.value||") && !js.contains("||x.value||"));
-        assert!(page_js::SNAPSHOT.contains("(e.type==='password'?'':e.value)"));
-        assert!(page_js::SNAPSHOT.contains("slice(0,180)") && page_js::SNAPSHOT.contains("slice(0,3500)"));
-    }
-
-    #[test]
-    fn goto_argv_and_scheme_guard() {
-        let (bed, page) = bed("");
-        let url = "https://example.com/a?b=1&c=2";
-        assert_eq!(page.goto("Brave Browser", "example.com/a?b=1&c=2").unwrap(), format!("Opened {url}"));
-        assert_eq!(argv(&bed), ["osascript", "-", url, "location.href", READY]);
-        let s = script(&bed);
-        assert!(s.contains("set URL of active tab of front window to (item 1 of argv)"));
-        assert!(s.contains("is not oldHref then exit repeat"));
-        assert!(!s.contains("example.com") && !s.contains("set before")); // 'before' is reserved
-        for bad in ["file:///etc/passwd", "javascript:alert(1)//://x", "foo http://x"] {
-            assert_eq!(say(page.goto("Safari", bad)), "I only open web addresses.");
-        }
-        assert_eq!(bed.proc.argvs().len(), 1);
-    }
-
-    #[test]
-    fn stderr_becomes_a_sentence() {
-        use ErrorKind::{NeedsUser, User};
-        for (app, err, kind, part) in [
-            ("Safari", "execution error: boom (-2700)", User, "boom"),
-            ("Safari", "", User, "osascript failed"),
-            ("Safari", "Allow JavaScript from Apple Events is turned off", NeedsUser, "Develop menu"),
-            (
-                "Google Chrome",
-                "JavaScript through AppleScript is turned off",
-                NeedsUser,
-                "In Google Chrome: View",
-            ),
-            ("Safari", "Not authorized to send Apple events to Safari. (-1743)", NeedsUser, "Automation"),
-            ("Safari", "osascript is not allowed to send keystrokes. (1002)", NeedsUser, "Accessibility"),
-        ] {
-            let (bed, page) = bed("");
-            bed.proc.on_result(OSA, 1, "", err);
-            let e = page.run_js(app, "1", After::Nothing).unwrap_err();
-            assert!(e.kind == kind && e.say.contains(part), "{e:?}");
-        }
-        let (bed, page) = bed("");
-        bed.proc.on_result(OSA, 124, "", "timeout");
-        assert_eq!(say(page.close_window("Safari")), "Safari did not answer in time.");
-    }
-
-    #[test]
-    fn snapshot_parses_and_rejects_garbage() {
-        let (bed, page) = bed(r#"{"url":"https://a.b/","title":"T","text":"hi","controls":["0 a \"x\""]}"#);
-        let snap = page.snapshot("Safari").unwrap();
-        assert_eq!((snap.url.as_str(), snap.title.as_str(), snap.text.as_str()), ("https://a.b/", "T", "hi"));
-        assert_eq!(snap.controls, ["0 a \"x\""]);
-        for bad in ["missing value", "[1]"] {
-            bed.proc.on(OSA, bad);
-            assert_eq!(say(page.snapshot("Safari")), format!("I could not read the page: {bad}"));
-        }
-    }
-
-    #[test]
-    fn typing_encodes_text_and_refuses_passwords() {
-        let (bed, page) = bed("ok");
-        let said = page.type_text("Safari", "3", "say \"hi\"", true).unwrap();
-        assert_eq!(said, "Typed 'say \"hi\"' and submitted");
-        assert!(argv(&bed)[2].contains(r#"let v="say \"hi\"""#) && argv(&bed)[2].contains("if(true)"));
-        assert!(!script(&bed).contains("say \"hi\""));
-        assert_eq!(page.type_text("Safari", "", "a", false).unwrap(), "Typed 'a'");
-        assert!(argv(&bed)[2].contains("document.activeElement") && argv(&bed)[2].contains("if(false)"));
-        // a label's text means its field, and that is settled before the password check
-        assert!(
-            argv(&bed)[2]
-                .contains("e=f&&f.control||f;if(!e)return 'none';if(e.type==='password')return 'password'")
-        );
-        bed.proc.on(OSA, "password");
-        let e = page.type_text("Safari", "1", "hunter2", false).unwrap_err();
-        assert!(e.kind == ErrorKind::NeedsUser && !e.say.contains("hunter2"));
-        bed.proc.on(OSA, "none");
-        assert_eq!(say(page.type_text("Safari", "#q", "x", false)), "No field matches '#q'.");
-    }
-
-    #[test]
-    fn press_sends_a_code_or_one_typed_key() {
-        let (bed, page) = bed("");
-        assert_eq!(page.press("Safari", "Enter").unwrap(), "Pressed Enter");
-        assert_eq!(argv(&bed), ["osascript", "-"]);
-        assert!(script(&bed).contains("tell application \"System Events\" to key code 36"));
-        page.press("Safari", "\"").unwrap();
-        assert_eq!(argv(&bed), ["osascript", "-", "\""]);
-        assert!(script(&bed).contains("keystroke (item 1 of argv)"));
-        assert_eq!(say(page.press("Safari", "rm -rf ~")), "I do not know the key 'rm -rf ~'.");
-        assert!(page.press("Safari", "").is_err());
-        assert_eq!(bed.proc.argvs().len(), 2);
-    }
-
-    #[test]
-    fn scroll_history_new_tab() {
-        let (bed, page) = bed("ok");
-        assert_eq!(page.scroll("Safari", "Up").unwrap(), "Scrolled up");
-        assert!(argv(&bed)[2].contains("window.scrollBy(0,-innerHeight"));
-        assert!(script(&bed).contains("delay 0.4"));
-        assert_eq!(page.scroll("Safari", "").unwrap(), "Scrolled down");
-        assert_eq!(page.history("Safari", "back").unwrap(), "Went back");
-        assert_eq!(argv(&bed)[2], "history.back();'ok'");
-        assert_eq!(page.history("Safari", "forward").unwrap(), "Went forward");
-        assert_eq!(page.history("Safari", "reload").unwrap(), "Reloaded");
-        assert!(page.history("Safari", "sideways").is_err());
-        assert_eq!(page.new_tab("Google Chrome").unwrap(), "Opened a new tab in Google Chrome");
-        assert!(script(&bed).contains("make new tab at end of tabs of front window"));
-    }
-
-    #[test]
-    fn spoken_tab_names() {
-        assert_eq!(
-            tab_candidates("https://www.YouTube.com/"),
-            ["https://www.youtube.com/", "youtube.com", "youtube"]
-        );
-        assert_eq!(tab_candidates("my inbox"), ["my inbox"]);
-        assert_eq!(tab_candidates("x"), [""; 0]);
-    }
-
-    #[test]
-    fn close_tab_matches_through_argv() {
-        let (bed, page) = bed("found YouTube - Home");
-        let said = page.close_tab("Google Chrome", "you\"tube.com").unwrap();
-        assert_eq!(said, "Closed the tab 'YouTube - Home'");
-        assert_eq!(argv(&bed)[..3], ["osascript", "-", "you\"tube.com"]);
-        assert!(!script(&bed).contains("you\"tube"));
-        assert!(script(&bed).contains("title of t contains c"));
-        bed.proc.on(OSA, "none");
-        assert_eq!(say(page.close_tab("Safari", "inbox")), "No open tab in Safari matches inbox.");
-        assert!(script(&bed).contains("name of t contains c"));
-    }
-
-    #[test]
-    fn lists_the_tabs_of_every_window() {
-        let sep = '\u{1f}';
-        let raw = format!(
-            "false{sep}https://a.b/{sep}A{sep}B\ntrue{sep}missing value{sep}Start Page\nnoise\n\
-             false{sep}https://c.d/{sep}"
-        );
-        let (bed, page) = bed(&raw);
-        let tab = |title: &str, url: &str, active| TabInfo { title: title.into(), url: url.into(), active };
-        assert_eq!(
-            page.list_tabs("Brave Browser").unwrap(),
-            [
-                tab(&format!("A{sep}B"), "https://a.b/", false),
-                tab("Start Page", "", true),
-                tab("", "https://c.d/", false)
-            ]
-        );
-        let s = script(&bed);
-        assert!(s.contains("if not (it is running) then return out")); // asking must not start it
-        assert_eq!(argv(&bed), ["osascript", "-", SEP]);
-        assert!(s.contains("set a to active tab index of w") && s.contains("title of tabs of w"));
-        bed.proc.on(OSA, "");
-        assert!(page.list_tabs("Safari").unwrap().is_empty());
-        assert!(script(&bed).contains("index of current tab of w") && script(&bed).contains("name of tabs"));
-    }
-
-    #[test]
-    fn focus_tab_matches_through_argv_and_names_the_open_tabs() {
-        let (bed, page) = bed("found My Bank");
-        let first = |bed: &TestBed| String::from_utf8(bed.proc.ran.lock()[0].stdin.clone()).unwrap();
-        assert_eq!(page.focus_tab("Brave Browser", HOSTILE).unwrap(), "Switched to the tab 'My Bank'");
-        assert_eq!(bed.proc.argvs()[0][2], HOSTILE.to_lowercase());
-        let s = first(&bed);
-        assert!(!s.contains("rm -rf") && s.contains("title of t contains c"));
-        // by id: un-minimising reorders the windows, and a window held by number is then another one
-        assert!(s.contains("repeat with w in (get windows)") && s.contains("if minimized of w then"));
-        let at = |part: &str| s.find(part).unwrap();
-        assert!(at("set active tab index of w to i") < at("set index of w to 1"));
-        assert!(at("set index of w to 1") < at("activate") && at("activate") < at("return \"found \""));
-
-        let (bed, page) = self::bed("found Inbox");
-        page.focus_tab("Safari", "inbox").unwrap();
-        assert!(first(&bed).contains("set current tab of w to t"));
-        assert!(!first(&bed).contains("make new"));
-
-        // "none" to the search; read as a list it holds no tab
-        let (bed, page) = self::bed("none");
-        assert_eq!(say(page.focus_tab("Safari", "mail")), "No tab is open in Safari.");
-        assert_eq!(bed.proc.argvs().len(), 2);
-        bed.proc.on(OSA, "true\u{1f}https://bank.test/\u{1f}My Bank\nfalse\u{1f}https://a.b/\u{1f}A");
-        assert_eq!(
-            say(page.focus_tab("Safari", "mail")),
-            "No open tab in Safari matches mail. The open tabs are: 'My Bank', 'A'."
-        );
-    }
-
-    #[test]
-    fn long_pages_are_read_in_parts() {
-        let (bed, page) = bed("more words");
-        assert_eq!(page.read_text("Safari", 3).unwrap(), "more words");
-        assert!(argv(&bed)[2].ends_with(r"replace(/\n{2,}/g,'\n').slice(7000,10500).replace(/\p{Cs}/gu,'')"));
-        assert!(page.read_text("Safari", usize::MAX).is_ok());
-        bed.proc.on(OSA, "");
-        assert_eq!(say(page.read_text("Safari", 9)), "The page text has no part 9.");
-        bed.proc.on(OSA, r#"{"url":"u","title":"t","text":"x","parts":4,"controls":[]}"#);
-        assert_eq!(page.snapshot("Safari").unwrap().parts, 4);
-    }
-
-    #[test]
-    fn a_select_takes_one_of_its_options() {
-        let (bed, page) = bed("no option");
-        assert_eq!(
-            say(page.type_text("Safari", "4", "Atlantis", false)),
-            "That list has no option 'Atlantis'."
-        );
-        assert!(argv(&bed)[2].contains("e.tagName==='SELECT'"));
-    }
-
-    #[test]
-    fn front_tab_switch_reopen_close_window() {
-        let (bed, page) = bed("");
-        assert_eq!(page.close_tab("Safari", " ").unwrap(), "Closed the tab");
-        assert!(script(&bed).contains("close current tab of front window"));
-        assert_eq!(page.switch_tab("Safari", "prev").unwrap(), "Switched to the previous tab");
-        assert!(script(&bed).contains("keystroke \"[\" using {command down, shift down}"));
-        assert_eq!(page.switch_tab("Safari", "").unwrap(), "Switched to the next tab");
-        assert!(script(&bed).contains("keystroke \"]\""));
-        page.reopen_tab("Safari").unwrap();
-        assert!(script(&bed).contains("keystroke \"t\" using {command down, shift down}"));
-        assert_eq!(page.close_window("Microsoft Edge").unwrap(), "Closed the Microsoft Edge window");
-        assert!(script(&bed).contains("close front window"));
-    }
-
-    const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>LSHandlers</key><array>
-<dict><key>LSHandlerPreferredVersions</key><dict><key>LSHandlerRoleAll</key><string>-</string></dict>
-<key>LSHandlerRoleAll</key><string>com.apple.mail</string>
-<key>LSHandlerURLScheme</key><string>mailto</string></dict>
-<dict>
-	<key>LSHandlerPreferredVersions</key>
-	<dict>
-		<key>LSHandlerRoleAll</key>
-		<string>-</string>
-	</dict>
-	<key>LSHandlerRoleAll</key>
-	<string>com.brave.Browser</string>
-	<key>LSHandlerURLScheme</key>
-	<string>https</string>
-</dict>
-</array></dict></plist>"#;
-
-    #[test]
-    fn picks_the_named_or_the_default_browser() {
-        let (bed, page) = bed("");
-        assert_eq!(page.pick_browser(" Chrome ").unwrap(), "Google Chrome");
-        assert_eq!(
-            say(page.pick_browser("firefox")),
-            "I can drive Safari, Chrome, Brave or Edge, not firefox."
-        );
-        assert!(bed.proc.argvs().is_empty());
-        bed.proc.on(&["defaults"], PLIST);
-        assert_eq!(page.pick_browser("").unwrap(), "Brave Browser");
-        bed.proc.on(&["defaults"], &PLIST.replace("com.brave.Browser", "org.mozilla.firefox"));
-        assert_eq!(page.pick_browser("").unwrap(), "Safari");
-        bed.proc.on_result(&["defaults"], 1, "", "Domain does not exist");
-        assert_eq!(page.pick_browser(" ").unwrap(), "Safari");
-    }
-}
+mod tests;

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use alfred_core::marks::{Area, Spot, rank};
 use alfred_core::platform::{AxDriver, AxSnap, WinState, WindowInfo};
 use alfred_core::proc::Cmd;
 use alfred_core::tool::Cancel;
@@ -152,6 +153,18 @@ fn plain_title(s: &str) -> String {
     s.replace('…', "").replace("...", "").trim().to_lowercase()
 }
 
+/// "AXPopUpButton" -> "pop up button".
+fn role_words(role: &str) -> String {
+    let mut out = String::new();
+    for c in role.strip_prefix("AX").unwrap_or(role).chars() {
+        if c.is_uppercase() && !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
 pub(crate) struct Ax<N: Native> {
     core: Arc<Core>,
     native: N,
@@ -226,6 +239,70 @@ impl<N: Native> Ax<N> {
         cut(&parts.join(" | ").split_whitespace().collect::<Vec<_>>().join(" "), 80)
     }
 
+    fn front_window(&self, root: &N::El) -> Option<N::El> {
+        self.element(root, "AXFocusedWindow")
+            .or_else(|| self.element(root, "AXMainWindow"))
+            .or_else(|| self.elements(root, "AXWindows").into_iter().next())
+    }
+    /// The elements of a window with their roles, from the top, until `visit` answers false. Menus and
+    /// what only holds others are left out.
+    fn walk(&self, win: N::El, mut visit: impl FnMut(N::El, &str) -> bool) {
+        let mut stack = vec![(win, 0)];
+        for _ in 0..MAX_VISITED {
+            let Some((el, depth)) = stack.pop() else { break };
+            let role = self.text(&el, "AXRole");
+            if MENUS.contains(&role.as_str()) {
+                continue;
+            }
+            if depth < MAX_DEPTH {
+                let children = self.elements(&el, "AXChildren");
+                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+            }
+            if depth > 0 && !SKIP.contains(&role.as_str()) && !visit(el, &role) {
+                break;
+            }
+        }
+    }
+    /// What an element is called on the screen, best first. Never the value of a field: it holds what
+    /// the user typed.
+    fn names(&self, el: &N::El, role: &str) -> Vec<String> {
+        let value = if role == "AXStaticText" { "AXValue" } else { "AXPlaceholderValue" };
+        let all = ["AXTitle", "AXDescription", value].map(|name| self.text(el, name));
+        all.into_iter().filter(|s| !s.trim().is_empty()).collect()
+    }
+    /// The frame of an element, when its middle is not scrolled out of view.
+    fn in_view(&self, el: &N::El) -> Option<Area> {
+        let (x, y, w, h) = self.frame(el).filter(|f| f.2 > 1.0 && f.3 > 1.0)?;
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let ups = std::iter::successors(self.element(el, "AXParent"), |e| self.element(e, "AXParent"));
+        for up in ups.take(MAX_DEPTH) {
+            if ["AXScrollArea", "AXWindow"].contains(&self.text(&up, "AXRole").as_str())
+                && let Some((x, y, w, h)) = self.frame(&up)
+                && !((x..=x + w).contains(&cx) && (y..=y + h).contains(&cy))
+            {
+                return None;
+            }
+        }
+        Some(Area { x: x as f32, y: y as f32, w: w as f32, h: h as f32 })
+    }
+    /// The items one level inside the menus that fit best, each at the title of its menu.
+    fn in_menus(&self, titles: &[N::El], words: &str) -> Vec<(u8, Spot)> {
+        let mut found = vec![];
+        for title in titles {
+            let (menu, at) = (self.text(title, "AXTitle"), self.in_view(title));
+            let items =
+                self.elements(title, "AXChildren").into_iter().flat_map(|m| self.elements(&m, "AXChildren"));
+            for item in items {
+                let name = self.text(&item, "AXTitle");
+                if let (Some(rank), Some(at)) = (rank(&name, words), at) {
+                    let via = format!("{menu} > {name}");
+                    found.push((rank, Spot { name, kind: "menu item".into(), at, via }));
+                }
+            }
+        }
+        found
+    }
+
     fn numbered(&self, n: usize) -> Res<N::El> {
         let found = n.checked_sub(1).and_then(|i| self.refs.lock().get(i).cloned());
         found.ok_or_else(|| user!("There is no element {n} in the last snapshot."))
@@ -282,43 +359,27 @@ impl<N: Native> AxDriver for Ax<N> {
     fn snapshot(&self, app: &str) -> Res<AxSnap> {
         self.need_trust()?;
         let root = self.app_root(app)?;
-        let win = self
-            .element(&root, "AXFocusedWindow")
-            .or_else(|| self.element(&root, "AXMainWindow"))
-            .or_else(|| self.elements(&root, "AXWindows").into_iter().next());
+        let win = self.front_window(&root);
         self.refs.lock().clear();
         let Some(win) = win else {
             return Ok(AxSnap { app: app.into(), window: "(no window open)".into(), elements: vec![] });
         };
-        let (mut refs, mut lines, mut visited) = (vec![], vec![], 0);
-        let mut stack = vec![(win.clone(), 0)];
-        while refs.len() < MAX_ELEMENTS && visited < MAX_VISITED {
-            let Some((el, depth)) = stack.pop() else { break };
-            visited += 1;
-            let role = self.text(&el, "AXRole");
-            if MENUS.contains(&role.as_str()) {
-                continue;
-            }
-            if depth < MAX_DEPTH {
-                let children = self.elements(&el, "AXChildren");
-                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
-            }
-            if depth == 0 || SKIP.contains(&role.as_str()) {
-                continue;
-            }
+        let (mut refs, mut lines) = (vec![], vec![]);
+        self.walk(win.clone(), |el, role| {
             // a secure field's value is never read into the prompt
             let label = if self.is_secure(&el) { String::new() } else { self.label(&el) };
-            if !label.is_empty() || ACTIONABLE.contains(&role.as_str()) {
+            if !label.is_empty() || ACTIONABLE.contains(&role) {
                 let off = if matches!(self.native.attr(&el, "AXEnabled"), Some(Val::Bool(false))) {
                     " (disabled)"
                 } else {
                     ""
                 };
                 refs.push(el);
-                let role = role.strip_prefix("AX").unwrap_or(&role);
+                let role = role.strip_prefix("AX").unwrap_or(role);
                 lines.push(format!("[{}] {role} \"{label}\"{off}", refs.len()));
             }
-        }
+            refs.len() < MAX_ELEMENTS
+        });
         *self.refs.lock() = refs;
         let mut window = self.text(&win, "AXTitle");
         if window.is_empty() {
@@ -471,6 +532,60 @@ impl<N: Native> AxDriver for Ax<N> {
             bail!("That window would not {word}.");
         }
         Ok(())
+    }
+
+    fn spot(&self, n: usize) -> Option<Spot> {
+        let el = self.numbered(n).ok()?;
+        let role = self.text(&el, "AXRole");
+        let kind = role_words(&role);
+        let name = self.names(&el, &role).into_iter().next();
+        let name = name.or_else(|| Some(self.text(&el, "AXHelp")).filter(|s| !s.is_empty()));
+        Some(Spot {
+            name: name.unwrap_or_else(|| kind.clone()),
+            kind,
+            at: self.in_view(&el)?,
+            via: String::new(),
+        })
+    }
+
+    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+        self.need_trust()?;
+        let root = self.app_root(app)?;
+        // (rank, plain text comes after controls), what
+        let mut hits: Vec<((u8, bool), Spot)> = vec![];
+        let mut look = |el: N::El, role: &str| {
+            let best = self.names(&el, role).into_iter().filter_map(|n| Some((rank(&n, words)?, n))).min();
+            if let Some((rank, name)) = best
+                && let Some(at) = self.in_view(&el)
+            {
+                let control = ACTIONABLE.contains(&role) || ["AXLink", "AXMenuBarItem"].contains(&role);
+                hits.push(((rank, !control), Spot { name, kind: role_words(role), at, via: String::new() }));
+            }
+            true
+        };
+        if let Some(win) = self.front_window(&root) {
+            self.walk(win, &mut look);
+        }
+        let bar = self.element(&root, "AXMenuBar");
+        let titles = bar.map(|b| self.elements(&b, "AXChildren")).unwrap_or_default();
+        for title in &titles {
+            look(title.clone(), "AXMenuBarItem");
+        }
+        if hits.is_empty() {
+            hits = self.in_menus(&titles, words).into_iter().map(|(rank, s)| ((rank, false), s)).collect();
+        }
+        let best = hits.iter().map(|h| h.0).min();
+        let hits: Vec<Spot> = hits.into_iter().filter(|h| Some(h.0) == best).map(|h| h.1).collect();
+        // a button and the group around it with the same name are one thing: the inner one
+        let holds =
+            |a: &Area, b: &Area| a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+        let outer = |i: usize| {
+            hits.iter().enumerate().any(|(j, b)| {
+                let a = &hits[i];
+                i != j && a.via == b.via && holds(&a.at, &b.at) && (a.at != b.at || j < i)
+            })
+        };
+        Ok((0..hits.len()).filter(|i| !outer(*i)).map(|i| hits[i].clone()).collect())
     }
 }
 

@@ -290,6 +290,9 @@ impl Platform for FakePlatform {
     fn screen_size(&self) -> (i32, i32) {
         (1440, 900)
     }
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        (0.0..1440.0).contains(&x) && (0.0..900.0).contains(&y)
+    }
     fn get_volume(&self) -> Option<u8> {
         *self.volume.lock()
     }

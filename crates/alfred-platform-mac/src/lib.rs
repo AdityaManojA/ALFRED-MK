@@ -114,6 +114,9 @@ impl Platform for MacPlatform {
     fn screen_size(&self) -> (i32, i32) {
         self.os.screen_size()
     }
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        self.os.on_a_display(x, y)
+    }
     fn get_volume(&self) -> Option<u8> {
         MacPlatform::get_volume(self)
     }

@@ -57,6 +57,8 @@ async fn a_result_that_waited_behind_a_slower_tool_survives_the_connection_too()
 #[tokio::test(start_paused = true)]
 async fn late_transcript_text_does_not_reopen_the_turn() {
     let r = Rig::new().start().await;
+    let paths = &r.core.paths;
+    alfred_core::logging::setup(paths, std::sync::Arc::new(Vec::new), false).unwrap();
     let text = |t: &str| Ev::OutputText(t.into());
     // after the speaker ran dry
     r.reply([Ev::Audio(pcm()), text("Good")]).await;
@@ -76,5 +78,9 @@ async fn late_transcript_text_does_not_reopen_the_turn() {
     // a new request opens a turn with text alone again
     r.push([Ev::InputText("hello".into()), text("Hi")]).await;
     assert_eq!(r.session.state(), State::Thinking);
+    let log = std::fs::read_to_string(paths.log_dir().join("chat.log")).unwrap();
+    let said: Vec<&str> = log.lines().filter_map(|l| l.splitn(3, ' ').nth(2)).collect();
+    let has = |line: &str| said.iter().any(|s| s.ends_with(line));
+    assert!(has(": Good") && has(": ... morning.") && has("User: hello"), "{log}");
     r.finish();
 }

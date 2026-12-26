@@ -937,6 +937,23 @@
     "scheduling": "WHEN_IDLE",
     "description": "Show an image popup overlay with a dismiss button. Parameters: image_path (string, path to image file)."
   },
+  "show_on_screen": {
+    "params": {
+      "action": "STRING",
+      "target": "STRING",
+      "style": "STRING",
+      "caption": "STRING",
+      "title": "STRING",
+      "lines": "ARRAY",
+      "app": "STRING"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and answers that are easier to read than to hear. When several things fit, it lists them: ask which one is meant."
+  },
   "shutdown_alfred": {
     "params": {
       "confirmation": "BOOLEAN"

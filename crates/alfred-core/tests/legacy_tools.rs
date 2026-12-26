@@ -5,10 +5,10 @@ use alfred_core::tool::{Scheduling, array, boolean, integer, number, object, str
 use alfred_core::{Map, Tool, Value, json};
 
 #[test]
-fn legacy_file_has_the_84_tools_and_the_check_bites() {
+fn legacy_file_has_the_85_tools_and_the_check_bites() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/legacy_tools.json");
     let spec: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(spec.as_object().unwrap().len(), 84);
+    assert_eq!(spec.as_object().unwrap().len(), 85);
     let bed = TestBed::with(|r| {
         r.add(Tool::new("budgets", "d", |_, _| Ok("")).param("action", string("x")).required(&["action"]))
     });
@@ -58,7 +58,7 @@ fn every_legacy_declaration_round_trips_through_the_builder() {
 
     // And back: the JSON Gemini gets holds everything the spec file records.
     let declared = bed.registry.declarations();
-    assert_eq!(declared.len(), 84);
+    assert_eq!(declared.len(), 85);
     for d in declared {
         let name = d["name"].as_str().unwrap();
         let (mut kinds, mut items) = (json!({}), json!({}));

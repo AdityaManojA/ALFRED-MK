@@ -1,6 +1,7 @@
 //! computer_control.
 use std::io::Write;
 
+use alfred_core::marks::{Area, Mark, Pointing};
 use alfred_core::platform::Button;
 use alfred_core::services::Ask;
 use alfred_core::text::ratio;
@@ -116,6 +117,14 @@ fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
     Ok(format!("Screenshot saved as {file} in {folder}."))
 }
 
+/// Clicks after the crosshair has shown where; the mark goes when this returns.
+fn click(ctx: &ToolCtx, x: i32, y: i32, button: Button, count: u8, words: &str) -> Res<()> {
+    let point = Pointing::new(ctx);
+    point.show(words, Some(Mark::Target { to: Area::point(x, y) }))?;
+    no_question_open(ctx)?; // one may have opened meanwhile
+    ctx.platform.click(x, y, button, count)
+}
+
 fn coordinate(args: &Args, key: &str) -> Res<i32> {
     Ok(args.int(key, 0)?.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
@@ -162,7 +171,7 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
                 return Ok(format!("{x}, {y} is outside the screen, which is {w} by {h}."));
             }
             let button = if action == "right_click" { Button::Right } else { Button::Left };
-            p.click(x, y, button, if action == "double_click" { 2 } else { 1 })?;
+            click(ctx, x, y, button, if action == "double_click" { 2 } else { 1 }, "Clicking")?;
             format!("Clicked at {x}, {y}.")
         }
         "hotkey" => {
@@ -239,8 +248,7 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
                     }
                     // a fraction of 1.0 is the last point, not one past it
                     let at = |f: f64, size: i32| ((f * f64::from(size)).round() as i32).min(size - 1);
-                    no_question_open(ctx)?; // one may have opened during the search
-                    p.click(at(x, w), at(y, h), Button::Left, 1)?;
+                    click(ctx, at(x, w), at(y, h), Button::Left, 1, &format!("Clicking {what}"))?;
                     format!("Clicked {what}.")
                 }
             }
@@ -315,6 +323,30 @@ mod tests {
                 "press backspace",
             ]
         );
+    }
+
+    #[test]
+    fn a_click_is_shown_first_and_cleared_after() {
+        use alfred_core::bus::{Event, EventKind};
+        use alfred_core::marks::MarkOp;
+        let bed = TestBed::with(register);
+        let click = json!({"action": "click", "x": 5, "y": 6});
+        say(&bed, click.clone());
+        let ops = bed.seen(EventKind::Marks);
+        assert_eq!(ops.len(), 3);
+        let target = Mark::Target { to: Area::point(5, 6) };
+        assert!(matches!(&ops[1], Event::Marks { op: MarkOp::Put { mark, .. } } if *mark == target));
+        assert_eq!(ops[2], Event::Marks { op: MarkOp::Clear { group: "task/".into() } });
+
+        // cancelled while the crosshair is on its way: no click
+        let ctx = bed.ctx();
+        ctx.cancel.set();
+        bed.registry.call("computer_control", click.clone(), &ctx, 4_000);
+        assert_eq!(bed.platform.called().len(), 1);
+        bed.core.config.set("screen_marks", false.into()).unwrap();
+        bed.events.lock().clear();
+        say(&bed, click);
+        assert_eq!((bed.seen(EventKind::Marks).len(), bed.platform.called().len()), (0, 2));
     }
 
     #[test]

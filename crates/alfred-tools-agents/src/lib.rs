@@ -4,6 +4,7 @@ mod browser;
 mod browser_task;
 mod claude;
 mod code;
+mod show;
 
 use alfred_core::{Boot, Registry, Res};
 
@@ -14,6 +15,7 @@ pub fn register(reg: &mut Registry) {
     app_task::register(reg);
     claude::register(reg);
     code::register(reg);
+    show::register(reg);
 }
 
 pub fn install(boot: &mut Boot) -> Res<()> {

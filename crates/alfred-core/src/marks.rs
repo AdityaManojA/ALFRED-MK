@@ -1,0 +1,215 @@
+//! What Alfred points at on the screen, over all apps: only what is said, no drawing.
+use std::cell::Cell;
+
+use crate::bus::{Event, EventKind};
+use crate::text::elide;
+use crate::{Res, ToolCtx, bail};
+
+/// Seconds between showing a mark and acting: the crosshair arrives, the ring closes and its name
+/// is there to read (the times are in alfred-ui's marks/scene.rs).
+const LEAD_S: f64 = 0.95;
+/// The longest caption.
+const CAPTION: usize = 80;
+
+/// Points on the desktop: origin at the top left of the main display, y down. The space
+/// Accessibility, CGEvent and AppleScript use; a display to the left or above has negative values.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Area {
+    /// Around one point, for the crosshair.
+    pub fn point(x: i32, y: i32) -> Self {
+        Self { x: x as f32 - 1.0, y: y as f32 - 1.0, w: 2.0, h: 2.0 }
+    }
+    pub fn is_empty(&self) -> bool {
+        !(self.w > 0.0 && self.h > 0.0)
+    }
+}
+
+/// A control that was found on the screen.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Spot {
+    pub name: String,
+    /// In words: "button", "pop up button".
+    pub kind: String,
+    /// Empty when the place is not certain.
+    pub at: Area,
+    /// "File > Export…" when only the menu it is in can be seen; `at` is then that menu's title.
+    pub via: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    /// Only the crosshair, for a bare click point.
+    Target {
+        to: Area,
+    },
+    Ring {
+        at: Area,
+        tag: String,
+    },
+    /// The pointer rests here: a dotted ring, and the crosshair stays.
+    Hover {
+        at: Area,
+        tag: String,
+    },
+    Frame {
+        at: Area,
+        tag: String,
+    },
+    Underline {
+        at: Area,
+    },
+    /// Everything else on that display goes dim.
+    Spotlight {
+        at: Area,
+    },
+    Highlight {
+        at: Area,
+    },
+    Number {
+        at: Area,
+        n: u8,
+    },
+    /// Comes from the side where the display has more room.
+    Arrow {
+        at: Area,
+    },
+    Caption {
+        text: String,
+    },
+    /// The user's words while they speak; `done` once the sentence is complete.
+    Heard {
+        text: String,
+        done: bool,
+    },
+    /// `title` is the heading, `lines` are the bullets.
+    Card {
+        title: String,
+        lines: Vec<String>,
+        beside: Option<Area>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MarkOp {
+    /// The same id replaces. Ids are "group/part": "task/ring", "show/1".
+    Put { id: String, mark: Mark, secs: f32 },
+    /// Everything whose id starts with this; "" is everything.
+    Clear { group: String },
+}
+
+/// One harmless line for the screen. Names come from pages and apps: control characters and the
+/// invisible ones that reorder or hide text go, and it is never longer than `max`.
+pub fn plain_line(text: &str, max: usize) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let text: String =
+        text.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    elide(&text, max)
+}
+pub fn caption(text: &str) -> Mark {
+    Mark::Caption { text: plain_line(text, CAPTION) }
+}
+
+/// How well a label fits the words someone said: 0 the whole label, 1 whole words in it. Case, "…"
+/// and punctuation around a word do not count; part of a word never fits.
+pub fn rank(label: &str, words: &str) -> Option<u8> {
+    let bare = |s: &str| -> Vec<String> {
+        let around = |c: char| c.is_whitespace() || ",.;:()[]\"'…!?“”‘’".contains(c);
+        s.split_whitespace()
+            .map(|w| w.trim_matches(around).to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let (label, words) = (bare(label), bare(words));
+    match () {
+        _ if words.is_empty() => None,
+        _ if label == words => Some(0),
+        _ => label.windows(words.len()).any(|w| w == words).then_some(1),
+    }
+}
+
+/// Whether marks may be drawn: the setting is on and something draws them.
+pub fn enabled(ctx: &ToolCtx) -> bool {
+    ctx.core.config.flag("screen_marks") && ctx.core.bus.has_subscribers(EventKind::Marks)
+}
+pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) {
+    ctx.core.bus.publish(Event::Marks { op: MarkOp::Put { id: id.into(), mark, secs } });
+}
+pub fn clear(ctx: &ToolCtx, group: &str) {
+    ctx.core.bus.publish(Event::Marks { op: MarkOp::Clear { group: group.into() } });
+}
+
+/// The marks of one job that clicks and types. Dropping it clears them, on every way out.
+pub struct Pointing<'a> {
+    ctx: &'a ToolCtx,
+    used: Cell<bool>,
+}
+impl<'a> Pointing<'a> {
+    pub fn new(ctx: &'a ToolCtx) -> Self {
+        Self { ctx, used: Cell::new(false) }
+    }
+    /// Asked at every step: the setting may change during a job.
+    pub fn on(&self) -> bool {
+        enabled(self.ctx)
+    }
+    /// Says what comes next and points at it; then waits until the eye is there. Without a mark
+    /// nothing waits. An error when the job was cancelled meanwhile: the step must not happen.
+    pub fn show(&self, words: &str, mark: Option<Mark>) -> Res<()> {
+        if !self.on() {
+            return Ok(());
+        }
+        self.used.set(true);
+        put(self.ctx, "task/caption", caption(words), 20.0);
+        let Some(mark) = mark else {
+            clear(self.ctx, "task/ring");
+            return Ok(());
+        };
+        put(self.ctx, "task/ring", mark, 3.0);
+        if self.ctx.wait(LEAD_S) {
+            bail!("stopped before this step");
+        }
+        Ok(())
+    }
+}
+impl Drop for Pointing<'_> {
+    fn drop(&mut self) {
+        if self.used.get() {
+            clear(self.ctx, "task/");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_whole_words_fit_a_label() {
+        for (label, words, want) in [
+            ("Save", "save", Some(0)),
+            ("Export…", "export", Some(0)),
+            ("Name:", "Name", Some(0)),
+            ("Save changes", "save", Some(1)),
+            ("Don't Save, please", "save", Some(1)),
+            ("Saved", "save", None),
+            ("clip:speed.mp4", "speed", None),
+            ("New Note", "note new", None),
+            ("Anything", " … ", None),
+            ("", "x", None),
+        ] {
+            assert_eq!(rank(label, words), want, "{label:?} {words:?}");
+        }
+    }
+
+    #[test]
+    fn text_of_others_becomes_one_short_plain_line() {
+        assert_eq!(plain_line("a\n\u{1b}[31mb\u{202e}c\u{200b}", 80), "a [31mbc");
+        let Mark::Caption { text } = caption(&"é".repeat(5000)) else { unreachable!() };
+        assert_eq!(text.chars().count(), 80);
+    }
+}

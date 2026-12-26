@@ -15,6 +15,12 @@ use parking_lot::Mutex;
 
 const FAST: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
 const SMART: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+/// The larger flash models (3.5 and up) took 8 to 20 s or did not answer, with a free key.
+const STEPS: &[&str] =
+    &["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
+/// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
+const STEP_TIMEOUT_S: f64 = 12.0;
+const HUNG_S: f64 = 60.0;
 const SEARCH: &[&str] =
     &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"];
 /// A model that answered 429 or 404 is skipped this long.
@@ -39,10 +45,11 @@ pub struct Gemini {
 
 /// The JSON inside a reply, tolerating the fences and prose a model wraps it in.
 fn parse_json(raw: &str) -> Option<Value> {
-    let mut spans: Vec<(usize, usize)> =
-        [('{', '}'), ('[', ']')].iter().filter_map(|(a, b)| Some((raw.find(*a)?, raw.rfind(*b)?))).collect();
-    spans.sort(); // outermost first: a list of objects is a list
-    spans.into_iter().find_map(|(i, j)| serde_json::from_str(raw.get(i..=j)?).ok())
+    let mut starts: Vec<usize> = ['{', '['].iter().filter_map(|c| raw.find(*c)).collect();
+    starts.sort_unstable(); // outermost first: a list of objects is a list
+    // the first whole value: a stray bracket or a second object after it does no harm
+    let first = |i: usize| serde_json::Deserializer::from_str(raw.get(i..)?).into_iter().next()?.ok();
+    starts.into_iter().find_map(first)
 }
 
 fn reply_text(r: &Resp) -> String {
@@ -77,7 +84,7 @@ impl Gemini {
         prompt: &str,
         parts: &[(Vec<u8>, String)],
         ladder: &[&'static str],
-        timeout_s: f64,
+        (timeout_s, each_s): (f64, f64),
         extra: Option<(&str, Value)>,
     ) -> (Option<String>, bool) {
         let key = self.config.api_key();
@@ -105,18 +112,24 @@ impl Gemini {
             }
             let url =
                 format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-            let req = Req::post(url).header("x-goog-api-key", &key).json(body.clone()).timeout(timeout_s);
+            let req = Req::post(url).header("x-goog-api-key", &key).json(body.clone());
+            let (asked, req) = (self.clock.mono(), req.timeout(timeout_s.min(each_s)));
             let reply = match self.net.send(&req) {
                 Ok(r) => r,
                 Err(e) => {
                     other = true;
                     log::warn!("{model}: {e}");
+                    let now = self.clock.mono();
+                    if now - asked >= each_s {
+                        self.limits.lock().resting.insert((model, search), now + HUNG_S);
+                    }
                     continue;
                 }
             };
             if reply.status < 400 {
                 let text = reply_text(&reply);
                 if !text.is_empty() {
+                    log::info!("llm.answer model={model} s={:.1}", self.clock.mono() - started);
                     return (Some(text), false);
                 }
                 other = true;
@@ -142,8 +155,10 @@ impl Gemini {
         let ladder = match ask.tier {
             Tier::Fast => FAST,
             Tier::Smart => SMART,
+            Tier::Steps => STEPS,
         };
-        self.run(&ask.prompt, &ask.parts, ladder, ask.timeout_s, extra).0
+        let each_s = if ask.tier == Tier::Steps { STEP_TIMEOUT_S } else { f64::INFINITY };
+        self.run(&ask.prompt, &ask.parts, ladder, (ask.timeout_s, each_s), extra).0
     }
 }
 
@@ -152,15 +167,29 @@ impl Llm for Gemini {
         self.ask(ask, None)
     }
     fn json(&self, ask: &Ask) -> Option<Value> {
-        let kind = json!({"responseMimeType": "application/json"});
-        parse_json(&self.ask(ask, Some(("generationConfig", kind)))?)
+        let mut kind = json!({"responseMimeType": "application/json"});
+        if ask.tier == Tier::Steps {
+            kind["thinkingConfig"] = json!({"thinkingLevel": "medium"});
+        }
+        let text = self.ask(ask, Some(("generationConfig", kind)))?;
+        let found = parse_json(&text);
+        if found.is_none() {
+            let why = serde_json::from_str::<Value>(&text).err(); // a place in the text, not its words
+            log::warn!("llm.not_json chars={} why={why:?}", text.chars().count());
+        }
+        found
     }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
         if self.clock.mono() < self.limits.lock().search_closed_until {
             return None;
         }
-        let (text, no_quota) =
-            self.run(query, &[], SEARCH, timeout_s, Some(("tools", json!([{"google_search": {}}]))));
+        let (text, no_quota) = self.run(
+            query,
+            &[],
+            SEARCH,
+            (timeout_s, f64::INFINITY),
+            Some(("tools", json!([{"google_search": {}}]))),
+        );
         if no_quota {
             let until = self.clock.mono() + SEARCH_BREAKER_S;
             self.limits.lock().search_closed_until = until;
@@ -277,6 +306,30 @@ mod tests {
     }
 
     #[test]
+    fn a_step_leaves_a_hung_model_for_the_next_and_thinks_first() {
+        struct Hangs(Arc<FakeTime>, Mutex<Vec<Req>>);
+        impl Net for Hangs {
+            fn send(&self, req: &Req) -> Res<Resp> {
+                self.0.advance(req.timeout_s);
+                self.1.lock().push(req.clone());
+                alfred_core::bail!("timed out")
+            }
+        }
+        let (bed, mut g) = bed();
+        let hangs = Arc::new(Hangs(bed.time.clone(), Mutex::default()));
+        g.net = hangs.clone();
+        assert_eq!(g.json(&Ask::steps("q")), None);
+        let sent = std::mem::take(&mut *hangs.1.lock());
+        assert_eq!((sent.len(), sent[0].timeout_s), (3, STEP_TIMEOUT_S)); // 36 s in all
+        let Body::Json(body) = &sent[0].body else { panic!() };
+        assert_eq!(body["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "medium"}));
+        g.net = bed.net.clone();
+        says(&bed, STEPS[3], "{}"); // the others rest
+        assert_eq!(g.json(&Ask::steps("q")), Some(json!({})));
+        assert_eq!(asked(&bed), STEPS[3..]);
+    }
+
+    #[test]
     fn json_asks_for_json_and_tolerates_fences() {
         let (bed, g) = bed();
         says(&bed, FAST[0], "Sure:\n```json\n{\"a\": [1, 2]}\n```");
@@ -288,6 +341,9 @@ mod tests {
             (r#"[1, {"a": 1}]"#, json!([1, {"a": 1}])),
             (r#"Here: [{"a": 1}, {"b": 2}] done"#, json!([{"a": 1}, {"b": 2}])),
             (r#"{"a": [1, 2]} and a stray ]"#, json!({"a": [1, 2]})),
+            (r#"{"do": "done"}}"#, json!({"do": "done"})), // seen live: it ended a job
+            (r#"{"do": "a"} {"do": "b"}"#, json!({"do": "a"})),
+            (r#"see [note] {"do": "a"}"#, json!({"do": "a"})),
         ] {
             assert_eq!(parse_json(raw), Some(want));
         }

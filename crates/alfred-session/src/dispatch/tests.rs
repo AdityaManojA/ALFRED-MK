@@ -28,6 +28,7 @@ fn rig(threads: bool, tools: Vec<(Tool, Run)>) -> Rig {
             run(a, c)
         });
         let made = made.timeout(spec.timeout_s).repeat(spec.repeat).param("q", string("q"));
+        let made = if spec.blocking { made } else { made.non_blocking() };
         spec = if spec.once_per_request { made.once_per_request() } else { made };
         registry.add(if name.starts_with("idle") { spec.scheduling(Scheduling::WhenIdle) } else { spec });
     }
@@ -249,4 +250,37 @@ fn twelve_threads_at_most_and_a_call_cancelled_in_the_queue_never_runs() {
     r.until(|r| r.d.guard.lock().alive == 0);
     assert_eq!((r.runs.lock().len(), r.d.suppressed_streak()), (12, 0));
     assert!(r.call("send", json!({"q": 0}), 2).executed); // the call is forgotten, not refused
+}
+
+#[test]
+fn the_chat_log_has_every_call_and_no_password() {
+    let refuse: Run = |_, _| Ok("That is a password field. Please type the password yourself.".into());
+    let r = rig(
+        false,
+        vec![
+            (tool("lookup"), ok),
+            (tool("job").non_blocking(), ok),
+            (tool("form"), refuse),
+            (tool("computer_control"), ok),
+        ],
+    );
+    let paths = &r.bed.core.paths;
+    alfred_core::logging::setup(paths, Arc::new(Vec::new), false).unwrap();
+    r.call("lookup", json!({"q": "tea"}), 1);
+    r.call("lookup", json!({"q": "tea"}), 1);
+    r.call("job", json!({"q": "long"}), 1);
+    r.call("form", json!({"q": "hunter2"}), 1);
+    r.call("computer_control", json!({"text": "hunter2"}), 1);
+    let log = std::fs::read_to_string(paths.log_dir().join("chat.log")).unwrap();
+    for line in [
+        r#" tool lookup: {"q":"tea"} -> fine"#,
+        " tool lookup: refused: [ALREADY_DONE] lookup already ran",
+        r#" tool job: {"q":"long"} started"#,
+        r#" tool job: {"q":"long"} -> fine"#,
+        " tool form: (hidden) -> That is a password field.",
+        r#" tool computer_control: {"text":"(hidden)"} -> fine"#,
+    ] {
+        assert!(log.contains(line), "{line} is not in\n{log}");
+    }
+    assert!(!log.contains("hunter2"));
 }

@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::setup::KeyField;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 10] = [
+const TOGGLES: [&str; 11] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -30,6 +30,7 @@ const TOGGLES: [&str; 10] = [
     "system_alerts",
     "wellbeing_remarks",
     "ui_frosted",
+    "screen_marks",
     "start_at_login",
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
@@ -445,6 +446,7 @@ impl SettingsSheet {
         self.toggle(ui, "Wellbeing remarks", "wellbeing_remarks");
         Self::section(ui, "Window");
         self.toggle(ui, "Frosted background", "ui_frosted");
+        self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
         self.toggle(ui, "Start at login", "start_at_login");
         Self::section(ui, "Data");
         Self::info(ui, &self.data_root);

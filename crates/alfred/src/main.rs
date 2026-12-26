@@ -5,16 +5,26 @@ use std::io::Write;
 use std::sync::Arc;
 
 use alfred_app::lifecycle::{App, OnFirstPass, watch_signals};
-use alfred_app::{check, wiring};
+use alfred_app::{check, task_cli, wiring};
+use alfred_core::proc::{Proc, RealProc};
 use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options]]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
   --tools    print the names of the voice tools
+  --overlay-demo
+             show every on-screen mark once (13 s), without a microphone or connection
+  --browser-task GOAL
+             run one browser_task without a window, microphone or conversation; the trace goes to
+             stderr, the answer to stdout. Options:
+               --tab current|NAME   work in a tab that is already open
+               --start-url URL      the page to begin on
+               --browser NAME       safari, chrome, brave or edge
+               --window ID          stay in the only tab of the browser window with this AppleScript id
 ";
 
 fn main() {
@@ -22,23 +32,52 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match args[..] {
         [] => run(),
-        ["--check"] => with_boot(|boot, failed| {
+        ["--check"] => with_boot(real(), |boot, failed| {
             let rows = check::run(boot, &failed);
             say(&check::table(&rows));
             i32::from(rows.iter().any(|r| !r.1))
         }),
-        ["--tools"] => with_boot(|boot, _| {
+        ["--tools"] => with_boot(real(), |boot, _| {
             say(&format!("{}\n", boot.registry.names().join("\n")));
             0
         }),
+        ["--overlay-demo"] => match alfred_ui::overlay_demo(&wiring::core(real())) {
+            Ok(said) => {
+                say(&said);
+                i32::from(said.contains("FAIL"))
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        ["--browser-task", ref job @ ..] => match task_cli::parse(job) {
+            Some((job, window)) => {
+                let proc: Arc<dyn Proc> = match window {
+                    Some(id) => Arc::new(task_cli::OneWindow { real: RealProc::new(), id }),
+                    None => real(),
+                };
+                with_boot(proc, |boot, _| {
+                    say(&format!("{}\n", task_cli::run(boot, job)));
+                    0
+                })
+            }
+            None => usage(),
+        },
         // The child process of one camera picture.
         ["--camera-grab", index] => alfred_vision::camera_child(index.parse().unwrap_or(0)),
-        _ => {
-            eprint!("{USAGE}");
-            2
-        }
+        _ => usage(),
     };
     std::process::exit(code); // tool threads that are still busy do not hold the exit up
+}
+
+fn usage() -> i32 {
+    eprint!("{USAGE}");
+    2
+}
+
+fn real() -> Arc<dyn Proc> {
+    Arc::new(RealProc::new())
 }
 
 /// A closed pipe (`alfred --tools | head`) is not worth a crash.
@@ -51,7 +90,7 @@ fn runtime() -> Res<tokio::runtime::Runtime> {
     Ok(rt.worker_threads(2).thread_stack_size(1 << 20).thread_name("tokio").enable_all().build()?)
 }
 
-fn with_boot(f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
+fn with_boot(proc: Arc<dyn Proc>, f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
     let rt = match runtime() {
         Ok(rt) => rt,
         Err(e) => {
@@ -59,7 +98,7 @@ fn with_boot(f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
             return 1;
         }
     };
-    let core = wiring::core();
+    let core = wiring::core(proc);
     let platform = wiring::platform(&core);
     let (boot, failed) = wiring::build(core, platform, Arc::new(Services::default()), rt.handle().clone());
     let code = f(boot, failed);
@@ -68,7 +107,7 @@ fn with_boot(f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
 }
 
 fn run() -> i32 {
-    with_boot(|boot, _| {
+    with_boot(real(), |boot, _| {
         let (core, services, platform, rt) =
             (boot.core.clone(), boot.services.clone(), boot.platform.clone(), boot.rt.clone());
         keep_data_root(&core);

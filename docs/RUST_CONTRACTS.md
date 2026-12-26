@@ -80,7 +80,10 @@ show the intended results; port the cases that still mean something.
     argv; the few places that need a literal use `proc::as_quote`. Values that go into page
     JavaScript are encoded with `serde_json::to_string`.
 15. Log with the `log` macros: `log::info!("tool.done name={name} ms={ms}")`. No `println!`. Never
-    log prompt text, message bodies, addresses or secrets.
+    log prompt text, message bodies, addresses or secrets. Two exceptions, both owner-only files:
+    the conversation goes to chat.log through `logging::chat`, and browser_task and app_task trace
+    their goal, steps and page addresses in alfred.log (with ALFRED_DEBUG=1 or --browser-task also
+    the text the model saw). Neither may hold a password field's text.
 16. OS code sits behind `#[cfg(target_os = "...")]`; the other branch compiles and answers
     `AlfredError::unsupported()`. Never `compile_error!`. alfred-platform-mac and alfred-mac-drivers
     are empty crates elsewhere (`#![cfg(target_os = "macos")]`, also in each file under `tests/`).
@@ -280,6 +283,7 @@ pub mod error;
 pub mod guard;
 pub mod link;
 pub mod logging;
+pub mod marks;
 pub mod net;
 pub mod paths;
 pub mod platform;
@@ -905,6 +909,8 @@ events! {
     ConfigChanged { keys: Vec<String> },
     CrashReported { summary: String },
     ShuttingDown,
+    /// Something to draw on the screen, over all apps.
+    Marks { op: crate::marks::MarkOp },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"
@@ -989,6 +995,144 @@ impl Meter {
     pub fn set_out(&self, v: f32) {
         self.out.store(v.to_bits(), Ordering::Relaxed)
     }
+}
+```
+
+#### `crates/alfred-core/src/marks.rs`
+
+Text that comes from an app or a page goes through `plain_line` or `caption` before it is sent.
+
+```rust
+//! What Alfred points at on the screen, over all apps: only what is said, no drawing.
+use std::cell::Cell;
+
+use crate::bus::{Event, EventKind};
+use crate::text::elide;
+use crate::{Res, ToolCtx, bail};
+
+/// Seconds between showing a mark and acting: the crosshair arrives, the ring closes and its name
+/// is there to read (the times are in alfred-ui's marks/scene.rs).
+const LEAD_S: f64 = 0.95;
+/// The longest caption.
+const CAPTION: usize = 80;
+
+/// Points on the desktop: origin at the top left of the main display, y down. The space
+/// Accessibility, CGEvent and AppleScript use; a display to the left or above has negative values.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Area {
+    /// Around one point, for the crosshair.
+    pub fn point(x: i32, y: i32) -> Self { /* see the source */ }
+    pub fn is_empty(&self) -> bool { /* see the source */ }
+}
+
+/// A control that was found on the screen.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Spot {
+    pub name: String,
+    /// In words: "button", "pop up button".
+    pub kind: String,
+    /// Empty when the place is not certain.
+    pub at: Area,
+    /// "File > Export…" when only the menu it is in can be seen; `at` is then that menu's title.
+    pub via: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    /// Only the crosshair, for a bare click point.
+    Target {
+        to: Area,
+    },
+    Ring {
+        at: Area,
+        tag: String,
+    },
+    /// The pointer rests here: a dotted ring, and the crosshair stays.
+    Hover {
+        at: Area,
+        tag: String,
+    },
+    Frame {
+        at: Area,
+        tag: String,
+    },
+    Underline {
+        at: Area,
+    },
+    /// Everything else on that display goes dim.
+    Spotlight {
+        at: Area,
+    },
+    Highlight {
+        at: Area,
+    },
+    Number {
+        at: Area,
+        n: u8,
+    },
+    /// Comes from the side where the display has more room.
+    Arrow {
+        at: Area,
+    },
+    Caption {
+        text: String,
+    },
+    /// The user's words while they speak; `done` once the sentence is complete.
+    Heard {
+        text: String,
+        done: bool,
+    },
+    /// `title` is the heading, `lines` are the bullets.
+    Card {
+        title: String,
+        lines: Vec<String>,
+        beside: Option<Area>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MarkOp {
+    /// The same id replaces. Ids are "group/part": "task/ring", "show/1".
+    Put { id: String, mark: Mark, secs: f32 },
+    /// Everything whose id starts with this; "" is everything.
+    Clear { group: String },
+}
+
+/// One harmless line for the screen. Names come from pages and apps: control characters and the
+/// invisible ones that reorder or hide text go, and it is never longer than `max`.
+pub fn plain_line(text: &str, max: usize) -> String { /* see the source */ }
+pub fn caption(text: &str) -> Mark { /* see the source */ }
+
+/// How well a label fits the words someone said: 0 the whole label, 1 whole words in it. Case, "…"
+/// and punctuation around a word do not count; part of a word never fits.
+pub fn rank(label: &str, words: &str) -> Option<u8> { /* see the source */ }
+
+/// Whether marks may be drawn: the setting is on and something draws them.
+pub fn enabled(ctx: &ToolCtx) -> bool { /* see the source */ }
+pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) { /* see the source */ }
+pub fn clear(ctx: &ToolCtx, group: &str) { /* see the source */ }
+
+/// The marks of one job that clicks and types. Dropping it clears them, on every way out.
+pub struct Pointing<'a> {
+    ctx: &'a ToolCtx,
+    used: Cell<bool>,
+}
+impl<'a> Pointing<'a> {
+    pub fn new(ctx: &'a ToolCtx) -> Self { /* see the source */ }
+    /// Asked at every step: the setting may change during a job.
+    pub fn on(&self) -> bool { /* see the source */ }
+    /// Says what comes next and points at it; then waits until the eye is there. Without a mark
+    /// nothing waits. An error when the job was cancelled meanwhile: the step must not happen.
+    pub fn show(&self, words: &str, mark: Option<Mark>) -> Res<()> { /* see the source */ }
+}
+impl Drop for Pointing<'_> {
+    fn drop(&mut self) { /* see the source */ }
 }
 ```
 
@@ -1625,6 +1769,7 @@ const KEEP: usize = 3;
 
 struct Target {
     file: PathBuf,
+    chat: PathBuf,
     secrets: Secrets,
     stderr: bool,
 }
@@ -1649,6 +1794,11 @@ fn append(file: &Path, line: &str) -> std::io::Result<()> { /* see the source */
 /// Idempotent. ~/.alfred/logs/alfred.log, rotated at 2 MB x 3; stderr too when debug or
 /// ALFRED_DEBUG=1. Every line is redacted. Third-party crates log at Warn and above only.
 pub fn setup(paths: &Paths, secrets: Secrets, debug: bool) -> Res<()> { /* see the source */ }
+/// One line of the conversation log, ~/.alfred/logs/chat.log: `who` is a speaker or "tool <name>".
+/// Rotated and redacted like alfred.log, never on stderr. Nothing before setup().
+pub fn chat(who: &str, text: &str) { /* see the source */ }
+/// "my password is x" -> "my password is ***", for text that says what the user said.
+pub fn hide_passwords(text: &str) -> String { /* see the source */ }
 /// Replaces each secret of 4+ characters, AIza[0-9A-Za-z_-]{20,} and sk-[A-Za-z0-9]{20,}
 /// with "***".
 pub fn redact(text: &str, secrets: &[String]) -> String { /* see the source */ }
@@ -2088,6 +2238,9 @@ pub trait SessionApi: Send + Sync {
 pub enum Tier {
     Fast,
     Smart,
+    /// One step of a browser or app job: the best model that answers within seconds, and it thinks
+    /// first.
+    Steps,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -2102,6 +2255,9 @@ impl Ask {
     }
     pub fn smart(prompt: impl Into<String>) -> Self {
         Self { tier: Tier::Smart, ..Self::fast(prompt) }
+    }
+    pub fn steps(prompt: impl Into<String>) -> Self {
+        Self { tier: Tier::Steps, timeout_s: 36.0, ..Self::fast(prompt) }
     }
     /// An image, audio or PDF part.
     pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {
@@ -2471,6 +2627,10 @@ pub trait Platform: Send + Sync {
     fn screen_size(&self) -> (i32, i32) {
         (0, 0)
     }
+    /// Whether a point of the desktop is on any display; true where that is not known.
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        true
+    }
     // ---- sound ----
     fn get_volume(&self) -> Option<u8> {
         None
@@ -2578,7 +2738,23 @@ pub struct PageSnap {
     pub text: String,
     /// How many parts the page text has.
     pub parts: usize,
+    /// The text that is on the screen now, with the numbers of the controls in it.
+    pub screen: String,
+    /// The beginning of what comes below the screen.
+    pub below: String,
+    /// How far the page is scrolled: "2 of 5" screens.
+    pub at: String,
+    /// The dialog or pop-up in front of the page; "" when there is none.
+    pub front: String,
+    /// The control that has the keyboard cursor.
+    pub cursor: String,
+    /// One line for each control: `[12] button "Add" (disabled) near "Milk"`. Those on the screen
+    /// come first.
     pub controls: Vec<String>,
+    /// How many of `controls` are on the screen.
+    pub seen: usize,
+    /// How many controls are not listed.
+    pub rest: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2589,8 +2765,10 @@ pub struct TabInfo {
     pub active: bool,
 }
 
-/// Drives the front tab of the user's own browser (Python: platform/mac_page.py). `target` is a
-/// snapshot number, a CSS selector or visible text. Returned strings are short facts.
+/// Drives the front tab of the user's own browser (Python: platform/mac_page.py). `target` is
+/// `[12]` (control 12 of the last snapshot; an error when that is another control by now), visible
+/// text, or a CSS selector. Returned strings are short facts; those of an action also say what it
+/// changed on the page, in the page's own words.
 pub trait PageDriver: Send + Sync {
     fn pick_browser(&self, name: &str) -> Res<String>;
     fn goto(&self, app: &str, url: &str) -> Res<String>;
@@ -2608,12 +2786,26 @@ pub trait PageDriver: Send + Sync {
     /// One part of the page text, counted from 1.
     fn read_text(&self, app: &str, part: usize) -> Res<String>;
     fn click(&self, app: &str, target: &str) -> Res<String>;
-    /// target "" = the focused or first text field. Password fields are refused (NeedsUser).
-    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool) -> Res<String>;
+    /// Puts the pointer on something, for menus and notes that show only then.
+    fn hover(&self, app: &str, target: &str) -> Res<String>;
+    /// target "" = the focused or first text field. In a list, text is the option to choose. `add`
+    /// keeps what the field has. Password fields are refused (NeedsUser).
+    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool, add: bool) -> Res<String>;
+    /// "up" | "down" (most of a screen) | "top" | "bottom"
     fn scroll(&self, app: &str, direction: &str) -> Res<String>;
+    /// Scrolls to text on the page; the same text again goes to the next place that has it.
+    fn find(&self, app: &str, text: &str) -> Res<String>;
+    /// Waits until `text` is on the page (or `gone` from it); with no text, until the page changes.
+    fn wait(&self, app: &str, text: &str, gone: bool, secs: f64) -> Res<String>;
     /// "back" | "forward" | "reload"
     fn history(&self, app: &str, how: &str) -> Res<String>;
     fn press(&self, app: &str, key: &str) -> Res<String>;
+    /// Scrolls to `target` as click does and says where it is on the screen; `at` is empty when that
+    /// is not certain. Starts nothing on the page.
+    #[allow(unused_variables)]
+    fn locate(&self, app: &str, target: &str) -> Res<Spot> {
+        no()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2638,6 +2830,17 @@ pub trait AxDriver: Send + Sync {
     fn list_windows(&self) -> Res<Vec<WindowInfo>>;
     fn move_window(&self, id: &str, x: i32, y: i32, w: i32, h: i32) -> Res<()>;
     fn set_window_state(&self, id: &str, state: WinState) -> Res<()>;
+    /// Element `n`, when it can be seen. Its name never holds what the user typed.
+    #[allow(unused_variables)]
+    fn spot(&self, n: usize) -> Option<Spot> {
+        None
+    }
+    /// What has these words as its label, or as whole words in it, in the front window and the menus of
+    /// `app`: only the best kind of match. Leaves the numbers of the last snapshot alone.
+    #[allow(unused_variables)]
+    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+        no()
+    }
 }
 ```
 
@@ -3071,6 +3274,9 @@ impl Platform for FakePlatform {
     }
     fn screen_size(&self) -> (i32, i32) {
         (1440, 900)
+    }
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        (0.0..1440.0).contains(&x) && (0.0..900.0).contains(&y)
     }
     fn get_volume(&self) -> Option<u8> {
         *self.volume.lock()

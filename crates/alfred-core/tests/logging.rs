@@ -2,7 +2,7 @@
 #![cfg(feature = "testkit")]
 use std::sync::Arc;
 
-use alfred_core::logging::{Secrets, install_crash_hook, setup};
+use alfred_core::logging::{Secrets, chat, install_crash_hook, setup};
 use alfred_core::testkit::TestBed;
 use parking_lot::Mutex;
 
@@ -23,6 +23,19 @@ fn log_file_and_crash_log_are_redacted() {
     assert_eq!(lines.len(), 2, "{text}");
     assert!(lines[0].ends_with(" I alfred_money tool.done name=weather key=***"));
     assert!(lines[1].ends_with(" W reqwest third-party trouble"));
+
+    chat("User", "open my\nmail super-secret-value");
+    chat("Alfred", "Done.");
+    let file = bed.core.paths.log_dir().join("chat.log");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].ends_with(" User: open my mail ***") && lines[1].ends_with(" Alfred: Done."), "{text}");
+    #[cfg(unix)]
+    for name in ["chat.log", "alfred.log"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.with_file_name(name).metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
 
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = seen.clone();

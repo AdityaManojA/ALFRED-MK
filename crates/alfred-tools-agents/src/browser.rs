@@ -167,13 +167,27 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
                 bail!("Tell me what to type.");
             }
             let field = first(args, &["selector", "description"]);
-            page.type_text(&app, &field, &text, args.bool("submit", false))?
+            let add = !args.bool("clear_first", true);
+            page.type_text(&app, &field, &text, args.bool("submit", false), add)?
+        }
+        "hover" => {
+            if target.is_empty() {
+                bail!("Tell me what to point at.");
+            }
+            page.hover(&app, &target)?
+        }
+        "find" => {
+            let words = first(args, &["text", "query", "description"]);
+            if words.is_empty() {
+                bail!("Tell me which words to find.");
+            }
+            page.find(&app, &words)?
         }
         "fill_form" => {
             let fields = args.raw("fields").and_then(Value::as_object).filter(|f| !f.is_empty());
             let Some(fields) = fields else { bail!("Tell me which fields to fill.") };
             let filled: Res<Vec<String>> =
-                fields.iter().map(|(k, v)| page.type_text(&app, k, &plain(v), false)).collect();
+                fields.iter().map(|(k, v)| page.type_text(&app, k, &plain(v), false, false)).collect();
             filled?.join(", ")
         }
         "scroll" => page.scroll(&app, if direction.is_empty() { "down" } else { &direction })?,
@@ -206,26 +220,26 @@ pub(crate) fn register(reg: &mut Registry) {
     let tool = Tool::new(
         "browser_control",
         "One action in the user's own web browser: open a site, search the web, list, switch, \
-         open or close tabs, or click, type, scroll and read in the current tab. go_to and search \
-         open a new tab: for one already open use switch_tab with its name, and to go to another \
-         page inside it use browser_task with tab. Pass 'browser' only when the user names one. \
-         For a job of several steps use browser_task.",
+         open or close tabs, or click, type, hover, find, scroll and read in the current tab. \
+         go_to and search open a new tab: for one already open use switch_tab with its name, and \
+         to go to another page inside it use browser_task with tab. For a job of several steps use \
+         browser_task.",
         control,
     )
-    .param("action", string("go_to | search | click | type | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload. go_to and search open a new tab; the others work in the current one"))
+    .param("action", string("go_to | search | click | type | hover | find | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload. go_to and search open a new tab; the others work in the current one"))
     .param("browser", string("Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Only when the user names one; omit to use their default browser."))
     .param("url", string("Address or site name for go_to / new_tab"))
     .param("query", string("Search words for search; for switch_tab and close_tab, words from the title or site of the open tab"))
     .param("engine", string("Search engine: google | bing | duckduckgo | yandex (default: google)"))
     .param("selector", string("CSS selector for click / type"))
-    .param("text", string("Visible text to click, or the text to type"))
-    .param("description", string("What the element says, for click / type"))
-    .param("direction", string("up | down for scroll; next | prev for switch_tab without a name"))
+    .param("text", string("Visible text to click, point at or find on the page; or the text to type (in a list: the option to choose)"))
+    .param("description", string("What the element says, for click / type / hover. When several say the same, add a word from next to it: 'Edit Smith'"))
+    .param("direction", string("up | down | top | bottom for scroll; next | prev for switch_tab without a name"))
     .param("amount", integer("Unused; scroll moves most of one screen"))
-    .param("key", string("Key name for press (e.g. Enter, Escape, Tab)"))
+    .param("key", string("Key name for press (e.g. Enter, Escape, Tab, Down)"))
     .param("path", string("Unused"))
     .param("incognito", boolean("Unused"))
-    .param("clear_first", boolean("Unused; type always replaces what is in the field"))
+    .param("clear_first", boolean("For type: false keeps what the field has and adds to it (default true)"))
     .param("part", integer("For get_text on a long page: which part to read, from 1 (default 1)"))
     .required(&["action"])
     .repeat(10);

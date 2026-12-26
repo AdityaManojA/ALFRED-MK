@@ -4,6 +4,8 @@ mod frost;
 mod hotkey;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod marks;
 mod orb;
 mod tray;
 mod video;
@@ -59,6 +61,17 @@ pub fn run(deps: UiDeps) -> Res<()> {
         bus.publish(Event::QuitRequested);
     }
     result.map_err(|e| AlfredError::internal(format!("The window could not be opened: {e}")))
+}
+
+/// Shows every on-screen mark once and returns what it found out about focus and clicks. Main thread.
+pub fn overlay_demo(core: &Arc<alfred_core::Core>) -> Res<String> {
+    #[cfg(target_os = "macos")]
+    return marks::mac::demo(core);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = core;
+        Err(AlfredError::unsupported())
+    }
 }
 
 /// Where a saved position may be, in points from the top left of the main screen.

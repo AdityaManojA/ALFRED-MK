@@ -89,6 +89,9 @@ pub trait SessionApi: Send + Sync {
 pub enum Tier {
     Fast,
     Smart,
+    /// One step of a browser or app job: the best model that answers within seconds, and it thinks
+    /// first.
+    Steps,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -103,6 +106,9 @@ impl Ask {
     }
     pub fn smart(prompt: impl Into<String>) -> Self {
         Self { tier: Tier::Smart, ..Self::fast(prompt) }
+    }
+    pub fn steps(prompt: impl Into<String>) -> Self {
+        Self { tier: Tier::Steps, timeout_s: 36.0, ..Self::fast(prompt) }
     }
     /// An image, audio or PDF part.
     pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {

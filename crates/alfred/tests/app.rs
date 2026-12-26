@@ -231,13 +231,13 @@ impl Rig {
 }
 
 #[test]
-fn all_84_tools_are_registered_as_the_spec_records_them() {
+fn all_85_tools_are_registered_as_the_spec_records_them() {
     let bed = TestBed::new();
     let services = Arc::new(Services::default());
     let (boot, failed) = wiring::build(bed.core.clone(), bed.platform.clone(), services, rt());
     assert_eq!(failed, Vec::<&str>::new());
     let names = boot.registry.names();
-    assert_eq!(names.len(), 84);
+    assert_eq!(names.len(), 85);
     assert_matches_legacy(&boot.registry, &names);
     assert_eq!(tool_problems(&boot.registry), Vec::<String>::new());
     let empty: Vec<_> = boot.services.loaded().into_iter().filter(|s| !s.1).map(|s| s.0).collect();
@@ -250,7 +250,7 @@ fn a_missing_a_changed_and_an_extra_tool_are_reported() {
     reg.add(Tool::new("calculate", "d", |_, _| Ok("")).param("expression", tool::number("x")));
     reg.add(Tool::new("alexa", "d", |_, _| Ok("")));
     let problems = tool_problems(&reg);
-    assert_eq!(problems.len(), 85); // 83 missing, one changed, one extra
+    assert_eq!(problems.len(), 86); // 84 missing, one changed, one extra
     assert!(problems.iter().any(|p| p.starts_with("calculate: params")));
     assert!(problems.contains(&"alexa is not in the spec".to_owned()));
 }

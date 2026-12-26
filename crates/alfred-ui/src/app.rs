@@ -72,7 +72,11 @@ pub(crate) struct App {
     ending: Arc<AtomicBool>,
     place: Option<Place>,
     #[cfg(target_os = "macos")]
-    native: Option<(objc2::rc::Retained<crate::mac::DockEvents>, Option<tray_icon::menu::Menu>)>,
+    native: Option<(
+        objc2::rc::Retained<crate::mac::DockEvents>,
+        Option<tray_icon::menu::Menu>,
+        Option<crate::marks::mac::Host>,
+    )>,
 }
 
 impl App {
@@ -154,7 +158,8 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             let menu = tray::app_menu(&name).map_err(|e| log::error!("menu unavailable: {e}")).ok();
-            app.native = Some((crate::mac::DockEvents::listen(app.core.bus.clone()), menu));
+            let dock = crate::mac::DockEvents::listen(app.core.bus.clone());
+            app.native = Some((dock, menu, crate::marks::mac::Host::start(&app.core, false)));
         }
         let registrar = hotkey::system(&app.hotkeys.shared);
         app.hotkeys.start(registrar, &app.core.config);

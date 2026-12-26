@@ -371,3 +371,81 @@ fn alfreds_own_windows_are_left_alone() {
     assert_eq!(say(ax.menu("Alfred", "File")), "I cannot work in my own window.");
     assert!(did.lock().is_empty());
 }
+
+fn placed(role: &str, attrs: Vec<(&'static str, Val<El>)>, at: (f64, f64, f64, f64)) -> El {
+    let place = [("AXPosition", Val::Point(at.0, at.1)), ("AXSize", Val::Size(at.2, at.3))];
+    node([vec![("AXRole", t(role))], attrs, place.into()].concat())
+}
+fn found(ax: &Ax<Fake>, words: &str) -> Vec<(String, String, f32)> {
+    ax.find("Notes", words).unwrap().into_iter().map(|s| (s.name, s.kind, s.at.x)).collect()
+}
+
+#[test]
+fn a_control_is_found_by_its_visible_words() {
+    let titled = |s: &str| vec![("AXTitle", t(s))];
+    let scroll = placed("AXScrollArea", vec![], (0.0, 0.0, 400.0, 300.0));
+    let inner = placed("AXButton", titled("Share"), (12.0, 50.0, 20.0, 20.0));
+    let window = node(vec![
+        ("AXRole", t("AXWindow")),
+        (
+            "AXChildren",
+            Val::Els(vec![
+                placed("AXStaticText", vec![("AXValue", t("Export"))], (1.0, 0.0, 50.0, 20.0)),
+                placed("AXButton", titled("Export…"), (2.0, 0.0, 50.0, 20.0)),
+                placed("AXButton", titled("Exported files"), (3.0, 0.0, 50.0, 20.0)),
+                placed("AXTextField", vec![("AXValue", t("my secret"))], (4.0, 0.0, 50.0, 20.0)),
+                placed("AXButton", titled("Copy link"), (5.0, 0.0, 50.0, 20.0)),
+                placed("AXButton", titled("Copy text"), (6.0, 0.0, 50.0, 20.0)),
+                placed(
+                    "AXButton",
+                    [titled("Share"), vec![("AXChildren", Val::Els(vec![inner]))]].concat(),
+                    (10.0, 48.0, 90.0, 30.0),
+                ),
+                placed(
+                    "AXButton",
+                    [titled("Far"), vec![("AXParent", Val::El(scroll))]].concat(),
+                    (7.0, 900.0, 50.0, 20.0),
+                ),
+                placed("AXButton", titled("Empty"), (8.0, 0.0, 0.0, 0.0)),
+            ]),
+        ),
+    ]);
+    let items = vec![node(titled("New Note")), node(titled("Print…"))];
+    let menu = node(vec![("AXChildren", Val::Els(items))]);
+    let file = placed(
+        "AXMenuBarItem",
+        [titled("File"), vec![("AXChildren", Val::Els(vec![menu]))]].concat(),
+        (60.0, 0.0, 40.0, 24.0),
+    );
+    let bar = node(vec![("AXChildren", Val::Els(vec![file]))]);
+    let (_bed, ax, did) =
+        plain(node(vec![("AXFocusedWindow", Val::El(window)), ("AXMenuBar", Val::El(bar))]));
+    let button = |name: &str, x| (name.to_owned(), "button".to_owned(), x);
+    // the whole label before a part of one, a control before plain text, never part of a word
+    assert_eq!(found(&ax, "export"), [button("Export…", 2.0)]);
+    assert_eq!(found(&ax, "copy"), [button("Copy link", 5.0), button("Copy text", 6.0)]);
+    assert_eq!(found(&ax, "share"), [button("Share", 12.0)]); // one in another: the inner one
+    for gone in ["my secret", "far", "empty", "expo"] {
+        assert_eq!(found(&ax, gone), [], "{gone}");
+    }
+    assert_eq!(found(&ax, "file")[0].1, "menu bar item");
+    let print = ax.find("Notes", "print").unwrap().remove(0);
+    assert_eq!((print.via.as_str(), print.at.x), ("File > Print…", 60.0));
+    assert!(ax.refs.lock().is_empty() && did.lock().is_empty()); // the numbers stay, nothing is pressed
+}
+
+#[test]
+fn a_spot_never_says_what_a_field_holds() {
+    let (_bed, ax, _) = plain(node(vec![]));
+    let at = (5.0, 6.0, 70.0, 20.0);
+    *ax.refs.lock() = vec![
+        placed("AXTextField", vec![("AXValue", t("my secret"))], at),
+        placed("AXPopUpButton", vec![("AXDescription", t("Zoom")), ("AXValue", t("my secret"))], at),
+        node(vec![("AXRole", t("AXButton")), ("AXTitle", t("Nowhere"))]),
+    ];
+    let field = ax.spot(1).unwrap();
+    assert_eq!((field.name.as_str(), field.at), ("text field", Area { x: 5.0, y: 6.0, w: 70.0, h: 20.0 }));
+    let zoom = ax.spot(2).unwrap();
+    assert_eq!((zoom.name.as_str(), zoom.kind.as_str()), ("Zoom", "pop up button"));
+    assert!(ax.spot(3).is_none() && ax.spot(4).is_none() && ax.spot(0).is_none());
+}

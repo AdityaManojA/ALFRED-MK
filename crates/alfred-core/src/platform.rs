@@ -2,6 +2,7 @@
 //! backend implements only what it can do. NullPlatform is the default set as it is.
 use std::sync::Arc;
 
+use crate::marks::Spot;
 use crate::{AlfredError, Res};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -126,6 +127,10 @@ pub trait Platform: Send + Sync {
     fn screen_size(&self) -> (i32, i32) {
         (0, 0)
     }
+    /// Whether a point of the desktop is on any display; true where that is not known.
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        true
+    }
     // ---- sound ----
     fn get_volume(&self) -> Option<u8> {
         None
@@ -233,7 +238,23 @@ pub struct PageSnap {
     pub text: String,
     /// How many parts the page text has.
     pub parts: usize,
+    /// The text that is on the screen now, with the numbers of the controls in it.
+    pub screen: String,
+    /// The beginning of what comes below the screen.
+    pub below: String,
+    /// How far the page is scrolled: "2 of 5" screens.
+    pub at: String,
+    /// The dialog or pop-up in front of the page; "" when there is none.
+    pub front: String,
+    /// The control that has the keyboard cursor.
+    pub cursor: String,
+    /// One line for each control: `[12] button "Add" (disabled) near "Milk"`. Those on the screen
+    /// come first.
     pub controls: Vec<String>,
+    /// How many of `controls` are on the screen.
+    pub seen: usize,
+    /// How many controls are not listed.
+    pub rest: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -244,8 +265,10 @@ pub struct TabInfo {
     pub active: bool,
 }
 
-/// Drives the front tab of the user's own browser (Python: platform/mac_page.py). `target` is a
-/// snapshot number, a CSS selector or visible text. Returned strings are short facts.
+/// Drives the front tab of the user's own browser (Python: platform/mac_page.py). `target` is
+/// `[12]` (control 12 of the last snapshot; an error when that is another control by now), visible
+/// text, or a CSS selector. Returned strings are short facts; those of an action also say what it
+/// changed on the page, in the page's own words.
 pub trait PageDriver: Send + Sync {
     fn pick_browser(&self, name: &str) -> Res<String>;
     fn goto(&self, app: &str, url: &str) -> Res<String>;
@@ -263,12 +286,26 @@ pub trait PageDriver: Send + Sync {
     /// One part of the page text, counted from 1.
     fn read_text(&self, app: &str, part: usize) -> Res<String>;
     fn click(&self, app: &str, target: &str) -> Res<String>;
-    /// target "" = the focused or first text field. Password fields are refused (NeedsUser).
-    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool) -> Res<String>;
+    /// Puts the pointer on something, for menus and notes that show only then.
+    fn hover(&self, app: &str, target: &str) -> Res<String>;
+    /// target "" = the focused or first text field. In a list, text is the option to choose. `add`
+    /// keeps what the field has. Password fields are refused (NeedsUser).
+    fn type_text(&self, app: &str, target: &str, text: &str, submit: bool, add: bool) -> Res<String>;
+    /// "up" | "down" (most of a screen) | "top" | "bottom"
     fn scroll(&self, app: &str, direction: &str) -> Res<String>;
+    /// Scrolls to text on the page; the same text again goes to the next place that has it.
+    fn find(&self, app: &str, text: &str) -> Res<String>;
+    /// Waits until `text` is on the page (or `gone` from it); with no text, until the page changes.
+    fn wait(&self, app: &str, text: &str, gone: bool, secs: f64) -> Res<String>;
     /// "back" | "forward" | "reload"
     fn history(&self, app: &str, how: &str) -> Res<String>;
     fn press(&self, app: &str, key: &str) -> Res<String>;
+    /// Scrolls to `target` as click does and says where it is on the screen; `at` is empty when that
+    /// is not certain. Starts nothing on the page.
+    #[allow(unused_variables)]
+    fn locate(&self, app: &str, target: &str) -> Res<Spot> {
+        no()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -293,4 +330,15 @@ pub trait AxDriver: Send + Sync {
     fn list_windows(&self) -> Res<Vec<WindowInfo>>;
     fn move_window(&self, id: &str, x: i32, y: i32, w: i32, h: i32) -> Res<()>;
     fn set_window_state(&self, id: &str, state: WinState) -> Res<()>;
+    /// Element `n`, when it can be seen. Its name never holds what the user typed.
+    #[allow(unused_variables)]
+    fn spot(&self, n: usize) -> Option<Spot> {
+        None
+    }
+    /// What has these words as its label, or as whole words in it, in the front window and the menus of
+    /// `app`: only the best kind of match. Leaves the numbers of the last snapshot alone.
+    #[allow(unused_variables)]
+    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+        no()
+    }
 }

@@ -18,6 +18,7 @@ const KEEP: usize = 3;
 
 struct Target {
     file: PathBuf,
+    chat: PathBuf,
     secrets: Secrets,
     stderr: bool,
 }
@@ -61,7 +62,10 @@ fn append(file: &Path, line: &str) -> std::io::Result<()> {
             let _ = std::fs::rename(numbered(n), numbered(n + 1)); // a missing number is normal
         }
     }
-    let mut f = std::fs::File::options().create(true).append(true).open(file)?;
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600); // they hold what the user said and did
+    let mut f = options.create(true).append(true).open(file)?;
     f.write_all(format!("{line}\n").as_bytes())
 }
 
@@ -71,13 +75,39 @@ pub fn setup(paths: &Paths, secrets: Secrets, debug: bool) -> Res<()> {
     let debug = debug || std::env::var("ALFRED_DEBUG").is_ok_and(|v| v == "1");
     let dir = std::fs::create_dir_all(paths.log_dir());
     let file = paths.log_dir().join("alfred.log");
+    #[cfg(unix)] // a log from before it was private
+    let _ = std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600));
     // Nowhere to write: stderr is better than silence.
-    let target = Target { file, secrets, stderr: debug || dir.is_err() };
+    let target =
+        Target { chat: paths.log_dir().join("chat.log"), file, secrets, stderr: debug || dir.is_err() };
     let sink = SINK.get_or_init(|| Sink(Mutex::default()));
     *sink.0.lock() = Some(Arc::new(target));
     log::set_max_level(if debug { log::LevelFilter::Debug } else { log::LevelFilter::Info });
     let ours = log::set_logger(sink).is_ok() || std::ptr::addr_eq(log::logger(), sink);
     if ours { Ok(()) } else { Err(AlfredError::internal("another logger is installed")) }
+}
+/// One line of the conversation log, ~/.alfred/logs/chat.log: `who` is a speaker or "tool <name>".
+/// Rotated and redacted like alfred.log, never on stderr. Nothing before setup().
+pub fn chat(who: &str, text: &str) {
+    let Some(sink) = SINK.get() else { return };
+    let Some(to) = sink.0.lock().clone() else { return };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = hide_passwords(&redact(&format!("{} {who}: {text}", stamp()), &(to.secrets)()));
+    let _one_at_a_time = sink.0.lock();
+    let _ = append(&to.chat, &line);
+}
+/// "my password is x" -> "my password is ***", for text that says what the user said.
+/// shortcut: hides one word after "password", hide the rest of the sentence if people dictate phrases
+pub fn hide_passwords(text: &str) -> String {
+    static SAID: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(pass(?:word|code|phrase)["'\s:=]+(?:(?:is|as)\b["'\s:=]+)?)([^\s"']+)"#).ok()
+    });
+    let Some(re) = SAID.as_ref() else { return text.to_owned() };
+    let hide = |c: &regex::Captures| match c[2].to_lowercase().starts_with("field") {
+        true => c[0].to_owned(),
+        false => format!("{}***", &c[1]),
+    };
+    re.replace_all(text, hide).into_owned()
 }
 /// Replaces each secret of 4+ characters, AIza[0-9A-Za-z_-]{20,} and sk-[A-Za-z0-9]{20,}
 /// with "***".
@@ -144,6 +174,20 @@ mod tests {
             "a1".repeat(12)
         );
         assert_eq!(redact(&line, &secrets), "a=*** b=*** abc *** ***");
+    }
+
+    #[test]
+    fn spoken_passwords_are_hidden() {
+        for (said, want) in [
+            ("My password is hunter2, go", "My password is *** go"),
+            (r#"{"goal":"log in with password hunter2"}"#, r#"{"goal":"log in with password ***"}"#),
+            (r#"{"password":"hunter2"}"#, r#"{"password":"***"}"#),
+            ("Passcode: 1234", "Passcode: ***"),
+            ("That is a password field. Please", "That is a password field. Please"),
+            ("Type the password.", "Type the password."),
+        ] {
+            assert_eq!(hide_passwords(said), want);
+        }
     }
 
     #[test]

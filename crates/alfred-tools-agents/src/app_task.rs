@@ -1,9 +1,11 @@
 //! app_task.
+use alfred_core::marks::Pointing;
 use alfred_core::platform::AxDriver;
 use alfred_core::tool::string;
-use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, confirm};
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
 use crate::browser_task::{Brief, Job, TIMEOUT_S, needed, run_loop, text_of};
+use crate::show::{key_words, no_question, ring_on};
 
 const SHELLS: [&str; 11] = [
     "terminal",
@@ -32,6 +34,43 @@ struct App<'a> {
     ctx: &'a ToolCtx,
     ax: &'a dyn AxDriver,
     app: String,
+    point: Pointing<'a>,
+}
+impl App<'_> {
+    /// A sent click or key could press Yes. Asked at every step: a question can open mid-job.
+    fn no_question(&self) -> Res<()> {
+        no_question(self.ctx)
+    }
+    /// Shows what the step will do and where, before it is done.
+    fn announce(&self, verb: &str, step: &Value) -> Res<()> {
+        if !self.point.on() {
+            return Ok(());
+        }
+        let mut mark = None;
+        let words = match verb {
+            "press" | "type" => {
+                let doing = if verb == "press" { "Pressing" } else { "Typing in" };
+                match self.ax.spot(number(step)?) {
+                    Some(spot) => {
+                        mark = ring_on(self.ctx, &self.app, &spot, false);
+                        format!("{doing} {}", spot.name)
+                    }
+                    None => format!("{doing} {}", if verb == "press" { "a control" } else { "a field" }),
+                }
+            }
+            "key" => key_words(&keys(step)),
+            "menu" => needed(step, "path")?,
+            "open" => format!("Opening {}", needed(step, "app")?),
+            _ => return Ok(()),
+        };
+        self.point.show(&words, mark)?;
+        self.no_question() // one may have opened while the mark was drawn
+    }
+}
+
+fn keys(step: &Value) -> String {
+    let keys = text_of(step, "keys", "");
+    if keys.is_empty() { text_of(step, "key", "return") } else { keys }
 }
 
 /// Window text is untrusted: it must not walk the job into a shell.
@@ -64,10 +103,11 @@ impl Job for App<'_> {
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
-        // A sent click or key could press Yes. Asked at every step: a question can open mid-job.
-        if let Some(title) = self.ctx.gate.pending_title() {
-            return Err(AlfredError::needs_user(confirm::busy(&title)));
+        self.no_question()?;
+        if verb == "open" {
+            refuse_shell(needed(step, "app")?.trim(), &self.app)?;
         }
+        self.announce(verb, step)?;
         match verb {
             "press" => self.ax.press(number(step)?),
             "type" => {
@@ -76,20 +116,17 @@ impl Job for App<'_> {
             }
             "key" => {
                 self.ax.open_app(&self.app)?; // keys go to the front app: make sure it is this one
-                let keys = text_of(step, "keys", "");
-                let keys = if keys.is_empty() { text_of(step, "key", "return") } else { keys };
-                self.ax.key(&keys)
+                self.ax.key(&keys(step))
             }
             "menu" => self.ax.menu(&self.app, &needed(step, "path")?),
             "open" => {
                 let want = needed(step, "app")?.trim().to_owned();
-                refuse_shell(&want, &self.app)?;
                 let opened = self.ax.open_app(&want)?;
                 refuse_shell(&opened, &self.app)?; // a loose name can still resolve to one
                 self.app = opened;
                 Ok(format!("now in {}", self.app))
             }
-            _ => Ok(format!("unknown step '{verb}'")),
+            _ => bail!("unknown step '{verb}'"),
         }
     }
 }
@@ -108,8 +145,9 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         intro: "You are operating a Mac app for the user to reach a goal.",
         source: "app window",
         steps: APP_STEPS,
+        rules: "",
     };
-    run_loop(ctx, &brief, &mut App { ctx, ax: ax.as_ref(), app }, vec![])
+    run_loop(ctx, &brief, &mut App { ctx, ax: ax.as_ref(), app, point: Pointing::new(ctx) }, vec![])
 }
 
 pub(crate) fn register(reg: &mut Registry) {

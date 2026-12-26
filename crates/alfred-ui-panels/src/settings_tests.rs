@@ -88,6 +88,7 @@ fn each_toggle_round_trips() {
         ("System alerts", "system_alerts"),
         ("Wellbeing remarks", "wellbeing_remarks"),
         ("Frosted background", "ui_frosted"),
+        ("Show what Alfred is doing on screen", "screen_marks"),
         ("Start at login", "start_at_login"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());

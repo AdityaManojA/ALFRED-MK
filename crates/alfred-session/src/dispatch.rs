@@ -4,6 +4,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use alfred_core::link::ToolCall;
+use alfred_core::logging::chat;
+use alfred_core::text::elide;
 use alfred_core::time::Workers;
 use alfred_core::{Registry, ToolCtx, ToolResult, Tunables, Value};
 use parking_lot::Mutex;
@@ -12,6 +14,8 @@ const NO_TOOL: &str = "[ALREADY_DONE] No tool is needed for this. Just say it to
 const TOO_MANY: &str =
     "[ALREADY_DONE] Too many tool calls for one request. Answer the user with what you have.";
 const SILENT: Option<&str> = Some("SILENT");
+/// Characters of a tool's arguments, and of its result, in the chat log.
+const LOGGED: usize = 600;
 /// Tool threads alive at once, those that outlived their timeout included.
 const MAX_ALIVE: usize = 12;
 
@@ -112,6 +116,18 @@ fn norm(v: &Value) -> Value {
     }
 }
 
+/// The arguments for the chat log, without what was typed into a password field.
+fn shown(call: &ToolCall, result: &str) -> String {
+    if result.contains("password field") {
+        return "(hidden)".into();
+    }
+    let mut args = call.args.clone();
+    if call.name == "computer_control" && args.contains_key("text") {
+        args.insert("text".into(), "(hidden)".into()); // it types blind: the field may be a password's
+    }
+    elide(&Value::Object(args).to_string(), LOGGED)
+}
+
 /// One running thread; dropping it (also when the thread could not start) lets the next one in.
 struct Slot(Arc<Dispatcher>);
 impl Drop for Slot {
@@ -154,6 +170,7 @@ impl Dispatcher {
         let name = call.name.clone();
         let refuse = |text: String, scheduling| {
             log::info!("tool.refused name={name} epoch={epoch}");
+            chat(&format!("tool {name}"), &format!("refused: {}", elide(&text, LOGGED)));
             self.guard.lock().streak += 1; // D8
             Started::Refused(ToolReply::plain(text, scheduling))
         };
@@ -190,6 +207,10 @@ impl Dispatcher {
         };
         if let Some((text, scheduling)) = refusal {
             return refuse(text, scheduling);
+        }
+        if !tool.blocking {
+            // a long job: the app may be gone before its result comes
+            chat(&format!("tool {name}"), &format!("{} started", shown(&call, "")));
         }
         let job = Arc::new(Job {
             call,
@@ -261,6 +282,8 @@ impl Dispatcher {
             let args = Value::Object(job.call.args.clone());
             self.registry.call(name, args, &job.ctx, self.cap) // D6
         });
+        let said = result.as_ref().map_or("cancelled", |r| &r.text);
+        chat(&format!("tool {name}"), &format!("{} -> {}", shown(&job.call, said), elide(said, LOGGED)));
         {
             let mut g = self.guard.lock();
             if g.epoch == Some(job.epoch) {

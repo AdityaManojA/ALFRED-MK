@@ -139,6 +139,8 @@ events! {
     ConfigChanged { keys: Vec<String> },
     CrashReported { summary: String },
     ShuttingDown,
+    /// Something to draw on the screen, over all apps.
+    Marks { op: crate::marks::MarkOp },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"

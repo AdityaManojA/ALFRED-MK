@@ -82,6 +82,9 @@ impl Native for FakeNative {
     fn screen_size(&self) -> (i32, i32) {
         (1440, 900)
     }
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        (0.0..1440.0).contains(&x) && (0.0..900.0).contains(&y)
+    }
     fn audio_get(&self, object: u32, property: u32, _scope: u32) -> Option<[u8; 4]> {
         self.audio.lock().get(&(object, property)).copied()
     }
@@ -205,7 +208,16 @@ impl PageDriver for NoPage {
     fn click(&self, _: &str, _: &str) -> Res<String> {
         unreachable!()
     }
-    fn type_text(&self, _: &str, _: &str, _: &str, _: bool) -> Res<String> {
+    fn hover(&self, _: &str, _: &str) -> Res<String> {
+        unreachable!()
+    }
+    fn type_text(&self, _: &str, _: &str, _: &str, _: bool, _: bool) -> Res<String> {
+        unreachable!()
+    }
+    fn find(&self, _: &str, _: &str) -> Res<String> {
+        unreachable!()
+    }
+    fn wait(&self, _: &str, _: &str, _: bool, _: f64) -> Res<String> {
         unreachable!()
     }
     fn scroll(&self, _: &str, _: &str) -> Res<String> {

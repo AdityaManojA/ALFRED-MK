@@ -38,6 +38,7 @@ pub(crate) trait Native: Send + Sync {
     /// Path of the app that opens web addresses.
     fn default_browser(&self) -> Option<String>;
     fn screen_size(&self) -> (i32, i32);
+    fn on_a_display(&self, x: f32, y: f32) -> bool;
     /// A CoreAudio property of four bytes (u32 or f32), main element.
     fn audio_get(&self, object: u32, property: u32, scope: u32) -> Option<[u8; 4]>;
     fn audio_set(&self, object: u32, property: u32, scope: u32, value: [u8; 4]) -> bool;
@@ -238,6 +239,12 @@ impl Native for Mac {
     fn screen_size(&self) -> (i32, i32) {
         let size = CGDisplayBounds(CGMainDisplayID()).size;
         (size.width as i32, size.height as i32)
+    }
+    fn on_a_display(&self, x: f32, y: f32) -> bool {
+        let (at, mut count) = (CGPoint { x: x.into(), y: y.into() }, 0);
+        // SAFETY: with room for none it only counts, into a live local.
+        let status = unsafe { CGGetDisplaysWithPoint(at, 0, std::ptr::null_mut(), &mut count) };
+        status != CGError::Success || count > 0
     }
     fn audio_get(&self, object: u32, property: u32, scope: u32) -> Option<[u8; 4]> {
         let (mut address, mut size, mut value) = (address(property, scope), 4u32, [0u8; 4]);
@@ -471,6 +478,8 @@ mod tests {
         Mac.default_browser();
         let (w, h) = Mac.screen_size();
         assert!(w >= 0 && h >= 0);
+        assert!(w == 0 || Mac.on_a_display(1.0, 1.0));
+        assert!(!Mac.on_a_display(-9e5, 9e5));
         Mac.automation_allowed();
         Mac.capture_allowed();
         Mac.screen_allowed();

@@ -10,7 +10,7 @@ use alfred_core::guard::Guard;
 use alfred_core::net::RealNet;
 use alfred_core::paths::Paths;
 use alfred_core::platform::Platform;
-use alfred_core::proc::RealProc;
+use alfred_core::proc::Proc;
 use alfred_core::services::Prompt;
 use alfred_core::store::Store;
 use alfred_core::time::{RealClock, RealTimers, RealWorkers};
@@ -40,7 +40,7 @@ const PARTS: [(&str, Install); 18] = [
 ];
 
 /// The real core, with the log and the crash log running.
-pub fn core() -> Arc<Core> {
+pub fn core(proc: Arc<dyn Proc>) -> Arc<Core> {
     let paths = Paths::discover();
     let (bus, clock) = (Bus::new(), Arc::new(RealClock::default()));
     let config = Arc::new(Config::new(paths.config_file(), std::env::var("GEMINI_API_KEY").ok()));
@@ -62,7 +62,7 @@ pub fn core() -> Arc<Core> {
         guard: Guard::new(paths.clone()),
         cache: Cache::new(clock.clone()),
         net: Arc::new(RealNet::new()),
-        proc: Arc::new(RealProc::new()),
+        proc,
         timers: RealTimers::new(),
         workers: Arc::new(RealWorkers),
         meter: Arc::default(),

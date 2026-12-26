@@ -113,6 +113,7 @@ Never the current working directory.
 | Everyday stores | `~/.alfred/*.json` |
 | Voice profiles | `~/.alfred/voice_profiles/` |
 | Logs | `~/.alfred/logs/alfred.log` |
+| Conversation log: what you and Alfred said, and each tool call | `~/.alfred/logs/chat.log` |
 
 Every write is atomic: a temporary file, then a rename. A file that cannot be read is set aside
 instead of being overwritten.
@@ -152,7 +153,13 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 
   From the checkout: `cargo run -p alfred -- --check`.
 - **Read the log.** `~/.alfred/logs/alfred.log` holds what Alfred did and what went wrong. Settings
-  whose names contain `key`, `secret`, `token` or `password` are never written to it.
+  whose names contain `key`, `secret`, `token` or `password` are never written to it. For browser_task
+  and app_task it has every step. `~/.alfred/logs/chat.log` has the conversation and the tool calls.
+  Only you can read these files; delete them whenever you like.
+- **Try one browser job from the shell.** `alfred --browser-task "GOAL" --tab current` prints every
+  step; `alfred --help` lists the options.
+- **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind once, in about
+  13 seconds. Settings > "Show what Alfred is doing on screen" turns them off.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
 - **Alfred cannot hear you.** Check the Microphone permission (section 5) and the microphone chosen in
   Settings.

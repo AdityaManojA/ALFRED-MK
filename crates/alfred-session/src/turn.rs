@@ -4,6 +4,7 @@ use std::path::Path;
 use alfred_core::Event;
 use alfred_core::bus::{Level, Role};
 use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
+use alfred_core::logging::chat;
 use alfred_core::services::{Ask, Prompt};
 use alfred_core::tool::Then;
 
@@ -148,18 +149,28 @@ impl Task {
         if !said.is_empty() {
             self.lines.pop();
         }
-        self.line(Role::Alfred, &(said + text));
+        chat(who.trim_end_matches(": "), &format!("... {text}"));
+        self.keep_line(Role::Alfred, &(said + text));
     }
     fn line(&mut self, role: Role, text: &str) {
+        if !text.trim().is_empty() {
+            chat(&self.who(role), text);
+        }
+        self.keep_line(role, text);
+    }
+    fn who(&self, role: Role) -> String {
+        match role {
+            Role::User => "User".into(),
+            _ => self.core.config.assistant_name(),
+        }
+    }
+    fn keep_line(&mut self, role: Role, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
         self.transcript(role, text, true);
-        let who = match role {
-            Role::User => "User".into(),
-            _ => self.core.config.assistant_name(),
-        };
+        let who = self.who(role);
         self.lines.push(format!("{who}: {text}"));
         let extra = self.lines.len().saturating_sub(200);
         self.lines.drain(..extra);

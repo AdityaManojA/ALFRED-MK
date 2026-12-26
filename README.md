@@ -40,7 +40,7 @@ window; it keeps the tools and the files of the Python versions.
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
   it to the menu bar icon.
-- **Tools.** 84 tools, grouped as in the architecture document:
+- **Tools.** 85 tools, grouped as in the architecture document:
 
 | Group | Tools |
 |---|---|
@@ -57,13 +57,16 @@ window; it keeps the tools and the files of the Python versions.
 | Communication | `gmail_manager`, `send_message`, `meeting_notes` |
 | Files | `file_controller`, `search_documents`, `storage_report`, `desktop_control`, `file_processor` |
 | Computer | `computer_settings`, `computer_control`, `window_manager`, `open_app` |
-| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent` |
+| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen` |
 | System and clipboard | `system_status`, `system_monitor`, `process_manager`, `update_app_icon`, `game_updater`, `clipboard_manager`, `clipboard_history`, `protocol_engine` |
 
 Ask in your own words; the names above are what the model calls. Some tools exist only where
 they work: window moving needs macOS, or Linux with `wmctrl`; the browser page driver and the
 native-app driver are macOS only.
 
+- **Marks on the screen** (macOS). While Alfred works in an app or a page he rings what he is about
+  to use and says it in a caption. Ask "where is the export button" and he points at it. The marks
+  let every click through. Settings > "Show what Alfred is doing on screen" turns them off.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash) wait for a click on Yes or No. The model cannot answer for you.
 
@@ -114,6 +117,7 @@ otherwise the checkout. It is never the current working directory.
 | Voice profiles | `~/.alfred/voice_profiles/` |
 | Optional service secrets, such as Spotify (read only) | `~/.alfred/secrets.env` |
 | Logs | `~/.alfred/logs/alfred.log` |
+| Conversation log: what you and Alfred said, and each tool call | `~/.alfred/logs/chat.log` |
 
 Every write is atomic (a temporary file, then a rename). A file that cannot be read is set aside
 instead of being overwritten.

@@ -1,156 +1,17 @@
 //! browser_control, browser_task, app_task against fake page and accessibility drivers.
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use alfred_core::platform::{AxDriver, AxSnap, PageDriver, PageSnap, TabInfo, WinState, WindowInfo};
+use alfred_core::platform::TabInfo;
 use alfred_core::services::{Ask, Llm, Services};
 use alfred_core::testkit::{TestBed, assert_matches_legacy, rt};
 use alfred_core::tool::Cancel;
-use alfred_core::{AlfredError, Res, ToolCtx, Value, json};
-use parking_lot::Mutex;
+use alfred_core::{AlfredError, ToolCtx, Value, json};
+use fakes::{FakeAx, FakePage};
+
+mod fakes;
 
 const BEGIN: &str = "<<<BEGIN UNTRUSTED CONTENT>>>";
 const END: &str = "<<<END UNTRUSTED CONTENT>>>";
-
-#[derive(Default)]
-struct Log {
-    calls: Mutex<Vec<String>>,
-    fail: Mutex<HashMap<&'static str, AlfredError>>,
-    cancel_on: Mutex<Option<(&'static str, Cancel)>>,
-}
-impl Log {
-    fn did(&self, name: &'static str, args: String) -> Res<String> {
-        self.calls.lock().push(format!("{name} {args}").trim_end().to_owned());
-        if let Some((at, cancel)) = &*self.cancel_on.lock()
-            && *at == name
-        {
-            cancel.set();
-        }
-        self.fail.lock().get(name).cloned().map_or_else(|| Ok(format!("{name} ok")), Err)
-    }
-    fn calls(&self) -> Vec<String> {
-        self.calls.lock().clone()
-    }
-}
-
-#[derive(Default)]
-struct FakePage {
-    log: Log,
-    text: Mutex<String>,
-    /// Parts 2 and on of the page text.
-    more: Mutex<Vec<String>>,
-    tabs: Mutex<Vec<TabInfo>>,
-}
-impl PageDriver for FakePage {
-    fn pick_browser(&self, name: &str) -> Res<String> {
-        self.log.did("pick_browser", name.into())?;
-        match name {
-            "Firefox" | "Finder" => {
-                Err(AlfredError::user(format!("I can drive Safari, Chrome, Brave or Edge, not {name}.")))
-            }
-            "Brave Browser" => Ok(name.into()),
-            _ => Ok("Safari".into()),
-        }
-    }
-    fn goto(&self, _: &str, url: &str) -> Res<String> {
-        self.log.did("goto", url.into())
-    }
-    fn new_tab(&self, _: &str) -> Res<String> {
-        self.log.did("new_tab", String::new())
-    }
-    fn close_tab(&self, _: &str, q: &str) -> Res<String> {
-        self.log.did("close_tab", q.into())
-    }
-    fn switch_tab(&self, _: &str, d: &str) -> Res<String> {
-        self.log.did("switch_tab", d.into())
-    }
-    fn list_tabs(&self, app: &str) -> Res<Vec<TabInfo>> {
-        self.log.did("list_tabs", app.into())?;
-        Ok(self.tabs.lock().clone())
-    }
-    fn focus_tab(&self, _: &str, q: &str) -> Res<String> {
-        self.log.did("focus_tab", q.into())
-    }
-    fn reopen_tab(&self, _: &str) -> Res<String> {
-        self.log.did("reopen_tab", String::new())
-    }
-    fn close_window(&self, _: &str) -> Res<String> {
-        self.log.did("close_window", String::new())
-    }
-    fn snapshot(&self, _: &str) -> Res<PageSnap> {
-        self.log.did("snapshot", String::new())?;
-        Ok(PageSnap {
-            url: "https://a.test/".into(),
-            title: "A".into(),
-            text: self.text.lock().clone(),
-            parts: self.more.lock().len() + 1,
-            controls: vec!["0 a \"Home\" -> https://a.test/".into()],
-        })
-    }
-    fn read_text(&self, _: &str, part: usize) -> Res<String> {
-        self.log.did("read_text", part.to_string())?;
-        let more = self.more.lock();
-        more.get(part - 2).cloned().ok_or_else(|| AlfredError::user(format!("no part {part}")))
-    }
-    fn click(&self, _: &str, t: &str) -> Res<String> {
-        self.log.did("click", t.into())
-    }
-    fn type_text(&self, _: &str, t: &str, text: &str, submit: bool) -> Res<String> {
-        self.log.did("type_text", format!("{t}|{text}|{submit}"))
-    }
-    fn scroll(&self, _: &str, d: &str) -> Res<String> {
-        self.log.did("scroll", d.into())
-    }
-    fn history(&self, _: &str, how: &str) -> Res<String> {
-        self.log.did("history", how.into())
-    }
-    fn press(&self, _: &str, key: &str) -> Res<String> {
-        self.log.did("press", key.into())
-    }
-}
-
-#[derive(Default)]
-struct FakeAx {
-    log: Log,
-    untrusted: Mutex<bool>,
-}
-impl AxDriver for FakeAx {
-    fn trusted(&self) -> bool {
-        !*self.untrusted.lock()
-    }
-    fn permission_hint(&self) -> &'static str {
-        "Allow Accessibility."
-    }
-    fn open_app(&self, name: &str) -> Res<String> {
-        self.log.did("open_app", name.into())?;
-        let mut c = name.chars();
-        Ok(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default())
-    }
-    fn snapshot(&self, app: &str) -> Res<AxSnap> {
-        Ok(AxSnap { app: app.into(), window: "All Notes".into(), elements: vec!["[1] Button".into()] })
-    }
-    fn press(&self, n: usize) -> Res<String> {
-        self.log.did("press", n.to_string())
-    }
-    fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String> {
-        self.log.did("set_text", format!("{n}|{text}|{submit}"))
-    }
-    fn key(&self, combo: &str) -> Res<String> {
-        self.log.did("key", combo.into())
-    }
-    fn menu(&self, app: &str, path: &str) -> Res<String> {
-        self.log.did("menu", format!("{app}|{path}"))
-    }
-    fn list_windows(&self) -> Res<Vec<WindowInfo>> {
-        Ok(vec![])
-    }
-    fn move_window(&self, _: &str, _: i32, _: i32, _: i32, _: i32) -> Res<()> {
-        Ok(())
-    }
-    fn set_window_state(&self, _: &str, _: WinState) -> Res<()> {
-        Ok(())
-    }
-}
 
 fn bed() -> (TestBed, Arc<FakePage>, Arc<FakeAx>) {
     let bed = TestBed::with(alfred_tools_agents::register);
@@ -187,7 +48,15 @@ fn install_registers_every_tool_with_its_legacy_schema() {
     let names = bed.registry.names();
     assert_eq!(
         names,
-        ["app_task", "ask_claude", "browser_control", "browser_task", "code_helper", "dev_agent"]
+        [
+            "app_task",
+            "ask_claude",
+            "browser_control",
+            "browser_task",
+            "code_helper",
+            "dev_agent",
+            "show_on_screen"
+        ]
     );
     assert_matches_legacy(&bed.registry, &names);
 }
@@ -270,6 +139,9 @@ fn tab_and_page_actions_reach_the_driver() {
         json!({"action": "close_window"}),
         json!({"action": "click", "text": "Sign in"}),
         json!({"action": "type", "selector": "#q", "text": "hello"}),
+        json!({"action": "type", "selector": "#q", "text": "more", "clear_first": false}),
+        json!({"action": "hover", "text": "Menu"}),
+        json!({"action": "find", "text": "Prices"}),
         json!({"action": "fill_form", "fields": {"#b": "1", "#a": 2}}),
         json!({"action": "scroll", "direction": "up"}),
         json!({"action": "press", "key": "Escape"}),
@@ -291,6 +163,9 @@ fn tab_and_page_actions_reach_the_driver() {
             "close_window",
             "click Sign in",
             "type_text #q|hello|false",
+            "type_text #q|more|false|add",
+            "hover Menu",
+            "find Prices",
             "type_text #b|1|false",
             "type_text #a|2|false",
             "scroll up",
@@ -386,6 +261,7 @@ fn a_task_reads_on_and_moves_between_tabs() {
             json!({"do": "read"}),
             json!({"do": "read"}),
             json!({"do": "read"}),
+            json!({"do": "read"}),
             json!({"do": "tabs"}),
             json!({"do": "tab", "name": "bank"}),
             json!({"do": "tab"}),
@@ -394,15 +270,16 @@ fn a_task_reads_on_and_moves_between_tabs() {
     );
     assert_eq!(bed.call("browser_task", json!({"goal": "x", "tab": "current"})), "ok");
     let prompts = asked(&bed);
-    assert!(prompts[0].contains("Page text (1 of 3 parts read):\npage words\n"));
-    assert!(prompts[2].contains("(3 of 3 parts read):\npage words second third\n"));
-    assert!(prompts[3].contains("failed: no part 4") && prompts[3].contains("second third"));
-    let (tabs, end) = (prompts[4].find("Open tabs:\n- Bank").unwrap(), prompts[4].find(END).unwrap());
-    assert!(tabs < end && prompts[4].matches(END).count() == 1); // titles are page content too
-    assert!(prompts[4].contains("second third"));
+    assert!(prompts[0].contains("On the screen now:\npage words\n") && !prompts[0].contains("parts read"));
+    assert!(prompts[1].contains("1 of 3 parts read:\npage words\n"));
+    assert!(prompts[3].contains("3 of 3 parts read:\npage words second third\n"));
+    assert!(prompts[4].contains("failed: no part 4") && prompts[4].contains("second third"));
+    let (tabs, end) = (prompts[5].find("Open tabs:\n- Bank").unwrap(), prompts[5].find(END).unwrap());
+    assert!(tabs < end && prompts[5].matches(END).count() == 1); // titles are page content too
+    assert!(prompts[5].contains("second third"));
     // another tab, another page: the old text is gone, the list stays, so it need not be asked for again
-    assert!(prompts[5].contains("Open tabs:") && prompts[5].contains("(1 of 3 parts read)"));
-    assert!(prompts[6].contains("failed: 'name'"));
+    assert!(prompts[6].contains("Open tabs:") && !prompts[6].contains("parts read"));
+    assert!(prompts[7].contains("failed: 'name'"));
     assert!(page.log.calls().contains(&"focus_tab bank".to_owned()));
 }
 
@@ -443,9 +320,9 @@ fn browser_task_runs_steps_until_done() {
             "new_tab",
             "goto https://news.ycombinator.com",
             "snapshot",
-            "click 0",
+            "click [0]",
             "snapshot",
-            "type_text 2|hi |true",
+            "type_text [2]|hi |true",
             "snapshot",
         ]
     );
@@ -453,6 +330,59 @@ fn browser_task_runs_steps_until_done() {
     assert_eq!(prompts.len(), 3);
     assert!(prompts[0].contains("0. opened https://news.ycombinator.com -> goto ok"));
     assert!(prompts[2].contains("2. {\"do\":\"type\"") && prompts[2].contains("type_text ok"));
+}
+
+#[test]
+fn every_kind_of_page_step_reaches_the_driver() {
+    if !MAC {
+        return;
+    }
+    let (bed, page, _) = bed();
+    replies(
+        &bed,
+        &[
+            json!({"do": "hover", "ref": "[3]"}),
+            json!({"do": "select", "ref": 4, "option": "Blue"}),
+            json!({"do": "select", "option": "Blue"}),
+            json!({"do": "type", "text": "x", "add": true}),
+            json!({"do": "find", "text": "Prices"}),
+            json!({"do": "wait", "text": "Loading", "gone": true}),
+            json!({"do": "done"}),
+        ],
+    );
+    assert_eq!(task(&bed, "x"), "Done.");
+    let calls = page.log.calls();
+    let did: Vec<&String> = calls.iter().filter(|c| *c != "snapshot").skip(2).collect();
+    let want = [
+        "hover [3]",
+        "type_text [4]|Blue|false",
+        "type_text |x|false|add",
+        "find Prices",
+        "wait Loading|true|10",
+    ];
+    assert_eq!(did, want);
+    let prompts = asked(&bed);
+    assert!(prompts[3].contains("failed: 'ref'"));
+    let at = |s| prompts[0].find(s).unwrap();
+    assert!(at("Controls on the screen") < at("[0] a") && at("[0] a") < at("Controls elsewhere"));
+    assert!(at("Controls elsewhere") < at("[1] button"));
+}
+
+#[test]
+fn a_step_without_effect_is_not_done_again_on_the_same_page() {
+    if !MAC {
+        return;
+    }
+    let (bed, page, _) = bed();
+    page.log.fail.lock().insert("click", AlfredError::user("Nothing on the page matches 5."));
+    replies(&bed, &vec![json!({"do": "click", "ref": 5}); 6]);
+    let said = task(&bed, "x");
+    assert!(
+        said.starts_with("I got stuck: I found no other way to go on. Last: failed: not done again"),
+        "{said}"
+    );
+    assert_eq!(page.log.calls().iter().filter(|c| c.starts_with("click")).count(), 1);
+    assert_eq!(asked(&bed).len(), 4);
 }
 
 #[test]
@@ -609,7 +539,10 @@ fn unreadable_page_and_no_answer() {
     let (bed, page, _) = bed();
     page.log.fail.lock().insert("snapshot", AlfredError::user("I could not read the page: x"));
     replies(&bed, &[json!({"do": "scroll"})]);
-    assert_eq!(task(&bed, "x"), "I could not work out the next step. Last: scroll ok.");
+    assert_eq!(
+        task(&bed, "x"),
+        "I stopped before the end: Gemini gave me no usable answer. Last: scroll ok."
+    );
     assert!(asked(&bed)[0].contains("(could not read the web page: I could not read the page: x)"));
 }
 
@@ -688,7 +621,7 @@ fn a_decimal_element_number_is_still_that_element() {
     );
     task(&bed, "x");
     let calls = page.log.calls();
-    assert!(calls.contains(&"click 4".to_owned()) && calls.contains(&"type_text 7|a|false".to_owned()));
+    assert!(calls.contains(&"click [4]".to_owned()) && calls.contains(&"type_text [7]|a|false".to_owned()));
 }
 
 #[test]
@@ -719,4 +652,34 @@ fn app_task_permission_failures_and_no_shell() {
     replies(&bed, &[json!({"do": "open", "app": "terminal"}), json!({"do": "done", "say": "ok"})]);
     assert_eq!(app(&bed, "terminal"), "ok");
     assert_eq!(bed.call("app_task", json!({"goal": "x"})), "Missing: app.");
+}
+
+#[test]
+fn the_log_traces_every_step_without_passwords() {
+    if !MAC {
+        return;
+    }
+    let (bed, page, _) = bed();
+    let paths = &bed.core.paths;
+    alfred_core::logging::setup(paths, Arc::new(Vec::new), false).unwrap();
+    replies(&bed, &[json!({"do": "click", "ref": 41}), json!({"do": "done", "say": "Traced."})]);
+    assert_eq!(task(&bed, "trace it with password hunter2"), "Traced.");
+    bed.llm.replies.lock().clear();
+    assert!(task(&bed, "no answer").starts_with("I stopped before the end"));
+    page.log.fail.lock().insert("type_text", AlfredError::needs_user("That is a password field."));
+    replies(&bed, &[json!({"do": "type", "ref": 1, "text": "hunter3"})]);
+    task(&bed, "log in");
+    let log = std::fs::read_to_string(paths.log_dir().join("alfred.log")).unwrap();
+    for part in [
+        r#"task.start source="web page" goal="trace it with password ***""#,
+        r#"task.step n=1 at="Current page: https://a.test/"#,
+        r#"step={"do":"click","ref":41} result="click ok""#,
+        r#"result="the model ended the job with done""#,
+        r#"task.end say="Traced.""#,
+        "task.no_step n=1 answer=None",
+        r#"step=(hidden) result="That is a password field.""#,
+    ] {
+        assert!(log.contains(part), "{part} is not in\n{log}");
+    }
+    assert!(!log.contains("hunter"));
 }
