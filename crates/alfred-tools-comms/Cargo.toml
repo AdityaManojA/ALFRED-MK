@@ -1,0 +1,25 @@
+[package]
+name = "alfred-tools-comms"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+base64.workspace = true
+chrono.workspace = true
+imap.workspace = true
+lettre.workspace = true
+log.workspace = true
+mailparse.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+rustls.workspace = true
+scraper.workspace = true
+serde_json.workspace = true
+# TLS roots for IMAP with our own socket timeouts; already in the tree through lettre.
+webpki-roots = "1"
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

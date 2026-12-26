@@ -1,0 +1,18 @@
+[package]
+name = "alfred-session"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }
+chrono.workspace = true

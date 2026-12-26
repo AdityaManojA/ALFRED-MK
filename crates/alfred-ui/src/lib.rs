@@ -1,0 +1,71 @@
+//! The window, the tray and the global hotkey.
+mod app;
+mod frost;
+mod hotkey;
+#[cfg(target_os = "macos")]
+mod mac;
+mod orb;
+mod tray;
+mod video;
+mod window;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use alfred_core::bus::{Event, EventKind};
+use alfred_core::{AlfredError, Res};
+use alfred_ui_kit::UiDeps;
+
+/// Blocks on the main thread until ShuttingDown. Publishes QuitRequested when the window
+/// loop ends by itself.
+pub fn run(deps: UiDeps) -> Res<()> {
+    let bus = deps.core.bus.clone();
+    // Opened before the window exists, so nothing published meanwhile is lost.
+    let events = bus.channel(EventKind::ALL);
+    let place = window::Place::load(&deps.core.paths, &screens(&deps));
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(window::title(&deps.core.config.assistant_name()))
+        .with_inner_size(place.map_or(window::SIZE, |p| p.size))
+        .with_min_inner_size(window::MIN_SIZE)
+        .with_transparent(true)
+        .with_app_id("alfred");
+    if let Some(place) = place {
+        viewport = viewport.with_position(place.pos);
+    }
+    if let Some(icon) = tray::app_icon(&deps.core, 256) {
+        let (width, height) = icon.dimensions();
+        viewport = viewport.with_icon(egui::IconData { rgba: icon.into_raw(), width, height });
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: place.is_none(),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    // Set once the shutdown is under way or was asked for: a second request would force the exit.
+    let ending = Arc::new(AtomicBool::new(false));
+    let flag = ending.clone();
+    let make: eframe::AppCreator<'_> =
+        Box::new(move |cc| Ok(Box::new(app::App::open(cc, deps, events, flag))));
+    let result = eframe::run_native("ALFRED", options, make);
+    if !ending.swap(true, Ordering::Relaxed) {
+        bus.publish(Event::QuitRequested);
+    }
+    result.map_err(|e| AlfredError::internal(format!("The window could not be opened: {e}")))
+}
+
+/// Where a saved position may be, in points from the top left of the main screen.
+fn screens(deps: &UiDeps) -> Vec<egui::Rect> {
+    #[cfg(target_os = "macos")]
+    let found = {
+        let _ = deps;
+        mac::screens()
+    };
+    // shortcut: only the main screen; elsewhere a window left on a second one opens centred.
+    #[cfg(not(target_os = "macos"))]
+    let found = {
+        let (w, h) = deps.platform.screen_size();
+        vec![egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))]
+    };
+    found
+}

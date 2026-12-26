@@ -1,0 +1,17 @@
+[package]
+name = "alfred-tools-money"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+chrono.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

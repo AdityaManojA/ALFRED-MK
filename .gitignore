@@ -110,3 +110,6 @@ data/schedule.json
 data/watchlist.json
 # built by scripts/make_macos_app.py
 *.app/
+
+# Rust build output
+target/

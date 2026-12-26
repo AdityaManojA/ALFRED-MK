@@ -1,0 +1,367 @@
+//! Service traits and the bag that holds them. Crates reach each other only through these.
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use chrono::{NaiveDate, NaiveDateTime};
+use parking_lot::RwLock;
+use serde_json::Value;
+
+use crate::bus::{Playback, State};
+use crate::{AlfredError, Res};
+
+// ---- session (alfred-session) ----
+/// An app prompt for the model. tag "ANNOUNCE" sends "[ANNOUNCE] Tell the user this now, in one
+/// short sentence: <text>"; any other tag sends "[<tag>] <text>".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prompt {
+    pub text: String,
+    pub tag: String,
+    pub key: String,
+    pub priority: i32,
+    pub ttl_s: f64,
+    pub tools_allowed: bool,
+    pub needs_awake: bool,
+}
+impl Prompt {
+    pub fn announce(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tag: "ANNOUNCE".into(),
+            key: String::new(),
+            priority: 5,
+            ttl_s: 120.0,
+            tools_allowed: false,
+            needs_awake: false,
+        }
+    }
+    pub fn tagged(tag: &str, text: impl Into<String>) -> Self {
+        Self { tag: tag.into(), ..Self::announce(text) }
+    }
+    /// The same non-empty key replaces a queued prompt.
+    pub fn key(mut self, k: &str) -> Self {
+        self.key = k.into();
+        self
+    }
+    pub fn priority(mut self, p: i32) -> Self {
+        self.priority = p;
+        self
+    }
+    pub fn ttl(mut self, s: f64) -> Self {
+        self.ttl_s = s;
+        self
+    }
+    pub fn tools_allowed(mut self) -> Self {
+        self.tools_allowed = true;
+        self
+    }
+    pub fn needs_awake(mut self) -> Self {
+        self.needs_awake = true;
+        self
+    }
+}
+/// Every method is thread-safe and returns at once.
+pub trait SessionApi: Send + Sync {
+    /// Queued until the conversation is idle; never interrupts speech. Offline or expired: shown
+    /// as a Toast instead.
+    fn say(&self, prompt: Prompt);
+    fn send_user_text(&self, text: &str, source: &str);
+    fn send_image(&self, jpeg: Vec<u8>, note: &str);
+    fn interrupt(&self);
+    fn sleep(&self, reason: &str);
+    fn wake(&self, reason: &str);
+    fn reconnect(&self, reason: &str, fresh: bool);
+    fn request_shutdown(&self);
+    /// A fresh session; publishes ChatCleared.
+    fn clear_chat(&self);
+    fn state(&self) -> State;
+    fn is_awake(&self) -> bool;
+    /// Model turn, tool running or user speaking.
+    fn is_busy(&self) -> bool;
+    /// Since the last real user input.
+    fn seconds_since_user(&self) -> f64;
+    fn hold_prompts(&self, seconds: f64);
+}
+
+// ---- brain (alfred-gemini) ----
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Fast,
+    Smart,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub prompt: String,
+    pub tier: Tier,
+    pub parts: Vec<(Vec<u8>, String)>,
+    pub timeout_s: f64,
+}
+impl Ask {
+    pub fn fast(prompt: impl Into<String>) -> Self {
+        Self { prompt: prompt.into(), tier: Tier::Fast, parts: vec![], timeout_s: 20.0 }
+    }
+    pub fn smart(prompt: impl Into<String>) -> Self {
+        Self { tier: Tier::Smart, ..Self::fast(prompt) }
+    }
+    /// An image, audio or PDF part.
+    pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {
+        self.parts.push((bytes, mime.into()));
+        self
+    }
+    pub fn timeout(mut self, s: f64) -> Self {
+        self.timeout_s = s;
+        self
+    }
+}
+/// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
+pub trait Llm: Send + Sync {
+    fn text(&self, ask: &Ask) -> Option<String>;
+    fn json(&self, ask: &Ask) -> Option<Value>;
+    /// Google-grounded answer; None on failure or while the quota breaker is open.
+    fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
+}
+pub trait Memory: Send + Sync {
+    fn get(&self, category: &str, key: &str) -> Option<String>;
+    /// A sentence.
+    fn save(&self, category: &str, key: &str, value: &str) -> Res<String>;
+    fn forget(&self, category: &str, key: &str) -> Res<bool>;
+    /// (category, key, value)
+    fn search(&self, query: &str, limit: usize) -> Vec<(String, String, String)>;
+    fn prompt_block(&self) -> String;
+    fn add_session_summary(&self, summary: &str, language: &str) -> Res<()>;
+    /// A raw top-level key such as "monitors".
+    fn section(&self, name: &str, default: Value) -> Value;
+    fn set_section(&self, name: &str, value: Value) -> Res<()>;
+}
+
+/// spec/prompt.txt filled in; built once per connection, off the UI thread.
+pub trait PromptBuilder: Send + Sync {
+    /// tools: the declared tool names, for {capabilities}.
+    fn build(&self, tools: &[&str]) -> String;
+}
+
+// ---- services ----
+/// Stored tasks keep the on-disk JSON shape (id, name, trigger_time, recurrence, action_type,
+/// payload, status, warned, acknowledged).
+pub trait Scheduler: Send + Sync {
+    /// recurrence "once" | "daily"; action_type "speak" | "reminder" | "macro"; payload is an
+    /// object, or text that becomes {"message": text}. Returns the stored task.
+    fn add(
+        &self,
+        name: &str,
+        when: NaiveDateTime,
+        recurrence: &str,
+        action_type: &str,
+        payload: Value,
+    ) -> Res<Value>;
+    /// How many were cancelled.
+    fn cancel(&self, id_or_name: &str) -> Res<usize>;
+    fn tasks(&self, active_only: bool) -> Vec<Value>;
+    fn due_on(&self, day: NaiveDate) -> Vec<Value>;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NewsItem {
+    pub title: String,
+    pub url: String,
+    pub source: String,
+    pub snippet: String,
+    pub date: String,
+}
+pub trait Search: Send + Sync {
+    /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
+    fn web(&self, query: &str, mode: &str) -> Res<String>;
+    fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MailItem {
+    pub sender: String,
+    pub subject: String,
+    pub snippet: String,
+}
+pub trait Mail: Send + Sync {
+    fn configured(&self) -> bool;
+    /// (total unread, newest first)
+    fn unread(&self, max_count: usize) -> Res<(usize, Vec<MailItem>)>;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Capture {
+    pub jpeg: Vec<u8>,
+    /// "[IMAGE SOURCE: SCREEN CAPTURE]" or "[IMAGE SOURCE: WEBCAM]"
+    pub note: String,
+    /// "[WINDOW_CONTEXT] App: ... | Title: ... | Monitor: ..."
+    pub context: String,
+}
+/// Text and its box as fractions of the image, origin top left.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OcrLine {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+pub trait Vision: Send + Sync {
+    /// Monitors count from 1.
+    fn screen(&self, monitor: u32) -> Res<Capture>;
+    fn camera(&self) -> Res<Capture>;
+    fn close_camera(&self) -> String;
+    fn ocr(&self, image: &[u8]) -> Res<Vec<OcrLine>>;
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoStatus {
+    pub state: Playback,
+    pub title: String,
+    pub position_s: f64,
+    pub duration_s: f64,
+    pub volume: u8,
+}
+pub trait Video: Send + Sync {
+    /// Query or URL; "Starting <title>."
+    fn play(&self, target: &str, start_s: f64) -> Res<String>;
+    /// toggle | pause | resume | stop | fullscreen | replay | seek | seek_rel | volume | louder |
+    /// quieter | mute | unmute | query_time
+    fn command(&self, action: &str, value: f64) -> Res<String>;
+    fn status(&self) -> VideoStatus;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MusicStatus {
+    pub playing: bool,
+    pub track: String,
+    pub volume: u8,
+}
+pub trait Music: Send + Sync {
+    /// play | pause | toggle | next | prev | stop | volume
+    fn command(&self, action: &str, value: f64) -> Res<String>;
+    fn status(&self) -> MusicStatus;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FocusStatus {
+    pub active: bool,
+    pub label: String,
+    pub minutes_left: i64,
+    pub paused: bool,
+}
+pub trait Focus: Send + Sync {
+    fn status(&self) -> FocusStatus;
+}
+pub trait Watch: Send + Sync {
+    fn summary(&self) -> String;
+    fn stop_all(&self) -> usize;
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Quote {
+    pub symbol: String,
+    pub display_name: String,
+    pub price: f64,
+    pub change_pct: f64,
+    pub currency: String,
+}
+pub trait Market: Send + Sync {
+    fn quote(&self, symbol: &str) -> Option<Quote>;
+    fn watches(&self) -> Vec<Value>;
+}
+pub trait Phone: Send + Sync {
+    /// Starts the server on first use; publishes PhonePairing.
+    fn start_pairing(&self);
+    fn stop(&self);
+    fn is_linked(&self) -> bool;
+}
+
+// ---- the bag ----
+/// Filled once at boot. Empty = the feature is absent or failed to start.
+pub struct Slot<T: ?Sized> {
+    label: &'static str,
+    cell: OnceLock<Arc<T>>,
+}
+impl<T: ?Sized> Slot<T> {
+    const fn new(label: &'static str) -> Self {
+        Self { label, cell: OnceLock::new() }
+    }
+    /// A second set is ignored and logged.
+    pub fn set(&self, v: Arc<T>) {
+        if self.cell.set(v).is_err() {
+            log::error!("{} was set twice", self.label);
+        }
+    }
+    pub fn get(&self) -> Option<Arc<T>> {
+        self.cell.get().cloned()
+    }
+    /// Err "<Label> is not available right now."
+    pub fn need(&self) -> Res<Arc<T>> {
+        self.get().ok_or_else(|| AlfredError::user(format!("{} is not available right now.", self.label)))
+    }
+}
+macro_rules! bag {
+    ($($name:ident: $t:ty = $label:literal),* $(,)?) => {
+        pub struct Services {
+            $( pub $name: Slot<$t>, )*
+            ext: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+        }
+        impl Default for Services {
+            fn default() -> Self { Self { $( $name: Slot::new($label), )* ext: RwLock::default() } }
+        }
+        impl Services {
+            /// slot name -> filled, for the boot log and --check.
+            pub fn loaded(&self) -> Vec<(&'static str, bool)> {
+                vec![$( (stringify!($name), self.$name.cell.get().is_some()) ),*]
+            }
+        }
+    };
+}
+bag! {
+    session: dyn SessionApi = "Session",
+    audio_in: dyn crate::audio::MicSource = "The microphone",
+    audio_out: dyn crate::audio::SpeakerSink = "The speaker",
+    wake: dyn crate::audio::WakeDetector = "The wake word",
+    ducker: dyn crate::audio::Ducker = "Ducking",
+    llm: dyn Llm = "Gemini",
+    memory: dyn Memory = "Memory",
+    scheduler: dyn Scheduler = "Scheduler",
+    search: dyn Search = "Search",
+    mail: dyn Mail = "Mail",
+    vision: dyn Vision = "Vision",
+    video: dyn Video = "Video",
+    music: dyn Music = "Music",
+    focus: dyn Focus = "Focus",
+    watch: dyn Watch = "Watch",
+    market: dyn Market = "Market",
+    phone: dyn Phone = "Phone",
+    link: dyn crate::link::LinkFactory = "The live link",
+    prompt: dyn PromptBuilder = "The system prompt",
+    devices: dyn crate::audio::AudioDevices = "The device list",
+}
+impl Services {
+    /// A concrete service for tools of the same crate (e.g. Spotify, FocusSessions). Never used
+    /// across crates.
+    pub fn put_ext<T: Any + Send + Sync>(&self, v: Arc<T>) {
+        self.ext.write().insert(TypeId::of::<T>(), v);
+    }
+    pub fn ext<T: Any + Send + Sync>(&self) -> Res<Arc<T>> {
+        self.ext
+            .read()
+            .get(&TypeId::of::<T>())
+            .cloned()
+            .and_then(|a| a.downcast().ok())
+            .ok_or_else(|| AlfredError::user("That is not available right now."))
+    }
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::testkit::{FakeLlm, FakeSession};
+
+    #[test]
+    fn slots_and_extras() {
+        let s = Services::default();
+        let say = |e: AlfredError| e.say;
+        assert_eq!(s.audio_out.need().err().map(say).unwrap(), "The speaker is not available right now.");
+        s.llm.set(Arc::new(FakeLlm::default()));
+        s.llm.set(Arc::new(FakeLlm::default())); // ignored
+        assert_eq!(s.loaded().into_iter().filter(|l| l.1).collect::<Vec<_>>(), [("llm", true)]);
+        assert!(s.ext::<FakeSession>().is_err());
+        let own = Arc::new(FakeSession::default());
+        s.put_ext(own.clone());
+        assert!(Arc::ptr_eq(&s.ext::<FakeSession>().unwrap(), &own));
+    }
+}

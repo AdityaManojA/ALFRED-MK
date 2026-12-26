@@ -1,0 +1,2 @@
+[build]
+jobs = 4          # the machine has 16 GB and is shared

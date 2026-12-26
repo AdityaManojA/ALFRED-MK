@@ -1,0 +1,355 @@
+//! system_status, system_monitor, and the one place that reads the machine (sysinfo).
+use std::path::Path;
+use std::sync::Arc;
+
+use alfred_core::proc::Cmd;
+use alfred_core::tool::{boolean, integer, number, string};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
+use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System};
+
+use crate::processes::{kill, line, parse_action};
+
+const NO_PRIORITY: &str =
+    "Pausing a process or changing its priority is not supported. I can end a process instead.";
+const NO_SOCKETS: &str = "Scanning network connections is not supported.";
+
+#[derive(Clone, Debug, Default)]
+pub struct Process {
+    pub pid: u32,
+    pub name: String,
+    /// Percent of one core.
+    pub cpu: f64,
+    pub mb: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    pub cpu: f64,
+    pub ram_used: u64,
+    pub ram_total: u64,
+    pub disk_free: u64,
+    pub disk_total: u64,
+    pub uptime_s: u64,
+    /// This app's pid and its parent's.
+    pub me: u32,
+    pub parent: u32,
+    pub processes: Vec<Process>,
+    pub temperature: Option<f64>,
+    /// Bytes received and sent since the computer started.
+    pub network: Option<(u64, u64)>,
+}
+
+pub type Probe = Arc<dyn Fn(&ToolCtx) -> Res<Reading> + Send + Sync>;
+
+/// One reading of the machine; CPU load needs two looks 0.2 s apart.
+pub fn sample(ctx: &ToolCtx) -> Res<Reading> {
+    let Ok(mut sys) = System::new() else { bail!("I could not read this computer's health.") };
+    sys.refresh_cpu_usage();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    if ctx.wait(0.2) {
+        bail!("Cancelled.");
+    }
+    sys.refresh_cpu_usage();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_memory();
+
+    let processes = sys
+        .processes()
+        .values()
+        .filter(|p| p.thread_kind().is_none())
+        .map(|p| Process {
+            pid: p.pid().as_u32(),
+            name: p.name().to_string_lossy().into_owned(),
+            cpu: f64::from(p.cpu_usage()),
+            mb: p.memory() as f64 / 1e6,
+        })
+        .collect();
+    let disks = Disks::new_with_refreshed_list().ok();
+    let home: &Path = ctx.core.paths.user_home();
+    let all = || disks.iter().flat_map(|d| d.iter());
+    let disk = all()
+        .filter(|d| home.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .or_else(|| all().next());
+    let components = Components::new_with_refreshed_list().ok();
+    let temperature = components
+        .iter()
+        .flat_map(|c| c.iter())
+        .filter_map(|c| c.temperature())
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .map(f64::from)
+        .reduce(f64::max);
+    let networks = Networks::new_with_refreshed_list().ok();
+    let network = networks
+        .iter()
+        .flat_map(|n| n.iter())
+        .filter(|(name, _)| !name.to_string_lossy().starts_with("lo"))
+        .map(|(_, n)| (n.total_received(), n.total_transmitted()))
+        .reduce(|a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1)));
+    #[cfg(unix)]
+    let parent = std::os::unix::process::parent_id();
+    #[cfg(not(unix))]
+    let parent = 0;
+    Ok(Reading {
+        cpu: f64::from(sys.global_cpu_usage()),
+        ram_used: sys.used_memory(),
+        ram_total: sys.total_memory(),
+        disk_free: disk.map_or(0, |d| d.available_space()),
+        disk_total: disk.map_or(0, |d| d.total_space()),
+        uptime_s: System::uptime().unwrap_or(0),
+        me: std::process::id(),
+        parent,
+        processes,
+        temperature,
+        network,
+    })
+}
+
+/// (percent, plugged in) from `pmset -g batt`; None without a battery.
+fn parse_battery(text: &str) -> Option<(u8, bool)> {
+    let line = text.lines().find(|l| l.contains("InternalBattery"))?;
+    let before = line.split('%').next()?;
+    let digits = before.len() - before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let percent = before.get(before.len() - digits..)?.parse().ok()?;
+    Some((percent, text.contains("'AC Power'")))
+}
+
+fn battery(ctx: &ToolCtx) -> Option<(u8, bool)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = ctx.core.proc.run(&Cmd::new(["pmset", "-g", "batt"]).timeout(5.0));
+    if out.ok() { parse_battery(&out.text()) } else { None }
+}
+
+/// One decimal, without a trailing ".0".
+fn short(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+fn percent(part: u64, whole: u64) -> f64 {
+    if whole == 0 { 0.0 } else { short(part as f64 * 100.0 / whole as f64) }
+}
+
+fn health(ctx: &ToolCtx, probe: &Probe) -> Res<String> {
+    let r = probe(ctx)?;
+    let gb = |bytes: u64| short(bytes as f64 / 1e9);
+    let mut parts = vec![
+        format!("CPU is at {} percent.", short(r.cpu)),
+        format!(
+            "Memory: {} of {} GB used, {} percent.",
+            gb(r.ram_used),
+            gb(r.ram_total),
+            percent(r.ram_used, r.ram_total)
+        ),
+        format!(
+            "Disk: {} percent used, {} GB free.",
+            percent(r.disk_total.saturating_sub(r.disk_free), r.disk_total),
+            gb(r.disk_free)
+        ),
+    ];
+    if let Some((level, plugged)) = battery(ctx) {
+        let power = if plugged { "plugged in" } else { "on battery" };
+        parts.push(format!("Battery: {level} percent, {power}."));
+    }
+    if let Some(t) = r.temperature {
+        parts.push(format!("Hottest sensor: {} degrees Celsius.", t.round()));
+    }
+    if let Some((down, up)) = r.network {
+        parts.push(format!("Network since start: {} GB received, {} GB sent.", gb(down), gb(up)));
+    }
+    let minutes = r.uptime_s / 60;
+    parts.push(format!("Up for {}h {}m with {} processes.", minutes / 60, minutes % 60, r.processes.len()));
+    let mine = r.processes.iter().find(|p| p.pid == r.me);
+    parts.push(format!(
+        "This app uses {} percent of a core and {} MB.",
+        mine.map_or(0.0, |p| short(p.cpu)),
+        mine.map_or(0.0, |p| p.mb.round())
+    ));
+    Ok(parts.join(" "))
+}
+
+/// Version, plus anything that is missing; said only by system_status.
+fn app_state(ctx: &ToolCtx) -> String {
+    let mut out = format!("Alfred version {}.", env!("CARGO_PKG_VERSION"));
+    let p = ctx.platform.permissions();
+    let denied: Vec<&str> = [
+        ("accessibility", p.accessibility),
+        ("automation", p.automation),
+        ("microphone", p.microphone),
+        ("camera", p.camera),
+        ("screen recording", p.screen),
+    ]
+    .iter()
+    .filter(|(_, granted)| !granted)
+    .map(|(name, _)| *name)
+    .collect();
+    if !denied.is_empty() {
+        out += &format!(" Missing permissions: {}.", denied.join(", "));
+    }
+    let down: Vec<String> =
+        ctx.services.loaded().iter().filter(|s| !s.1).map(|s| s.0.replace('_', " ")).collect();
+    if !down.is_empty() {
+        out += &format!(" Services not running: {}.", down.join(", "));
+    }
+    out
+}
+
+const ACTIONS: &[(&str, &str)] = &[
+    ("status", "status"),
+    ("metrics", "status"),
+    ("watch", "watch"),
+    ("process_tree", "watch"),
+    ("processes", "watch"),
+    ("throttle", "throttle"),
+    ("lower_priority", "throttle"),
+    ("resume", "throttle"),
+    ("terminate", "terminate"),
+    ("kill", "terminate"),
+    ("sockets", "sockets"),
+    ("connections", "sockets"),
+];
+
+fn monitor(args: &Args, ctx: &ToolCtx, probe: &Probe) -> Res<String> {
+    match parse_action(args, ACTIONS, "status")? {
+        "status" => health(ctx, probe),
+        "throttle" => Ok(NO_PRIORITY.into()),
+        "sockets" => Ok(NO_SOCKETS.into()),
+        "terminate" => {
+            if !args.has("pid") {
+                return Ok("Which process id should I end?".into());
+            }
+            let pid = args.int("pid", 0)?;
+            kill(ctx, &probe(ctx)?, pid)
+        }
+        _ => {
+            let limit = args.num("cpu_threshold", 90.0)?;
+            let mut rows = probe(ctx)?.processes;
+            rows.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+            let heavy: Vec<String> = rows.iter().filter(|r| r.cpu >= limit).take(8).map(line).collect();
+            Ok(if heavy.is_empty() {
+                let top: Vec<String> = rows.iter().take(3).map(line).collect();
+                format!("Nothing is above {limit} percent of a core right now. Heaviest: {}", top.join("; "))
+            } else {
+                format!("Above {limit} percent of a core right now: {}", heavy.join("; "))
+            })
+        }
+    }
+}
+
+pub fn register(reg: &mut Registry, probe: Probe) {
+    let p = probe.clone();
+    reg.add(
+        Tool::new(
+            "system_status",
+            "Reads the computer's health right now: CPU, memory, disk, battery, uptime, process \
+             count and this app's own CPU and memory use. Use only when the user asks about \
+             performance, memory, battery or resource usage.",
+            move |_, ctx| Ok(format!("{} {}", health(ctx, &p)?, app_state(ctx))),
+        )
+        .once_per_request(),
+    );
+    reg.add(
+        Tool::new(
+            "system_monitor",
+            "Inspects system load and runaway processes. status gives the health reading, watch \
+             lists processes above the CPU threshold, terminate ends a process by pid after an \
+             on-screen confirmation.",
+            move |args, ctx| monitor(args, ctx, &probe),
+        )
+        .param("action", string("status | watch | throttle | resume | terminate | sockets"))
+        .param("pid", integer("Process id to terminate"))
+        .param("pause", boolean("Unused; pausing is not supported"))
+        .param("cpu_threshold", number("CPU percent of one core that counts as heavy (default 90)"))
+        .param("duration", number("Unused; the reading is taken once"))
+        .required(&["action"]),
+    );
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use alfred_core::json;
+    use alfred_core::testkit::TestBed;
+
+    fn proc(pid: u32, name: &str, cpu: f64, mb: f64) -> Process {
+        Process { pid, name: name.into(), cpu, mb }
+    }
+
+    pub fn reading() -> Reading {
+        Reading {
+            cpu: 37.5,
+            ram_used: 8_000_000_000,
+            ram_total: 16_000_000_000,
+            disk_free: 120_000_000_000,
+            disk_total: 400_000_000_000,
+            uptime_s: 3700,
+            me: 1000,
+            parent: 999,
+            processes: vec![
+                proc(1000, "Alfred", 3.0, 300.0),
+                proc(999, "zsh", 0.0, 5.0),
+                proc(77, "Spotify", 12.0, 400.0),
+                proc(88, "Blender", 180.0, 2000.0),
+                proc(90, "python", 1.0, 10.0),
+                proc(91, "python", 2.0, 10.0),
+                proc(55, "launchd", 0.0, 10.0),
+            ],
+            temperature: Some(51.4),
+            network: Some((2_000_000_000, 500_000_000)),
+        }
+    }
+
+    pub fn bed() -> TestBed {
+        TestBed::with(|r| crate::register_with(r, Arc::new(|_| Ok(reading()))))
+    }
+
+    const PMSET: &str =
+        "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t81%; discharging; 3:00 remaining\n";
+
+    #[test]
+    fn reads_health_with_and_without_a_battery() {
+        let bed = bed();
+        bed.proc.on(&["pmset", "-g", "batt"], PMSET);
+        let out = bed.call("system_monitor", json!({"action": "metrics"}));
+        assert_eq!(
+            out,
+            "CPU is at 37.5 percent. Memory: 8 of 16 GB used, 50 percent. Disk: 70 percent used, \
+             120 GB free. Battery: 81 percent, on battery. Hottest sensor: 51 degrees Celsius. \
+             Network since start: 2 GB received, 0.5 GB sent. Up for 1h 1m with 7 processes. \
+             This app uses 3 percent of a core and 300 MB."
+        );
+        let status = bed.call("system_status", json!({}));
+        assert!(status.starts_with(&out), "{status}");
+        assert!(status.contains("Alfred version") && status.contains("Services not running:"));
+        bed.proc.on(&["pmset"], "Now drawing from 'AC Power'\n");
+        assert!(!bed.call("system_monitor", json!({"action": "status"})).contains("Battery:"));
+        assert_eq!(parse_battery("'AC Power'\n -InternalBattery-0\t100%;"), Some((100, true)));
+        assert_eq!(parse_battery(" -InternalBattery-0\t%"), None);
+    }
+
+    #[test]
+    fn watch_and_unsupported() {
+        let bed = bed();
+        let watch = bed.call("system_monitor", json!({"action": "watch"}));
+        assert!(watch.starts_with("Above 90 percent") && watch.contains("Blender"));
+        assert!(!watch.contains("Spotify"));
+        let none = bed.call("system_monitor", json!({"action": "watch", "cpu_threshold": 500}));
+        assert!(none.starts_with("Nothing is above 500 percent"), "{none}");
+        for action in ["throttle", "resume"] {
+            assert_eq!(bed.call("system_monitor", json!({"action": action})), NO_PRIORITY);
+        }
+        assert_eq!(bed.call("system_monitor", json!({"action": "sockets"})), NO_SOCKETS);
+        assert!(bed.call("system_monitor", json!({"action": "dance"})).starts_with("Unknown action 'dance'"));
+    }
+
+    #[test]
+    fn the_real_probe_reads_this_machine() {
+        let bed = TestBed::new();
+        let r = sample(&bed.ctx()).unwrap();
+        assert!(r.ram_total > 0 && r.processes.iter().any(|p| p.pid == r.me));
+        let cancelled = bed.ctx();
+        cancelled.cancel.set();
+        assert_eq!(sample(&cancelled).unwrap_err().say, "Cancelled.");
+    }
+}

@@ -1,0 +1,156 @@
+//! The tray icon and, on macOS, the application menu.
+use std::sync::Arc;
+
+use alfred_core::{AlfredError, Core, Res};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+/// Menu ids; also what the click handler passes on.
+pub(crate) const WINDOW: &str = "window";
+pub(crate) const MUTE: &str = "mute";
+pub(crate) const AWAKE: &str = "awake";
+pub(crate) const SETTINGS: &str = "settings";
+pub(crate) const QUIT: &str = "quit";
+
+/// The icon the user picked (config app_icon, a file in Icons/), else the default one.
+pub(crate) fn app_icon(core: &Core, size: u32) -> Option<image::RgbaImage> {
+    let (paths, picked) = (&core.paths, core.config.str("app_icon"));
+    let mut files = vec![paths.icon("baticon_Default.png"), paths.emblem_file()];
+    if !picked.is_empty() {
+        files.insert(0, paths.icon(&picked));
+    }
+    let image = files.iter().find_map(|f| image::open(f).ok());
+    if image.is_none() {
+        log::warn!("no app icon could be read");
+    }
+    Some(image?.thumbnail(size, size).to_rgba8())
+}
+
+/// Titles of the window, mute and awake items.
+pub(crate) fn titles(hidden: bool, muted: bool, asleep: bool) -> [&'static str; 3] {
+    [
+        if hidden { "Show window" } else { "Hide window" },
+        if muted { "Unmute microphone" } else { "Mute microphone" },
+        if asleep { "Wake" } else { "Sleep" },
+    ]
+}
+
+pub(crate) struct Tray {
+    /// Dropping it removes the icon.
+    _icon: TrayIcon,
+    items: [MenuItem; 3],
+    shown: [&'static str; 3],
+}
+impl Tray {
+    /// Main thread, with the event loop running.
+    pub(crate) fn new(core: &Core, name: &str) -> Res<Self> {
+        let fail = |e: &dyn std::fmt::Display| AlfredError::internal(e.to_string());
+        let shown = titles(false, false, false);
+        let item = |id: &str, text: &str| MenuItem::with_id(id, text, true, None);
+        let items = [item(WINDOW, shown[0]), item(MUTE, shown[1]), item(AWAKE, shown[2])];
+        let menu = Menu::new();
+        let line = PredefinedMenuItem::separator;
+        menu.append_items(&[
+            &items[0],
+            &items[1],
+            &items[2],
+            &line(),
+            &item(SETTINGS, "Settings"),
+            &line(),
+            &item(QUIT, "Quit"),
+        ])
+        .map_err(|e| fail(&e))?;
+        let mut icon = TrayIconBuilder::new()
+            .with_tooltip(name)
+            .with_menu(Box::new(menu))
+            // On macOS a click opens the menu; elsewhere it toggles the window.
+            .with_menu_on_left_click(cfg!(target_os = "macos"));
+        if let Some(image) = app_icon(core, 64) {
+            let (w, h) = image.dimensions();
+            icon = icon.with_icon(Icon::from_rgba(image.into_raw(), w, h).map_err(|e| fail(&e))?);
+        }
+        Ok(Self { _icon: icon.build().map_err(|e| fail(&e))?, items, shown })
+    }
+    pub(crate) fn retitle(&mut self, now: [&'static str; 3]) {
+        for ((item, old), new) in self.items.iter().zip(&mut self.shown).zip(now) {
+            if *old != new {
+                item.set_text(new);
+                *old = new;
+            }
+        }
+    }
+}
+
+/// `f` gets the id of every menu item clicked.
+pub(crate) fn on_click(f: impl Fn(&str) + Send + Sync + 'static) {
+    let f = Arc::new(f);
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+        let f = f.clone();
+        TrayIconEvent::set_event_handler(Some(move |e| {
+            let (button, button_state) = (MouseButton::Left, MouseButtonState::Up);
+            if matches!(e, TrayIconEvent::Click { button: b, button_state: s, .. } if b == button && s == button_state)
+            {
+                f(WINDOW)
+            }
+        }));
+    }
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| f(e.id().as_ref()))));
+}
+
+/// winit's own menu quits on Cmd+Q by ending the process; this one asks, so that Alfred can say
+/// goodbye and close its files. Keep the result.
+#[cfg(target_os = "macos")]
+pub(crate) fn app_menu(name: &str) -> Res<Menu> {
+    use tray_icon::menu::{Submenu, accelerator::Accelerator};
+    let key = |s: &str| s.parse::<Accelerator>().ok();
+    let app = Submenu::with_items(
+        name,
+        true,
+        &[
+            &MenuItem::with_id(SETTINGS, "Settings", true, key("super+Comma")),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::close_window(None),
+            &MenuItem::with_id(QUIT, format!("Quit {name}"), true, key("super+KeyQ")),
+        ],
+    );
+    let menu = app.and_then(|app| Menu::with_items(&[&app]));
+    let menu = menu.map_err(|e| AlfredError::internal(e.to_string()))?;
+    menu.init_for_nsapp();
+    Ok(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alfred_core::testkit::TestBed;
+    use serde_json::json;
+
+    #[test]
+    fn titles_follow_the_window_the_mic_and_sleep() {
+        assert_eq!(titles(true, false, false), ["Show window", "Mute microphone", "Sleep"]);
+        assert_eq!(titles(false, true, true), ["Hide window", "Unmute microphone", "Wake"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_shortcuts_parse() {
+        for key in ["super+Comma", "super+KeyQ"] {
+            assert!(key.parse::<tray_icon::menu::accelerator::Accelerator>().is_ok(), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_icon_is_the_picked_one_else_the_default() {
+        let bed = TestBed::new();
+        let default = app_icon(&bed.core, 64).unwrap();
+        assert!(default.width().max(default.height()) == 64);
+        bed.core.config.set("app_icon", json!("baticon_White.png")).unwrap();
+        assert_ne!(app_icon(&bed.core, 64).unwrap(), default);
+        bed.core.config.set("app_icon", json!("gone.png")).unwrap();
+        assert_eq!(app_icon(&bed.core, 64).unwrap(), default);
+        assert!(Icon::from_rgba(default.clone().into_raw(), default.width(), default.height()).is_ok());
+    }
+}

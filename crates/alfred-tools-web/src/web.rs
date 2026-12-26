@@ -1,0 +1,226 @@
+//! web_search and news_brief.
+use alfred_core::tool::{integer, string, strings};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx};
+
+/// The text cut at a sentence end: the full answer is on screen.
+pub(crate) fn spoken(text: &str, limit: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(limit) else { return text.to_owned() };
+    let cut = &text[..end];
+    match cut.rfind(". ").max(cut.rfind('\n')) {
+        Some(at) if at > cut.len() / 2 => cut[..=at].trim().to_owned(),
+        _ => cut.trim().to_owned(),
+    }
+}
+
+pub fn register(reg: &mut Registry) {
+    reg.add(
+        Tool::new(
+            "web_search",
+            "Searches the web. Use for any question about current facts, events, prices or topics \
+             instead of guessing. Modes: search (default), news (latest headlines on a topic), \
+             research (a thorough answer), price (what something costs), compare (items side by \
+             side).",
+            web_search,
+        )
+        .param("query", string("Search query or topic."))
+        .param("mode", string("search | news | research | price | compare"))
+        .param("items", strings("Items to compare (compare mode)."))
+        .param("aspect", string("What to compare: price | specs | reviews | features"))
+        .required(&["query"])
+        .non_blocking(),
+    );
+    reg.add(
+        Tool::new(
+            "news_brief",
+            "Current news headlines, optionally on one topic: 'what's in the news', 'latest \
+             headlines on AI', 'any news about India'.",
+            news_brief,
+        )
+        .param(
+            "topic",
+            string("Optional topic such as 'technology', 'India', 'sports'. Leave out for world headlines."),
+        )
+        .param("count", integer("How many headlines, 1 to 10. Default 5."))
+        .once_per_request(),
+    );
+}
+
+fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
+    let query = args.str("query");
+    let items = args.list("items");
+    let mode = if items.is_empty() { args.str_or("mode", "search").to_lowercase() } else { "compare".into() };
+    let asked = match mode.as_str() {
+        "compare" => {
+            let aspect = Some(args.str("aspect"))
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| "features, price and reviews".into());
+            let what = if items.is_empty() { query.clone() } else { items.join(", ") };
+            format!("Compare {what} in terms of {aspect}. Give specific facts.")
+        }
+        "research" => format!(
+            "Comprehensive, detailed explanation of: {query}. Include background, key facts and the \
+             current state."
+        ),
+        "price" => format!("Current price of {query}: how much does it cost today?"),
+        _ => query.clone(),
+    };
+    let search = ctx.services.search.need()?;
+    let text = search.web(&asked, if mode == "news" { "news" } else { "search" })?;
+    if text.is_empty() {
+        return Ok(format!("I found nothing on the web for {query}."));
+    }
+    ctx.show(&format!("Search: {query}"), &text);
+    Ok(spoken(&text, 1200))
+}
+
+fn news_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
+    let topic = args.str("topic");
+    let count = args.int("count", 5)?.clamp(1, 10) as usize;
+    let mut items = ctx.services.search.need()?.news(&topic, count)?;
+    items.truncate(count);
+    if items.is_empty() {
+        return Ok("I could not get any headlines right now.".into());
+    }
+    let head = if topic.is_empty() { "Headlines".into() } else { format!("Headlines on {topic}") };
+    let shown: Vec<String> = items
+        .iter()
+        .map(|i| {
+            [&i.title, &i.snippet, &i.url]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    ctx.show(&head, &shown.join("\n\n"));
+    let said: Vec<String> = items
+        .iter()
+        .zip(1..)
+        .map(|(i, n)| {
+            let source = if i.source.is_empty() { String::new() } else { format!(" ({})", i.source) };
+            format!("{n}. {}{source}.", i.title.trim_end_matches('.'))
+        })
+        .collect();
+    Ok(format!("{head}: {}", said.join(" ")))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use alfred_core::bus::{Event, EventKind};
+    use alfred_core::json;
+    use alfred_core::services::{NewsItem, Search};
+    use alfred_core::testkit::TestBed;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    pub(crate) struct FakeSearch {
+        pub asked: Mutex<Vec<(String, String)>>,
+        pub answer: Mutex<String>,
+        pub headlines: Mutex<usize>,
+    }
+    impl Search for FakeSearch {
+        fn web(&self, query: &str, mode: &str) -> Res<String> {
+            self.asked.lock().push((query.into(), mode.into()));
+            Ok(self.answer.lock().clone())
+        }
+        fn news(&self, query: &str, max: usize) -> Res<Vec<NewsItem>> {
+            self.asked.lock().push((query.into(), format!("news:{max}")));
+            Ok((1..=*self.headlines.lock())
+                .take(max)
+                .map(|n| NewsItem {
+                    title: format!("Headline {n}."),
+                    url: format!("https://n.example/{n}"),
+                    source: "Wire".into(),
+                    snippet: "More.".into(),
+                    date: String::new(),
+                })
+                .collect())
+        }
+    }
+
+    fn bed() -> (TestBed, Arc<FakeSearch>) {
+        let bed = TestBed::with(register);
+        let search = Arc::new(FakeSearch::default());
+        *search.answer.lock() = "Paris is the capital of France.".into();
+        *search.headlines.lock() = 10;
+        bed.services.search.set(search.clone());
+        (bed, search)
+    }
+
+    fn shown(bed: &TestBed) -> Vec<(String, String)> {
+        bed.seen(EventKind::ShowContent)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ShowContent { title, text } => Some((title, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn answers_and_mirrors_on_screen() {
+        let (bed, search) = bed();
+        let said = bed.call("web_search", json!({"query": "capital of France"}));
+        assert_eq!(said, "Paris is the capital of France.");
+        assert_eq!(*search.asked.lock(), [("capital of France".into(), "search".into())]);
+        assert_eq!(shown(&bed), [("Search: capital of France".into(), said)]);
+    }
+
+    #[test]
+    fn modes_map_onto_search_and_news() {
+        let (bed, search) = bed();
+        bed.call("web_search", json!({"query": "tariffs", "mode": "news"}));
+        bed.call("web_search", json!({"query": "fusion", "mode": "research"}));
+        bed.call("web_search", json!({"query": "a Leica Q3", "mode": "price"}));
+        bed.call(
+            "web_search",
+            json!({"query": "phones", "items": ["Pixel 9", "iPhone 16"], "aspect": "price"}),
+        );
+        bed.call("web_search", json!({"query": "x", "mode": "nonsense"}));
+        let asked = search.asked.lock();
+        assert_eq!(asked[0], ("tariffs".into(), "news".into()));
+        assert!(asked[1].0.starts_with("Comprehensive, detailed explanation of: fusion"));
+        assert!(asked[2].0.starts_with("Current price of a Leica Q3"));
+        assert_eq!(asked[3].0, "Compare Pixel 9, iPhone 16 in terms of price. Give specific facts.");
+        assert_eq!(asked[4], ("x".into(), "search".into()));
+    }
+
+    #[test]
+    fn long_answers_are_cut_for_speech_but_shown_whole() {
+        let (bed, search) = bed();
+        let long = "A sentence that is fairly long é. ".repeat(100);
+        *search.answer.lock() = long.clone();
+        let said = bed.call("web_search", json!({"query": "long"}));
+        assert!(said.chars().count() <= 1200 && said.ends_with('.'));
+        assert_eq!(shown(&bed)[0].1, long);
+    }
+
+    #[test]
+    fn failures_are_sentences() {
+        let (bed, search) = bed();
+        search.answer.lock().clear();
+        *search.headlines.lock() = 0;
+        assert_eq!(bed.call("web_search", json!({"query": "zzz"})), "I found nothing on the web for zzz.");
+        assert!(shown(&bed).is_empty());
+        assert_eq!(bed.call("web_search", json!({})), "Missing: query.");
+        assert_eq!(bed.call("news_brief", json!({})), "I could not get any headlines right now.");
+        let none = TestBed::with(register);
+        for (tool, args) in [("web_search", json!({"query": "x"})), ("news_brief", json!({}))] {
+            assert_eq!(none.call(tool, args), "Search is not available right now.");
+        }
+    }
+
+    #[test]
+    fn news_brief_honours_count_and_topic() {
+        let (bed, search) = bed();
+        let said = bed.call("news_brief", json!({"topic": "AI", "count": 2}));
+        assert_eq!(said, "Headlines on AI: 1. Headline 1 (Wire). 2. Headline 2 (Wire).");
+        assert!(shown(&bed)[0].1.contains("https://n.example/2"));
+        let said = bed.call("news_brief", json!({"count": 99}));
+        assert!(said.starts_with("Headlines: 1.") && said.contains("10. Headline 10"));
+        assert_eq!(search.asked.lock()[1], (String::new(), "news:10".into()));
+    }
+}

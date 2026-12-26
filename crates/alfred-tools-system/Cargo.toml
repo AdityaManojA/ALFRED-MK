@@ -1,0 +1,20 @@
+[package]
+name = "alfred-tools-system"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+chrono.workspace = true
+log.workspace = true
+md-5.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+sysinfo.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

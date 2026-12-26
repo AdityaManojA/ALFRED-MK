@@ -1,0 +1,162 @@
+# Installing Alfred Mark XII
+
+## 1. What you need
+
+- **macOS 13.4 or later** for the app (the onnxruntime library needs it). Windows and Linux build from source (section 3), with less testing.
+- **Rust, stable** (edition 2024, so Rust 1.85 or newer). Install it from [rustup.rs](https://rustup.rs).
+  Homebrew's `brew install rust` also works.
+- **Xcode Command Line Tools** for `codesign` and `plutil`: run `xcode-select --install` once.
+- A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
+- A microphone and speakers.
+
+Optional programs, used only by some tools: `yt-dlp` (video), `ffmpeg` (media files) and the
+Claude Code CLI, `claude` on your PATH (`ask_claude`, `dev_agent`).
+
+## 2. Build and install the app (macOS)
+
+```bash
+cd /path/to/Alfred-Rust
+scripts/install.sh                     # builds ~/Applications/Alfred.app
+```
+
+`scripts/install.sh` checks that `cargo` exists, then runs `scripts/make_macos_app.sh`, which:
+
+1. runs `cargo build --release -p alfred`;
+2. writes `Alfred.app` in a temporary folder next to the destination, then moves it into place;
+3. signs it, and checks the signature.
+
+Options:
+
+- `scripts/install.sh /Applications` (or any folder) puts the app there. The default is `~/Applications`.
+- `scripts/make_macos_app.sh` on its own writes `dist/Alfred.app` in the checkout.
+- `scripts/make_macos_app.sh --dry-run` prints the steps and writes nothing.
+- `scripts/make_macos_app.sh --help` shows the options.
+- An existing `Alfred.app` is replaced only if its bundle id is `com.alfred.mark-xii` or
+  `com.alfred.mark-xi`. Any other app with that name is refused; choose another folder.
+- `ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)"` signs with that identity and the
+  hardened runtime. Without it the app is signed ad hoc (see section 7).
+
+Drag `Alfred.app` to the Dock to keep it there.
+
+## 3. Build and run from the checkout
+
+```bash
+cargo run -p alfred                    # development build, runs the app
+cargo run --release -p alfred          # release build
+```
+
+On Ubuntu or Debian, install the build libraries first:
+
+```bash
+sudo apt-get install libasound2-dev libssl-dev pkg-config
+```
+
+At run time Linux uses these when present: `pactl` (volume), `notify-send` (notifications),
+`wmctrl` and `xdotool` (windows, keys), `xclip` or `wl-clipboard` (clipboard) and `brightnessctl`
+(screen brightness).
+
+Without the app bundle, macOS credits the permissions to the program that started Alfred
+(Terminal, iTerm, or your IDE). With the app, they belong to `Alfred`.
+
+## 4. First start
+
+The first start shows the setup panel: paste the Gemini key, enter your name, save. The key is
+stored in `config/api_keys.json` in the data folder (section 6). Alfred makes no connection until a
+key is saved.
+
+To keep the settings and memory of an older install in the **app**, open Settings, choose
+**Change folder** beside **Data folder**, pick the old checkout and restart Alfred.
+
+When you run from a checkout that has no `config/api_keys.json` yet, a sibling folder named
+`Alfred-Mark-*` that has one is found on its own, or you can point Alfred at it:
+
+```bash
+ALFRED_ROOT=/path/to/old/checkout cargo run -p alfred
+```
+
+## 5. macOS permissions
+
+macOS asks for each permission the first time a feature needs it. If you answered No, switch it on
+in System Settings. Quit and restart Alfred after changing one.
+
+| Permission | System Settings path | Needed for | Without it |
+|---|---|---|---|
+| **Microphone** | Privacy & Security > Microphone | Hearing you and the wake word | Alfred cannot hear; typing still works |
+| **Camera** | Privacy & Security > Camera | "Look through the camera" | Camera requests are refused |
+| **Accessibility** | Privacy & Security > Accessibility | Typing, clicking and shortcuts in other apps; moving windows | Those actions fail with a sentence saying so |
+| **Automation** | Privacy & Security > Automation | Controlling the browser, Music, Spotify, System Events and Finder through Apple Events | The matching tool says it is not allowed |
+| **Screen & System Audio Recording** | Privacy & Security > Screen & System Audio Recording | Reading the screen | Screen requests fail |
+| **Local Network** | Privacy & Security > Local Network | The phone link | Pairing a phone fails |
+
+In System Settings, open **Privacy & Security** in the sidebar and choose the item in the list.
+Allow `Alfred` (or your terminal, when you run from the checkout).
+
+## 6. Where your data lives
+
+The data folder is the first of these that applies:
+
+1. the folder in the `ALFRED_ROOT` environment variable;
+2. the folder in `~/.alfred/root.json`, if that folder exists;
+3. the folder in `data_root.txt` inside the app bundle (written by the packaging script: the checkout);
+4. the checkout, if it has `config/api_keys.json`;
+5. a sibling `Alfred-Mark-*` folder with `config/api_keys.json`, preferring one with `memory/long_term.json`;
+6. otherwise the checkout, or `~/.alfred/data` when the code sits inside an app bundle.
+
+Never the current working directory.
+
+| What | Where (in the data folder) |
+|---|---|
+| Settings and the Gemini key | `config/api_keys.json` (secrets: never share this file) |
+| Long-term memory | `memory/long_term.json` |
+| Playlist and routines | `config/music_playlist.json`, `config/protocols.yaml` |
+| Reminders, watchlist, window state | `data/` |
+| Everyday stores | `~/.alfred/*.json` |
+| Voice profiles | `~/.alfred/voice_profiles/` |
+| Logs | `~/.alfred/logs/alfred.log` |
+
+Every write is atomic: a temporary file, then a rename. A file that cannot be read is set aside
+instead of being overwritten.
+
+## 7. Start at login
+
+Turn on **start at login** in Alfred's Settings. Alfred registers itself with macOS. Turn it off in
+the same place to remove it.
+
+## 8. Updating
+
+```bash
+cd /path/to/Alfred-Rust
+git pull
+scripts/install.sh
+```
+
+The app reads your data from this checkout unless you chose another folder, so do not move or delete
+it (rebuild after moving it). Your data folder is not touched by an update. The app is replaced in place in its folder.
+
+With ad hoc signing (no `ALFRED_SIGN_ID`), every rebuild changes the signature, so macOS asks for the
+permissions in section 5 again. To keep them, sign with a stable identity from your Keychain:
+
+```bash
+ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
+```
+
+## 9. Troubleshooting
+
+- **Check the build and the setup.** `alfred --check` builds everything without a window, microphone
+  or connection, runs the models once, and prints a PASS/FAIL table (exit code 1 when something
+  failed). `alfred --tools` prints the tool names. For the app:
+
+  ```bash
+  ~/Applications/Alfred.app/Contents/MacOS/Alfred --check
+  ```
+
+  From the checkout: `cargo run -p alfred -- --check`.
+- **Read the log.** `~/.alfred/logs/alfred.log` holds what Alfred did and what went wrong. Settings
+  whose names contain `key`, `secret`, `token` or `password` are never written to it.
+- **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
+- **Alfred cannot hear you.** Check the Microphone permission (section 5) and the microphone chosen in
+  Settings.
+- **An action says it is not allowed.** Check Accessibility and Automation (section 5), then restart Alfred.
+- **`cargo` not found.** Install Rust from [rustup.rs](https://rustup.rs) and open a new terminal.
+- **`codesign` or `plutil` not found.** Run `xcode-select --install`.
+- **"Refusing to replace"**: the folder already holds an app that is not Alfred. Choose another folder.

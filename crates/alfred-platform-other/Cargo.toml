@@ -1,0 +1,13 @@
+[package]
+name = "alfred-platform-other"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

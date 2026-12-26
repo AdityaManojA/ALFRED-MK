@@ -1,0 +1,363 @@
+//! computer_control.
+use std::io::Write;
+
+use alfred_core::platform::Button;
+use alfred_core::services::Ask;
+use alfred_core::text::ratio;
+use alfred_core::tool::{boolean, integer, number, string};
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
+
+use crate::actions::normalise;
+
+const MAX_WAIT_S: f64 = 5.0;
+/// OCR text similarity that counts as "found".
+const MATCH_MIN: f64 = 0.80;
+
+const DESCRIPTION: &str = "Direct keyboard and mouse control of the focused app: type text, click at \
+    coordinates, press keys or hotkeys, scroll, read the clipboard, save a screenshot, focus a window, \
+    and find or click something on screen by its description.";
+
+pub(crate) fn register(reg: &mut Registry) {
+    reg.add(
+        Tool::new("computer_control", DESCRIPTION, control)
+            .param(
+                "action",
+                string("type | smart_type | click | double_click | right_click | hotkey | press | scroll | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click"),
+            )
+            .param("text", string("Text to type or paste"))
+            .param("x", integer("X coordinate in screen points"))
+            .param("y", integer("Y coordinate in screen points"))
+            .param("keys", string("Key combination, e.g. 'mod+c'. mod is Cmd on macOS and Ctrl elsewhere."))
+            .param("key", string("Single key, e.g. 'enter'"))
+            .param("direction", string("up | down | left | right"))
+            .param("amount", integer("Scroll amount (default: 3)"))
+            .param("seconds", number("Seconds to wait, at most 5"))
+            .param("title", string("Window title for focus_window"))
+            .param("description", string("Element description for screen_find and screen_click"))
+            .param("type", string("No longer used"))
+            .param("field", string("No longer used"))
+            .param("clear_first", boolean("smart_type: clear the field before typing (default: true)"))
+            .param("path", string("Save path for screenshot. Default: the Desktop"))
+            .required(&["action"])
+            .repeat(10),
+    );
+}
+
+/// Centre of the described element as fractions of the screen: OCR, then the model.
+fn locate(ctx: &ToolCtx, description: &str) -> Res<Option<(f64, f64)>> {
+    if description.is_empty() {
+        bail!("Tell me what to look for on screen.");
+    }
+    let vision = ctx.services.vision.need()?;
+    let shot = vision.screen(1)?;
+    let want = description.to_lowercase();
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for line in vision.ocr(&shot.jpeg)? {
+        let text = line.text.trim().to_lowercase();
+        let score = match () {
+            _ if text.is_empty() => 0.0,
+            _ if want == text => 1.0,
+            _ if text.contains(&want) => 0.9,
+            _ => ratio(&want, &text),
+        };
+        if best.is_none_or(|b| score > b.0) {
+            let centre = (f64::from(line.x + line.w / 2.0), f64::from(line.y + line.h / 2.0));
+            best = Some((score, centre));
+        }
+    }
+    if let Some((score, centre)) = best
+        && score >= MATCH_MIN
+    {
+        return Ok(Some(centre));
+    }
+    let Some(llm) = ctx.services.llm.get() else { return Ok(None) };
+    let ask = Ask::fast(format!(
+        "Locate the UI element or label: '{description}'. Reply ONLY with JSON: its centre as [y, x], both normalised to 0-1000, or null if it is not visible."
+    ))
+    .part(shot.jpeg, "image/jpeg")
+    .timeout(10.0);
+    let fraction = |v: &Value| {
+        let n: f64 = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())?;
+        // "nan" parses, survives clamp and would click the top left corner
+        if n.is_nan() {
+            return None;
+        }
+        Some((n / 1000.0).clamp(0.0, 1.0))
+    };
+    Ok(match llm.json(&ask) {
+        Some(Value::Array(a)) if a.len() == 2 => fraction(&a[0]).zip(fraction(&a[1])).map(|(y, x)| (x, y)),
+        _ => None,
+    })
+}
+
+fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
+    let shot = ctx.services.vision.need()?.screen(1)?;
+    let name = format!("alfred_screenshot_{}.jpg", ctx.core.clock.now().format("%Y%m%d_%H%M%S"));
+    let default = format!("desktop/{name}");
+    let mut target = ctx.core.guard.check_write(if path.is_empty() { &default } else { path })?;
+    if target.is_dir() {
+        target.push(&name);
+    }
+    target.set_extension("jpg"); // the capture is a JPEG whatever name was asked
+    let file = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let folder = target.parent().unwrap_or(&target);
+    let failed = |_| AlfredError::user("I could not save the screenshot.");
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    // create_new refuses an existing file and a link left in its place
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+        Ok(mut f) => f.write_all(&shot.jpeg).map_err(failed)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("There is already a file called {file} there.")
+        }
+        Err(e) => return Err(failed(e)),
+    }
+    let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+    Ok(format!("Screenshot saved as {file} in {folder}."))
+}
+
+fn coordinate(args: &Args, key: &str) -> Res<i32> {
+    Ok(args.int(key, 0)?.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
+fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
+    let action = normalise(&args.str("action"));
+    let p = ctx.platform.as_ref();
+    let text = args.str("text");
+
+    Ok(match action.as_str() {
+        "type" | "smart_type" => {
+            if text.is_empty() {
+                return Ok("No text provided to type.".into());
+            }
+            if action == "smart_type" && args.bool("clear_first", true) {
+                p.hotkey(&["mod", "a"])?;
+            }
+            p.paste_text(&text)?;
+            format!("Typed {} characters.", text.chars().count())
+        }
+        "click" | "left_click" | "double_click" | "right_click" => {
+            if !args.has("x") || !args.has("y") {
+                return Ok("I need both x and y to click.".into());
+            }
+            let (x, y) = (coordinate(args, "x")?, coordinate(args, "y")?);
+            let (w, h) = p.screen_size();
+            if w > 0 && h > 0 && !((0..w).contains(&x) && (0..h).contains(&y)) {
+                return Ok(format!("{x}, {y} is outside the screen, which is {w} by {h}."));
+            }
+            let button = if action == "right_click" { Button::Right } else { Button::Left };
+            p.click(x, y, button, if action == "double_click" { 2 } else { 1 })?;
+            format!("Clicked at {x}, {y}.")
+        }
+        "hotkey" => {
+            let keys: Vec<String> =
+                args.str("keys").split('+').map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).collect();
+            if keys.is_empty() {
+                return Ok("No keys specified.".into());
+            }
+            let sent: Vec<&str> =
+                keys.iter().map(|k| if k == "cmd" || k == "command" { "mod" } else { k }).collect();
+            p.hotkey(&sent)?;
+            format!("Pressed {}.", keys.join(" + "))
+        }
+        "press" => {
+            let key = args.str_or("key", "enter").to_lowercase();
+            p.press(&key)?;
+            format!("Pressed {key}.")
+        }
+        "scroll" => {
+            let direction = args.str_or("direction", "down").to_lowercase();
+            if !["up", "down", "left", "right"].contains(&direction.as_str()) {
+                return Ok("The scroll direction must be up, down, left or right.".into());
+            }
+            let amount = args.int("amount", 3)?.saturating_abs().clamp(1, 50) as i32;
+            let positive = direction == "up" || direction == "left"; // the Platform contract
+            p.scroll(if positive { amount } else { -amount }, direction == "left" || direction == "right")?;
+            format!("Scrolled {direction}.")
+        }
+        "copy" => match p.clipboard_get() {
+            Ok(t) if t.trim().is_empty() => "The clipboard is empty.".into(),
+            Ok(t) => t,
+            Err(_) => bail!("I could not reach the clipboard."),
+        },
+        "paste" => {
+            if text.is_empty() {
+                p.hotkey(&["mod", "v"])?;
+            } else {
+                p.paste_text(&text)?;
+            }
+            "Pasted.".into()
+        }
+        "clear_field" => {
+            p.hotkey(&["mod", "a"])?;
+            p.press("backspace")?;
+            "Field cleared.".into()
+        }
+        "screenshot" => screenshot(ctx, &args.str("path"))?,
+        "wait" => {
+            let seconds = args.num("seconds", 1.0)?.clamp(0.0, MAX_WAIT_S);
+            ctx.wait(seconds);
+            format!("Waited {seconds} seconds.")
+        }
+        "focus_window" => {
+            let title = args.str("title");
+            if title.is_empty() {
+                "Tell me which window to focus.".into()
+            } else if p.focus_window(&title) {
+                format!("Focused {title}.")
+            } else {
+                format!("I could not find a window matching {title}.")
+            }
+        }
+        "screen_find" | "screen_click" => {
+            let what = args.str("description");
+            let finding = action == "screen_find";
+            match locate(ctx, &what)? {
+                None if finding => "NOT_FOUND".into(),
+                None => format!("I could not find {what} on screen."),
+                Some((x, y)) if finding => format!("{x:.4},{y:.4}"),
+                Some((x, y)) => {
+                    let (w, h) = p.screen_size();
+                    if w == 0 || h == 0 {
+                        bail!("I could not read the screen size.");
+                    }
+                    // a fraction of 1.0 is the last point, not one past it
+                    let at = |f: f64, size: i32| ((f * f64::from(size)).round() as i32).min(size - 1);
+                    p.click(at(x, w), at(y, h), Button::Left, 1)?;
+                    format!("Clicked {what}.")
+                }
+            }
+        }
+        "random_data" | "user_data" => "Filling in generated or remembered personal data is no longer supported. Give me the exact text to type instead.".into(),
+        "move" | "drag" => "Moving the pointer without clicking is no longer supported.".into(),
+        _ => format!("Unknown computer_control action '{action}'."),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use alfred_core::json;
+    use alfred_core::services::{Capture, OcrLine, Vision};
+    use alfred_core::testkit::TestBed;
+
+    struct Eyes(Vec<OcrLine>);
+    impl Vision for Eyes {
+        fn screen(&self, _: u32) -> Res<Capture> {
+            Ok(Capture { jpeg: b"JPEG".to_vec(), ..Default::default() })
+        }
+        fn camera(&self) -> Res<Capture> {
+            Err(AlfredError::unsupported())
+        }
+        fn close_camera(&self) -> String {
+            String::new()
+        }
+        fn ocr(&self, _: &[u8]) -> Res<Vec<OcrLine>> {
+            Ok(self.0.clone())
+        }
+    }
+    fn line(text: &str, x: f32, y: f32) -> OcrLine {
+        OcrLine { text: text.into(), x, y, w: 0.2, h: 0.2 }
+    }
+    fn say(bed: &TestBed, args: Value) -> String {
+        bed.call("computer_control", args)
+    }
+
+    #[test]
+    fn typing_clicks_keys_and_scroll() {
+        let bed = TestBed::with(register);
+        assert_eq!(say(&bed, json!({"action": "type", "text": "naïve"})), "Typed 5 characters.");
+        say(&bed, json!({"action": "smart_type", "text": "x"}));
+        assert_eq!(say(&bed, json!({"action": "type"})), "No text provided to type.");
+        for action in ["click", "double_click", "right_click"] {
+            say(&bed, json!({"action": action, "x": 5, "y": 6}));
+        }
+        assert_eq!(say(&bed, json!({"action": "click", "x": 5})), "I need both x and y to click.");
+        assert!(say(&bed, json!({"action": "click", "x": 1440, "y": 6})).contains("outside the screen"));
+        say(&bed, json!({"action": "hotkey", "keys": "Cmd + Shift+t"}));
+        say(&bed, json!({"action": "press", "key": "Tab"}));
+        say(&bed, json!({"action": "scroll", "direction": "up", "amount": 4}));
+        say(&bed, json!({"action": "scroll", "direction": "left"}));
+        say(&bed, json!({"action": "clear_field"}));
+        assert_eq!(
+            bed.platform.called(),
+            [
+                "paste_text naïve",
+                "hotkey mod+a",
+                "paste_text x",
+                "click 5 6 Left 1",
+                "click 5 6 Left 2",
+                "click 5 6 Right 1",
+                "hotkey mod+shift+t",
+                "press tab",
+                "scroll 4 false",
+                "scroll 3 true",
+                "hotkey mod+a",
+                "press backspace",
+            ]
+        );
+    }
+
+    #[test]
+    fn clipboard_refusals_wait_and_focus() {
+        let bed = TestBed::with(register);
+        assert_eq!(say(&bed, json!({"action": "copy"})), "The clipboard is empty.");
+        *bed.platform.clipboard.lock() = "copied".into();
+        assert_eq!(say(&bed, json!({"action": "copy"})), "copied");
+        say(&bed, json!({"action": "paste", "text": "abc"}));
+        say(&bed, json!({"action": "paste"}));
+        for action in ["random_data", "user_data", "move", "drag"] {
+            assert!(say(&bed, json!({"action": action})).contains("no longer supported"));
+        }
+        assert!(say(&bed, json!({"action": "levitate"})).contains("Unknown"));
+        assert_eq!(say(&bed, json!({"action": "wait", "seconds": 600})), "Waited 5 seconds.");
+        assert_eq!(say(&bed, json!({"action": "focus_window", "title": "Safari"})), "Focused Safari.");
+        assert_eq!(bed.platform.called(), ["paste_text abc", "hotkey mod+v", "focus_window Safari"]);
+        *bed.platform.fail.lock() = Some(AlfredError::user("I could not reach the clipboard."));
+        assert!(say(&bed, json!({"action": "focus_window", "title": "Nope"})).contains("could not find"));
+        assert_eq!(say(&bed, json!({"action": "type", "text": "x"})), "I could not reach the clipboard.");
+    }
+
+    #[test]
+    fn screenshot_goes_to_the_desktop_or_a_guarded_path() {
+        let bed = TestBed::with(register);
+        assert_eq!(say(&bed, json!({"action": "screenshot"})), "Vision is not available right now.");
+        bed.services.vision.set(Arc::new(Eyes(vec![])));
+        let desktop = bed.core.paths.user_home().join("Desktop");
+        let out = say(&bed, json!({"action": "screenshot"}));
+        assert!(
+            out.starts_with("Screenshot saved as alfred_screenshot_") && out.ends_with(".jpg in Desktop."),
+            "{out}"
+        );
+        let again = json!({"action": "screenshot", "path": "desktop/shots/one.png"});
+        say(&bed, again.clone());
+        assert_eq!(std::fs::read(desktop.join("shots/one.jpg")).unwrap(), b"JPEG");
+        assert!(say(&bed, again).contains("already a file"));
+        let inside = bed.core.paths.code_root().join("x.jpg");
+        let blocked = say(&bed, json!({"action": "screenshot", "path": inside.to_string_lossy()}));
+        assert_eq!(blocked, "I am not allowed to write there.");
+    }
+
+    #[test]
+    fn screen_find_and_click_by_ocr_then_model() {
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(Eyes(vec![line("Cancel", 0.1, 0.1), line("Save", 0.4, 0.6)])));
+        assert_eq!(say(&bed, json!({"action": "screen_find", "description": "save"})), "0.5000,0.7000");
+        assert_eq!(say(&bed, json!({"action": "screen_click", "description": "save"})), "Clicked save.");
+        bed.llm.reply(json!([250, 500]));
+        let gear = json!({"action": "screen_find", "description": "gear icon"});
+        assert_eq!(say(&bed, gear.clone()), "0.5000,0.2500");
+        assert_eq!(say(&bed, gear), "NOT_FOUND");
+        assert!(
+            say(&bed, json!({"action": "screen_click", "description": "gear icon"}))
+                .contains("could not find")
+        );
+        bed.llm.reply(json!(["nan", 500]));
+        assert!(
+            say(&bed, json!({"action": "screen_click", "description": "gear icon"}))
+                .contains("could not find")
+        );
+        assert_eq!(bed.platform.called(), ["click 720 630 Left 1"]);
+    }
+}

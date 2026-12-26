@@ -1,0 +1,19 @@
+[package]
+name = "alfred-ui-panels"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+alfred-ui-kit.workspace = true
+egui.workspace = true
+image.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

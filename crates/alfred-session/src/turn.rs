@@ -1,0 +1,506 @@
+//! The conversation: mic blocks, server events, tool replies, app prompts, commands, goodbye.
+use std::path::Path;
+
+use alfred_core::Event;
+use alfred_core::bus::{Level, Role};
+use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
+use alfred_core::services::{Ask, Prompt};
+use alfred_core::tool::Then;
+
+use crate::Cmd;
+use crate::dispatch::Started;
+use crate::gate::Block;
+use crate::outbox::wire_text;
+use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
+use crate::state::{SendKind, Turn};
+
+const RECONNECT_KEYS: [&str; 7] = [
+    "voice_name",
+    "thinking_enabled",
+    "proactive_audio",
+    "media_resolution",
+    "turn_tuning",
+    "assistant_name",
+    "user_name",
+];
+const GOODBYE: &str = "Goodbye. You are shutting down now.";
+const SUMMARY: &str = "Summarise this conversation between a user and their voice assistant in two \
+                       short sentences, as plain facts worth remembering next time. No greeting.\n\n";
+
+impl Task {
+    // ---- mic ----
+    pub async fn pump_mic(&mut self) {
+        for block in self.gate.take() {
+            let now = self.now();
+            match block {
+                Block::Audio { pcm, loud } => {
+                    if loud {
+                        self.ts.on_user_speech(now);
+                    }
+                    self.send(SendKind::MicAudio, [ClientMsg::Audio(pcm)]).await;
+                }
+                Block::End => {
+                    self.send(SendKind::MicAudio, [ClientMsg::AudioEnd]).await;
+                    self.ts.on_user_speech_end(now);
+                }
+            }
+        }
+    }
+
+    // ---- server events ----
+    pub async fn on_event(&mut self, event: ServerEvent) {
+        let now = self.now();
+        match event {
+            // The tail of a reply the user stopped.
+            ServerEvent::Audio(_) | ServerEvent::OutputText(_) if self.discard => self.discard_at = now,
+            ServerEvent::Audio(pcm) => {
+                self.model_output();
+                match self.services.audio_out.get() {
+                    None => self.ts.on_model_text(now),
+                    Some(speaker) => {
+                        self.ts.on_model_audio(now);
+                        self.sync(); // the mic gate shuts before any sound comes out
+                        speaker.play(&pcm);
+                    }
+                }
+            }
+            ServerEvent::OutputText(text) => {
+                self.model_output();
+                self.ts.on_model_text(now);
+                // The API sends the end of the transcript again across the turns of one reply.
+                let again =
+                    text == self.last_fragment || (text.chars().count() >= 12 && self.said.contains(&text));
+                if !again {
+                    self.said += &text;
+                    self.transcript(Role::Alfred, self.said.trim(), false);
+                }
+                self.last_fragment = text;
+            }
+            ServerEvent::InputText(text) => {
+                self.ts.on_user_transcript(now);
+                self.heard += &text;
+                self.transcript(Role::User, self.heard.trim(), false);
+            }
+            ServerEvent::ToolCalls(calls) => {
+                self.model_output();
+                self.ts.on_tool_calls(calls.len(), now);
+                for call in calls {
+                    self.start_call(call, now);
+                }
+                self.answer_calls().await;
+            }
+            ServerEvent::ToolCancel(ids) => {
+                let ts = &mut self.ts;
+                self.calls.retain(|c| {
+                    let keep = !ids.contains(&c.call.id);
+                    if !keep {
+                        ts.on_tool_done(now); // it is never answered
+                        if let Some(ticket) = &c.ticket {
+                            ticket.cancel();
+                        }
+                    }
+                    keep
+                });
+                self.answer_calls().await;
+            }
+            ServerEvent::Interrupted => {
+                self.interrupt();
+                self.discard = false; // what follows belongs to the next turn
+            }
+            ServerEvent::TurnDone => {
+                self.server_turn = false;
+                self.discard = false;
+                self.then_armed = self.then != Then::Nothing;
+                self.finish_lines();
+                self.ts.on_turn_done(now);
+            }
+            ServerEvent::Resumable(handle) => self.handle = Some(handle),
+            ServerEvent::GoAway { time_left_s } => {
+                log::info!("link.go_away left_s={time_left_s:.1}");
+                self.go_away_at = Some(now + (time_left_s - 1.0).max(0.0));
+            }
+            ServerEvent::Usage { total_tokens } => log::debug!("link.usage tokens={total_tokens}"),
+            ServerEvent::GenerationDone => {}
+        }
+    }
+
+    /// The first model output of a turn closes the user's line.
+    fn model_output(&mut self) {
+        self.server_turn = true;
+        let heard = std::mem::take(&mut self.heard);
+        self.line(Role::User, &heard);
+    }
+    pub fn finish_lines(&mut self) {
+        let (heard, said) = (std::mem::take(&mut self.heard), std::mem::take(&mut self.said));
+        self.line(Role::User, &heard);
+        self.line(Role::Alfred, &said);
+        self.last_fragment.clear();
+    }
+    fn line(&mut self, role: Role, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.transcript(role, text, true);
+        let who = match role {
+            Role::User => "User".into(),
+            _ => self.core.config.assistant_name(),
+        };
+        self.lines.push(format!("{who}: {text}"));
+        let extra = self.lines.len().saturating_sub(200);
+        self.lines.drain(..extra);
+    }
+    fn transcript(&self, role: Role, text: &str, is_final: bool) {
+        self.core.bus.publish(Event::Transcript { role, text: text.into(), is_final });
+    }
+
+    // ---- tools ----
+    fn start_call(&mut self, call: ToolCall, now: f64) {
+        self.serial += 1;
+        let (serial, tx) = (self.serial, self.tx.clone());
+        let done = Box::new(move |reply| {
+            let _ = tx.send(Cmd::ToolDone(serial, reply));
+        });
+        let (epoch, allowed) = (self.ts.epoch, self.ts.tools_allowed());
+        let mut entry = Call { serial, call: call.clone(), ticket: None, due: f64::INFINITY, reply: None };
+        match self.dispatcher.start(call, epoch, allowed, done) {
+            Started::Refused(reply) => entry.reply = Some(reply),
+            Started::Running(ticket) => {
+                entry.due = now + ticket.timeout_s;
+                entry.ticket = Some(ticket);
+            }
+        }
+        self.calls.push_back(entry);
+    }
+
+    /// Answers finished calls in the order they came.
+    pub async fn answer_calls(&mut self) {
+        while self.calls.front().is_some_and(|c| c.reply.is_some()) {
+            let Some(Call { call, reply: Some(reply), .. }) = self.calls.pop_front() else { return };
+            let msg = ClientMsg::ToolResponse {
+                id: call.id,
+                name: call.name,
+                text: reply.text,
+                scheduling: reply.scheduling,
+            };
+            let answered = reply.scheduling != Some("SILENT");
+            let sent = self.send(SendKind::ToolResponse, [msg]).await;
+            if sent && answered && !self.discard && self.ts.turn == Turn::Quiet {
+                // The turn went stale while the tool ran; the model speaks now, so nothing cuts in.
+                self.ts.on_model_text(self.now());
+            }
+            self.ts.on_tool_done(self.now());
+            self.discard_at = self.now(); // the reply to it is still to come
+            if let Some(result) = reply.result {
+                if let Some(jpeg) = result.image.filter(|_| sent) {
+                    let msg = ClientMsg::Image { jpeg, note: result.image_note };
+                    self.send(SendKind::Image, [msg]).await; // same turn as its response
+                }
+                if result.quiet_s > 0.0 {
+                    self.outbox.hold(self.now() + result.quiet_s);
+                }
+                if result.then != Then::Nothing {
+                    self.then = result.then; // after the reply to this was spoken
+                    self.then_armed = false;
+                }
+            }
+            if self.dispatcher.suppressed_streak() >= self.core.tunables.suppressed_before_reset {
+                self.dispatcher.reset_streak(); // the model's context is what is stuck
+                self.reconnect("tool loop", true);
+            }
+        }
+    }
+
+    // ---- what follows from a transition ----
+    /// True when it did something, so that everything is looked at again.
+    pub fn follow_up(&mut self) -> bool {
+        if self.quit {
+            return false;
+        }
+        if !self.ts.model_turn() && self.then_armed {
+            self.then_armed = false;
+            match std::mem::take(&mut self.then) {
+                Then::Sleep => self.sleep("asked"),
+                Then::ClearChat => self.clear_chat(),
+                // The farewell was the reply just spoken.
+                Then::Shutdown => self.begin_shutdown(true, ByeStage::Finish),
+                Then::Nothing => {}
+            }
+            return true;
+        }
+        if self.go_away_is_due() {
+            self.go_away();
+            return true;
+        }
+        self.advance_shutdown()
+    }
+
+    /// One app prompt at a time; the next waits for this one's turn to complete.
+    pub async fn pump_outbox(&mut self) {
+        let now = self.now();
+        for p in self.outbox.take_unsaid(now) {
+            log::warn!("prompt.dropped tag={}", p.tag);
+            self.core.bus.toast(p.text, Level::Info);
+        }
+        // `discard`: the server still streams a reply the user stopped, so a prompt would barge in.
+        // `calls`: a tool may outlive the stale-turn limit, and the model still waits for it.
+        if self.bye.is_some() || self.discard || !self.calls.is_empty() {
+            return;
+        }
+        // A queued image waits like a prompt; only a tool's own image may follow its response.
+        if self.image.is_some() && self.ts.may_send(SendKind::AppPrompt, now) {
+            if let Some((jpeg, note)) = self.image.take()
+                && self.send(SendKind::Image, [ClientMsg::Image { jpeg, note }]).await
+            {
+                self.ts.on_prompt_sent(now, true);
+            }
+        } else if self.ts.may_send(SendKind::AppPrompt, now)
+            && let Some(p) = self.outbox.pop_ready(now, self.ts.awake())
+        {
+            if self.send(SendKind::AppPrompt, [ClientMsg::Text(wire_text(&p))]).await {
+                self.ts.on_prompt_sent(now, p.tools_allowed);
+            } else {
+                self.outbox.put(p, now); // refused: it stays
+            }
+        }
+    }
+
+    // ---- commands ----
+    pub async fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Say(prompt) => self.say(prompt),
+            Cmd::UserText { text, shown } => self.user_text(&text, &shown).await,
+            Cmd::File(path) => self.file(path),
+            Cmd::Image(jpeg, note) => self.image = Some((jpeg, note)), // the newest frame wins
+            Cmd::Interrupt => self.interrupt(),
+            Cmd::Sleep(reason) => self.sleep(&reason),
+            Cmd::Wake(reason) => self.wake(&reason),
+            Cmd::ToggleAwake if self.ts.awake() => {
+                self.interrupt();
+                self.sleep("manual");
+            }
+            Cmd::ToggleAwake => self.wake("manual"),
+            Cmd::Mute(muted) => {
+                self.ts.set_muted(muted);
+                self.core.bus.publish(Event::MicMuted { muted });
+            }
+            Cmd::Ptt(down) => {
+                self.gate.set_ptt_held(down);
+                if down {
+                    self.wake("push to talk");
+                }
+            }
+            Cmd::Reconnect { reason, fresh } => self.reconnect(&reason, fresh),
+            Cmd::Retry { key_saved } => self.retry(key_saved),
+            Cmd::Config(keys) => self.config_changed(&keys),
+            Cmd::ClearChat => self.clear_chat(),
+            Cmd::Hold(seconds) => self.outbox.hold(self.now() + seconds),
+            Cmd::Shutdown { own } => self.say_goodbye(own).await,
+            Cmd::QuitSeen => self.from_bus = true,
+            Cmd::Drained => self.drained(),
+            Cmd::ToolDone(serial, reply) => {
+                // Not in the list any more: cancelled, or of an earlier connection.
+                if let Some(call) = self.calls.iter_mut().find(|c| c.serial == serial) {
+                    call.reply = Some(reply);
+                    self.answer_calls().await;
+                }
+            }
+            Cmd::DuckDone => self.duck_running = false,
+            Cmd::SummaryDone => self.summaries = self.summaries.saturating_sub(1),
+        }
+    }
+
+    fn say(&mut self, p: Prompt) {
+        if self.parked {
+            self.unpark();
+        } else if !matches!(self.phase, Phase::Online | Phase::Connecting(_)) {
+            return self.core.bus.toast(p.text, Level::Info); // shown now, never spoken late
+        }
+        self.outbox.put(p, self.now());
+    }
+
+    async fn user_text(&mut self, text: &str, shown: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.interrupt(); // the rest of the reply is not wanted
+        self.finish_lines();
+        self.ts.on_user_text(self.now()); // bumps the epoch, wakes
+        self.line(Role::User, shown);
+        let msg = ClientMsg::Text(text.to_owned());
+        if matches!(self.phase, Phase::Online) {
+            if !self.send(SendKind::UserText, [msg]).await {
+                self.stash.push(text.to_owned()); // the link just died: the next one gets it
+            }
+        } else if self.parked || matches!(self.phase, Phase::Connecting(_)) {
+            self.stash.push(text.to_owned());
+            self.unpark();
+        } else {
+            self.core.bus.toast("I am offline right now.", Level::Warn);
+        }
+    }
+
+    fn file(&mut self, path: String) {
+        *self.contexts.attached.lock() = Some(path.clone().into());
+        let tx = self.tx.clone();
+        // A file on a sleeping disk or a network volume can take a while to answer.
+        let job = move || {
+            let file = Path::new(&path);
+            let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+            let (name, ext) = (part(file.file_name()), part(file.extension()).to_lowercase());
+            let size = file.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+            let text = format!(
+                "[FILE_UPLOADED] path={path} | name={name} | type={ext} | size={size} bytes | \
+                 Briefly tell the user you have the file and ask what to do with it."
+            );
+            let _ = tx.send(Cmd::UserText { text, shown: format!("Attached {name}") });
+        };
+        self.core.workers.spawn("file", Box::new(job));
+    }
+
+    fn interrupt(&mut self) {
+        self.discard = self.server_turn; // drop the rest of a reply still streaming
+        self.discard_at = self.now();
+        if let Some(speaker) = self.services.audio_out.get() {
+            speaker.flush();
+        }
+        self.ts.on_interrupted(self.now());
+    }
+
+    fn drained(&mut self) {
+        let Some(speaker) = self.services.audio_out.get() else { return };
+        if speaker.idle_since().is_none() {
+            return; // new audio arrived since: it will drain again
+        }
+        let latency = Some(speaker.pending_s().min(1.0)).filter(|s| *s > 0.0);
+        self.ts.on_drained(self.now(), latency.unwrap_or(self.core.tunables.out_latency_s));
+    }
+
+    fn sleep(&mut self, reason: &str) {
+        if self.ts.sleep() {
+            self.slept(reason);
+        }
+    }
+    pub fn slept(&mut self, reason: &str) {
+        log::info!("asleep ({reason})");
+        self.slept_at = self.now();
+        self.summarise();
+    }
+    fn wake(&mut self, reason: &str) {
+        if self.ts.wake(self.now()) {
+            log::info!("awake ({reason})");
+            self.unpark();
+        }
+    }
+    fn unpark(&mut self) {
+        if std::mem::take(&mut self.parked) {
+            self.nudge();
+        }
+    }
+
+    fn retry(&mut self, key_saved: bool) {
+        self.key_saved |= key_saved;
+        self.policy.retry_now();
+        self.parked = false;
+        self.nudge_or_renew(key_saved);
+    }
+    fn nudge_or_renew(&mut self, key_saved: bool) {
+        match self.phase {
+            Phase::Online | Phase::Connecting(_) if key_saved => self.reconnect("api key", false),
+            _ => self.nudge(),
+        }
+    }
+
+    fn config_changed(&mut self, keys: &[String]) {
+        let has = |k: &str| keys.iter().any(|x| x == k);
+        let config = self.core.config.clone();
+        if has("wake_word_enabled") {
+            self.ts.set_wake_enabled(wake_enabled(&config, &self.services));
+            self.unpark();
+        }
+        if has("push_to_talk_enabled") {
+            self.gate.set_ptt(config.flag("push_to_talk_enabled"));
+        }
+        // A device change never reconnects Gemini.
+        if let Some(mic) = self.services.audio_in.get().filter(|_| has("input_device") && self.mic_open) {
+            mic.reopen();
+        }
+        if let Some(speaker) = self.services.audio_out.get().filter(|_| has("output_device")) {
+            speaker.reopen();
+        }
+        if RECONNECT_KEYS.into_iter().any(has) {
+            self.reconnect("settings", has("voice_name")); // the voice is baked into the handle
+        }
+    }
+
+    fn clear_chat(&mut self) {
+        self.lines.clear();
+        self.core.bus.publish(Event::ChatCleared);
+        self.reconnect("clear chat", true);
+    }
+
+    // ---- shutdown and memory ----
+    async fn say_goodbye(&mut self, own: bool) {
+        self.from_bus |= !own;
+        if self.bye.is_some() {
+            return;
+        }
+        let msg = ClientMsg::Text(wire_text(&Prompt::announce(GOODBYE)));
+        let said = self.ts.awake() && self.send(SendKind::AppPrompt, [msg]).await;
+        if said {
+            self.ts.on_prompt_sent(self.now(), false);
+        }
+        self.begin_shutdown(own, if said { ByeStage::Start } else { ByeStage::Finish });
+    }
+
+    fn begin_shutdown(&mut self, own: bool, stage: ByeStage) {
+        self.from_bus |= !own;
+        if self.bye.is_none() {
+            self.summarise();
+            let t = &self.core.tunables;
+            let wait = if stage == ByeStage::Start { t.goodbye_start_s } else { t.goodbye_finish_s };
+            self.bye = Some(Bye { stage, until: self.now() + wait });
+        }
+    }
+
+    /// Goodbye begun, goodbye spoken, summary saved: each with a limit.
+    fn advance_shutdown(&mut self) -> bool {
+        let (now, speaking) = (self.now(), self.ts.model_turn());
+        let Some(bye) = &mut self.bye else { return false };
+        let late = now >= bye.until;
+        let next = match bye.stage {
+            ByeStage::Start if speaking || late => ByeStage::Finish,
+            ByeStage::Finish if !speaking || late => ByeStage::Summary,
+            ByeStage::Summary if self.summaries == 0 || late => {
+                self.quit = true;
+                return false;
+            }
+            _ => return false,
+        };
+        *bye = Bye { stage: next, until: now + self.core.tunables.goodbye_finish_s };
+        true
+    }
+
+    /// Two sentences about this conversation into the long-term memory; the log starts over.
+    fn summarise(&mut self) {
+        let (Some(llm), Some(memory)) = (self.services.llm.get(), self.services.memory.get()) else { return };
+        if self.lines.len() < 3 {
+            return;
+        }
+        let lines = std::mem::take(&mut self.lines);
+        let last = &lines[lines.len().saturating_sub(40)..];
+        let ask = Ask::smart(format!("{SUMMARY}{}", last.join("\n"))).timeout(30.0);
+        let tx = self.tx.clone();
+        self.summaries += 1;
+        let job = move || {
+            if let Some(text) = llm.text(&ask).filter(|t| !t.is_empty())
+                && let Err(e) = memory.add_session_summary(&text, "")
+            {
+                log::warn!("the session summary was not saved: {e}");
+            }
+            let _ = tx.send(Cmd::SummaryDone);
+        };
+        self.core.workers.spawn("summary", Box::new(job));
+    }
+}

@@ -1,0 +1,347 @@
+//! One-shot calls. Every call has a deadline, walks a model ladder and never fails loudly.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use alfred_core::config::Config;
+use alfred_core::logging::redact;
+use alfred_core::net::{Net, Req, Resp};
+use alfred_core::services::{Ask, Llm, Tier};
+use alfred_core::text::elide;
+use alfred_core::time::Clock;
+use alfred_core::{Core, Value, json};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use parking_lot::Mutex;
+
+const FAST: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
+const SMART: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+const SEARCH: &[&str] =
+    &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"];
+/// A model that answered 429 or 404 is skipped this long.
+const COOLDOWN_S: f64 = 300.0;
+/// Grounding has its own small quota; stop asking for 15 minutes.
+const SEARCH_BREAKER_S: f64 = 900.0;
+/// The API rejects shorter deadlines.
+const MIN_TIMEOUT_S: f64 = 10.0;
+
+#[derive(Default)]
+struct Limits {
+    /// (model, for search) -> resting until
+    resting: HashMap<(&'static str, bool), f64>,
+    search_closed_until: f64,
+}
+pub struct Gemini {
+    config: Arc<Config>,
+    net: Arc<dyn Net>,
+    clock: Arc<dyn Clock>,
+    limits: Mutex<Limits>,
+}
+
+/// The JSON inside a reply, tolerating the fences and prose a model wraps it in.
+fn parse_json(raw: &str) -> Option<Value> {
+    let mut spans: Vec<(usize, usize)> =
+        [('{', '}'), ('[', ']')].iter().filter_map(|(a, b)| Some((raw.find(*a)?, raw.rfind(*b)?))).collect();
+    spans.sort(); // outermost first: a list of objects is a list
+    spans.into_iter().find_map(|(i, j)| serde_json::from_str(raw.get(i..=j)?).ok())
+}
+
+fn reply_text(r: &Resp) -> String {
+    let reply = r.json().unwrap_or_default();
+    let parts = reply["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
+    let said = parts.iter().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str());
+    said.collect::<String>().trim().to_owned()
+}
+
+impl Gemini {
+    pub fn new(core: &Core) -> Self {
+        Self {
+            config: core.config.clone(),
+            net: core.net.clone(),
+            clock: core.clock.clone(),
+            limits: Mutex::default(),
+        }
+    }
+
+    fn usable(&self, ladder: &[&'static str], search: bool) -> Vec<&'static str> {
+        let (now, limits) = (self.clock.mono(), self.limits.lock());
+        let rested = |m: &'static str, s| limits.resting.get(&(m, s)).is_none_or(|until| *until <= now);
+        let warm: Vec<_> =
+            ladder.iter().copied().filter(|m| rested(m, false) && (!search || rested(m, true))).collect();
+        // everything resting: better to try than to give up
+        if warm.is_empty() { ladder.to_vec() } else { warm }
+    }
+
+    /// The reply, and whether nothing but quotas stood in the way.
+    fn run(
+        &self,
+        prompt: &str,
+        parts: &[(Vec<u8>, String)],
+        ladder: &[&'static str],
+        timeout_s: f64,
+        extra: Option<(&str, Value)>,
+    ) -> (Option<String>, bool) {
+        let key = self.config.api_key();
+        if key.is_empty() {
+            log::warn!("no Gemini API key is configured");
+            return (None, false);
+        }
+        let search = extra.as_ref().is_some_and(|(k, _)| *k == "tools");
+        let timeout_s = timeout_s.max(MIN_TIMEOUT_S);
+        let mut content: Vec<Value> = parts
+            .iter()
+            .map(|(data, mime)| json!({"inlineData": {"data": STANDARD.encode(data), "mimeType": mime}}))
+            .collect();
+        content.push(json!({"text": prompt}));
+        let mut body = json!({"contents": [{"role": "user", "parts": content}]});
+        if let Some((k, v)) = extra {
+            body[k] = v;
+        }
+        let (mut quota, mut other) = (false, false);
+        let started = self.clock.mono();
+        for model in self.usable(ladder, search) {
+            // a rung that used the whole deadline timed out; do not double the wait
+            if self.clock.mono() - started >= timeout_s {
+                break;
+            }
+            let url =
+                format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+            let req = Req::post(url).header("x-goog-api-key", &key).json(body.clone()).timeout(timeout_s);
+            let reply = match self.net.send(&req) {
+                Ok(r) => r,
+                Err(e) => {
+                    other = true;
+                    log::warn!("{model}: {e}");
+                    continue;
+                }
+            };
+            if reply.status < 400 {
+                let text = reply_text(&reply);
+                if !text.is_empty() {
+                    return (Some(text), false);
+                }
+                other = true;
+                log::info!("{model}: empty reply");
+                continue;
+            }
+            let said = redact(&reply.text(), std::slice::from_ref(&key));
+            log::warn!("{model}: {} {}", reply.status, elide(&said, 140));
+            let no_quota = reply.status == 429 || said.contains("RESOURCE_EXHAUSTED");
+            let gone = reply.status == 404 || said.contains("no longer available");
+            quota |= no_quota;
+            if no_quota || gone {
+                // grounding has its own quota: its 429 must not rest the model for plain text
+                let until = self.clock.mono() + COOLDOWN_S;
+                self.limits.lock().resting.insert((model, search), until);
+            } else {
+                other = true;
+            }
+        }
+        (None, quota && !other)
+    }
+    fn ask(&self, ask: &Ask, extra: Option<(&str, Value)>) -> Option<String> {
+        let ladder = match ask.tier {
+            Tier::Fast => FAST,
+            Tier::Smart => SMART,
+        };
+        self.run(&ask.prompt, &ask.parts, ladder, ask.timeout_s, extra).0
+    }
+}
+
+impl Llm for Gemini {
+    fn text(&self, ask: &Ask) -> Option<String> {
+        self.ask(ask, None)
+    }
+    fn json(&self, ask: &Ask) -> Option<Value> {
+        let kind = json!({"responseMimeType": "application/json"});
+        parse_json(&self.ask(ask, Some(("generationConfig", kind)))?)
+    }
+    fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
+        if self.clock.mono() < self.limits.lock().search_closed_until {
+            return None;
+        }
+        let (text, no_quota) =
+            self.run(query, &[], SEARCH, timeout_s, Some(("tools", json!([{"google_search": {}}]))));
+        if no_quota {
+            let until = self.clock.mono() + SEARCH_BREAKER_S;
+            self.limits.lock().search_closed_until = until;
+            log::warn!("grounded search is out of quota; paused for 15 minutes");
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alfred_core::Res;
+    use alfred_core::net::Body;
+    use alfred_core::testkit::{FakeTime, TestBed};
+
+    fn bed() -> (TestBed, Gemini) {
+        let bed = TestBed::new();
+        bed.core.config.set("gemini_api_key", "test-key".into()).unwrap();
+        let g = Gemini::new(&bed.core);
+        (bed, g)
+    }
+    fn says(bed: &TestBed, model: &str, text: &str) {
+        let parts = json!([{"text": "hmm", "thought": true}, {"text": text}]);
+        bed.net.on_json(&format!("/{model}:"), json!({"candidates": [{"content": {"parts": parts}}]}));
+    }
+    fn fails(bed: &TestBed, models: &[&str], status: u16, body: &str) {
+        models.iter().for_each(|m| bed.net.on_bytes(&format!("/{m}:"), status, body.as_bytes()));
+    }
+    /// The models asked since the last call.
+    fn asked(bed: &TestBed) -> Vec<String> {
+        let sent = std::mem::take(&mut *bed.net.sent.lock());
+        let name = |r: &Req| r.url.split("/models/").nth(1).unwrap().split(':').next().unwrap().to_owned();
+        sent.iter().map(name).collect()
+    }
+    fn text(g: &Gemini) -> Option<String> {
+        g.text(&Ask::fast("q"))
+    }
+
+    #[test]
+    fn first_rung_answers_with_parts_and_min_timeout() {
+        let (bed, g) = bed();
+        says(&bed, FAST[0], " hello ");
+        let ask = Ask::fast("hi").part(vec![0xff, 0xd8], "image/jpeg");
+        assert_eq!(g.text(&ask.clone().timeout(1.0)).as_deref(), Some("hello"));
+        g.text(&ask.timeout(45.0));
+        let sent = bed.net.sent.lock();
+        assert_eq!((sent[0].timeout_s, sent[1].timeout_s), (10.0, 45.0));
+        assert_eq!(
+            sent[0].url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        );
+        assert_eq!(sent[0].headers, [("x-goog-api-key".to_owned(), "test-key".to_owned())]);
+        let parts = json!([{"inlineData": {"data": "/9g=", "mimeType": "image/jpeg"}}, {"text": "hi"}]);
+        assert_eq!(sent[0].body, Body::Json(json!({"contents": [{"role": "user", "parts": parts}]})));
+    }
+
+    #[test]
+    fn ladder_falls_back_and_rests_quota_and_missing_models() {
+        let (bed, g) = bed();
+        fails(&bed, &FAST[..1], 429, "{}");
+        fails(&bed, &FAST[1..2], 404, "model is no longer available");
+        says(&bed, FAST[2], "third");
+        assert_eq!(text(&g).as_deref(), Some("third"));
+        assert_eq!(asked(&bed), FAST);
+        text(&g);
+        assert_eq!(asked(&bed), FAST[2..]);
+        bed.time.advance(COOLDOWN_S + 1.0);
+        says(&bed, FAST[0], "back");
+        assert_eq!(text(&g).as_deref(), Some("back"));
+    }
+
+    #[test]
+    fn other_errors_do_not_rest_a_model() {
+        let (bed, g) = bed();
+        fails(&bed, &FAST[..1], 504, "timed out after 14290 ms, id 84041");
+        bed.net.on_error(FAST[1], "I could not reach it.");
+        says(&bed, FAST[2], "ok");
+        for _ in 0..2 {
+            assert_eq!(text(&g).as_deref(), Some("ok"));
+            assert_eq!(asked(&bed), FAST);
+        }
+    }
+
+    #[test]
+    fn everything_failing_is_none_and_still_tries_all() {
+        let (bed, g) = bed();
+        fails(&bed, FAST, 429, "{}");
+        assert_eq!((text(&g), g.json(&Ask::fast("q"))), (None, None));
+        assert_eq!(asked(&bed).len(), 6); // all resting: the whole ladder is still tried
+        fails(&bed, SMART, 500, "{}");
+        assert_eq!(g.text(&Ask::smart("q")), None);
+        assert_eq!(asked(&bed), SMART[2..]);
+        for body in ["", "{}", "[]", r#"{"candidates": []}"#] {
+            fails(&bed, FAST, 200, body);
+            assert_eq!(text(&g), None);
+        }
+    }
+
+    #[test]
+    fn a_timed_out_rung_ends_the_walk() {
+        struct Slow(Arc<FakeTime>, Mutex<usize>);
+        impl Net for Slow {
+            fn send(&self, _: &Req) -> Res<Resp> {
+                self.0.advance(20.0);
+                *self.1.lock() += 1;
+                alfred_core::bail!("timed out")
+            }
+        }
+        let (bed, mut g) = bed();
+        let slow = Arc::new(Slow(bed.time.clone(), Mutex::new(0)));
+        g.net = slow.clone();
+        assert_eq!((text(&g), *slow.1.lock()), (None, 1));
+    }
+
+    #[test]
+    fn json_asks_for_json_and_tolerates_fences() {
+        let (bed, g) = bed();
+        says(&bed, FAST[0], "Sure:\n```json\n{\"a\": [1, 2]}\n```");
+        assert_eq!(g.json(&Ask::fast("q")), Some(json!({"a": [1, 2]})));
+        let Body::Json(body) = &bed.net.sent.lock()[0].body else { panic!() };
+        assert_eq!(body["generationConfig"], json!({"responseMimeType": "application/json"}));
+        for (raw, want) in [
+            ("[1, 2]", json!([1, 2])),
+            (r#"[1, {"a": 1}]"#, json!([1, {"a": 1}])),
+            (r#"Here: [{"a": 1}, {"b": 2}] done"#, json!([{"a": 1}, {"b": 2}])),
+            (r#"{"a": [1, 2]} and a stray ]"#, json!({"a": [1, 2]})),
+        ] {
+            assert_eq!(parse_json(raw), Some(want));
+        }
+        assert!(["no json here", "{broken", "} é {", ""].iter().all(|raw| parse_json(raw).is_none()));
+    }
+
+    #[test]
+    fn search_grounds_and_the_breaker_opens_for_15_minutes() {
+        let (bed, g) = bed();
+        says(&bed, SEARCH[0], "grounded");
+        assert_eq!(g.search("news", 20.0).as_deref(), Some("grounded"));
+        let Body::Json(body) = bed.net.sent.lock()[0].body.clone() else { panic!() };
+        assert_eq!(body["tools"], json!([{"google_search": {}}]));
+        asked(&bed);
+        fails(&bed, SEARCH, 429, "RESOURCE_EXHAUSTED");
+        assert_eq!(g.search("news", 20.0), None);
+        assert_eq!(asked(&bed), SEARCH);
+        assert_eq!(g.search("news", 20.0), None);
+        assert!(asked(&bed).is_empty()); // no call at all
+        says(&bed, FAST[0], "plain"); // grounding's quota does not rest the text ladder
+        assert_eq!(text(&g).as_deref(), Some("plain"));
+        assert_eq!(asked(&bed), FAST[..1]);
+        bed.time.advance(SEARCH_BREAKER_S + 1.0);
+        says(&bed, SEARCH[0], "again");
+        assert_eq!(g.search("news", 20.0).as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn a_search_that_failed_otherwise_leaves_the_breaker_closed() {
+        let (bed, g) = bed();
+        fails(&bed, SEARCH, 503, "{}");
+        fails(&bed, &SEARCH[..1], 429, "{}");
+        for want in [SEARCH, &SEARCH[1..]] {
+            assert_eq!(g.search("x", 20.0), None);
+            assert_eq!(asked(&bed), want);
+        }
+    }
+
+    #[test]
+    fn text_quota_also_skips_that_model_for_search() {
+        let (bed, g) = bed();
+        fails(&bed, &FAST[..1], 429, "{}");
+        says(&bed, FAST[1], "ok");
+        text(&g);
+        asked(&bed);
+        assert_eq!(g.search("news", 20.0).as_deref(), Some("ok"));
+        assert_eq!(asked(&bed), SEARCH[1..2]);
+    }
+
+    #[test]
+    fn no_key_means_no_call() {
+        let bed = TestBed::new();
+        let g = Gemini::new(&bed.core);
+        assert_eq!((text(&g), g.search("q", 20.0)), (None, None));
+        assert!(bed.net.sent.lock().is_empty());
+    }
+}

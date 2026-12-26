@@ -1,0 +1,49 @@
+[package]
+name = "alfred"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alfred_app"
+
+[dependencies]
+alfred-core.workspace = true
+alfred-ui-kit.workspace = true
+alfred-audio.workspace = true
+alfred-gemini.workspace = true
+alfred-media.workspace = true
+alfred-music.workspace = true
+alfred-phone.workspace = true
+alfred-schedule.workspace = true
+alfred-session.workspace = true
+alfred-tools-agents.workspace = true
+alfred-tools-comms.workspace = true
+alfred-tools-computer.workspace = true
+alfred-tools-everyday.workspace = true
+alfred-tools-files.workspace = true
+alfred-tools-money.workspace = true
+alfred-tools-notes.workspace = true
+alfred-tools-system.workspace = true
+alfred-tools-web.workspace = true
+alfred-ui.workspace = true
+alfred-ui-panels.workspace = true
+alfred-vision.workspace = true
+alfred-wake.workspace = true
+alfred-watch.workspace = true
+egui.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+alfred-mac-drivers.workspace = true
+alfred-platform-mac.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+alfred-platform-other.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }

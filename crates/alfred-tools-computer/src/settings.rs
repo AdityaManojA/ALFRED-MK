@@ -1,0 +1,391 @@
+//! computer_settings.
+use std::sync::Arc;
+
+use alfred_core::bus::{Event, State};
+use alfred_core::platform::Platform;
+use alfred_core::tool::string;
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
+
+use crate::actions::{Act, MIC, STEP, TABLE, detect, suggest};
+use crate::windows;
+
+const DESCRIPTION: &str = "One computer control command: volume, brightness, window and tab \
+    shortcuts, zoom, scrolling, copy and paste, typing, screenshots, lock screen, dark mode, WiFi, \
+    restart, shutdown. restart, shutdown and toggle_wifi put a confirmation on screen and do not \
+    happen until the user presses it. Volume, brightness and dark mode can be reversed with the \
+    undo tool.";
+const ACTION: &str = "The exact action. Prefer this over description. One of: volume_up | \
+    volume_down | volume_set | mute | unmute | mute_mic | unmute_mic | toggle_mic | brightness_up | \
+    brightness_down | sleep_display | pause_video | close_app | close_window | full_screen | \
+    minimize | maximize | snap_left | snap_right | switch_window | show_desktop | task_manager | \
+    focus_search | refresh_page | close_tab | new_tab | next_tab | prev_tab | go_back | go_forward \
+    | zoom_in | zoom_out | zoom_reset | find_on_page | scroll_up | scroll_down | scroll_top | \
+    scroll_bottom | page_up | page_down | copy | paste | cut | undo | redo | select_all | save | \
+    enter | escape | press_key | type_text | screenshot | lock_screen | open_settings | \
+    file_explorer | open_run | dark_mode | toggle_wifi | restart | shutdown";
+
+pub(crate) fn register(reg: &mut Registry) {
+    reg.add(
+        Tool::new("computer_settings", DESCRIPTION, |args: &Args, ctx: &ToolCtx| {
+            // the fake platform behaves like a Mac
+            run(args, ctx, matches!(ctx.platform.name(), "mac" | "fake"))
+        })
+        .param("action", string(ACTION))
+        .param("description", string("Fallback only, when no action name above fits. Resolved locally."))
+        .param("value", string("Optional value: volume level 0-100, text to type, key name, scroll steps."))
+        .repeat(5),
+    );
+}
+
+/// Makes the platform call of one table entry. Some(new state) for a toggle.
+fn call(p: &dyn Platform, action: &str, mac: bool) -> Res<Option<bool>> {
+    let row = TABLE.iter().find(|r| r.0 == action);
+    let Some(act) = row.and_then(|r| if mac { r.1 } else { r.2 }) else {
+        return Err(AlfredError::unsupported());
+    };
+    match act {
+        Act::Hot(keys) => p.hotkey(keys),
+        Act::Press(key) => p.press(key),
+        Act::Open(app) => p.open_app(app).map(drop),
+        Act::Mute(m) => p.set_output_muted(m),
+        Act::Bright(d) => p.brightness(d),
+        Act::Power(a) => p.power(a),
+        Act::Toggle(t) => return p.toggle(t).map(Some),
+    }
+    .map(|()| None)
+}
+
+/// An undo entry: runs `back`, says `said`, or says why it failed.
+fn push_undo(
+    ctx: &ToolCtx,
+    label: String,
+    said: String,
+    back: impl FnOnce(&dyn Platform) -> Res<()> + Send + 'static,
+) {
+    let p: Arc<dyn Platform> = ctx.platform.clone();
+    ctx.core.store.push_undo(&label, Box::new(move || back(p.as_ref()).map_or_else(|e| e.say, |()| said)));
+}
+
+fn set_volume(ctx: &ToolCtx, target: i64) -> Res<String> {
+    let target = target.clamp(0, 100) as u8;
+    let before = ctx.platform.get_volume();
+    ctx.platform.set_volume(target)?;
+    if let Some(before) = before.filter(|b| *b != target) {
+        push_undo(
+            ctx,
+            format!("volume {before}% to {target}%"),
+            format!("Volume back to {before}%."),
+            move |p| p.set_volume(before),
+        );
+    }
+    Ok(format!("Volume set to {target}%."))
+}
+
+fn mic(ctx: &ToolCtx, want: Option<bool>) -> String {
+    let muted = want.unwrap_or_else(|| ctx.services.session.get().is_none_or(|s| s.state() != State::Muted));
+    ctx.core.bus.publish(Event::SetMuted { muted });
+    if muted { "Microphone muted.".into() } else { "Microphone unmuted.".into() }
+}
+
+/// (title, detail, extra detail on Windows, done sentence)
+fn gated(action: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    const LOST: &str = "Anything unsaved will be lost.";
+    match action {
+        "restart" => Some((
+            "Restart this computer",
+            LOST,
+            " The computer restarts in 10 seconds.",
+            "Restarting the computer.",
+        )),
+        "shutdown" => Some((
+            "Shut this computer down",
+            LOST,
+            " The computer powers off in 10 seconds.",
+            "Shutting the computer down.",
+        )),
+        "toggle_wifi" => Some((
+            "Switch WiFi off or on",
+            "If this switches WiFi off, Alfred loses its connection and cannot switch it back on by voice.",
+            "",
+            "",
+        )),
+        _ => None,
+    }
+}
+
+pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
+    let (asked_action, asked_text) = (args.str("action"), args.str("description"));
+    let asked = if asked_action.is_empty() { &asked_text } else { &asked_action };
+    let mut found = detect(&asked_action);
+    if found.0.is_empty() {
+        found = detect(&asked_text);
+    }
+    let (action, number) = found;
+    if action.is_empty() {
+        return Ok(if asked.is_empty() {
+            "Tell me which computer action you want.".into()
+        } else {
+            suggest(asked)
+        });
+    }
+    let mut args = args.clone();
+    if let Some(n) = number.filter(|_| args.str("value").is_empty()) {
+        args.0.insert("value".into(), n.into());
+    }
+    let p = ctx.platform.as_ref();
+    let value = args.str("value");
+
+    if let Some((title, detail, on_windows, done)) = gated(action) {
+        let extra = if p.name() == "windows" { on_windows } else { "" };
+        let platform = ctx.platform.clone();
+        return Ok(ctx.confirm(action, title, &format!("{detail}{extra}"), move || {
+            let state = call(platform.as_ref(), action, mac)?;
+            Ok(match state {
+                Some(on) if done.is_empty() => format!("WiFi is now {}.", on_off(on)),
+                _ => done.into(),
+            })
+        }));
+    }
+    if let Some((_, want)) = MIC.iter().find(|m| m.0 == action) {
+        return Ok(mic(ctx, *want));
+    }
+    match action {
+        "volume_set" => {
+            if value.is_empty() {
+                return Ok("Tell me the volume level, from 0 to 100.".into());
+            }
+            return set_volume(ctx, args.int("value", 0)?);
+        }
+        "volume_up" | "volume_down" => {
+            let Some(now) = p.get_volume() else { bail!("I could not read the current volume.") };
+            let step = match args.int("value", i64::from(STEP))?.saturating_abs().min(100) {
+                0 => i64::from(STEP),
+                s => s,
+            };
+            let step = if action == "volume_up" { step } else { -step };
+            return set_volume(ctx, i64::from(now) + step);
+        }
+        "scroll_up" | "scroll_down" => {
+            let steps = args.int("value", 5)?.saturating_abs().clamp(1, 50) as i32;
+            let up = action == "scroll_up";
+            p.scroll(if up { steps } else { -steps }, false)?;
+            return Ok(if up { "Scrolled up.".into() } else { "Scrolled down.".into() });
+        }
+        "press_key" => {
+            let key = if value.is_empty() { args.str("key") } else { value };
+            if key.is_empty() {
+                return Ok("No key specified.".into());
+            }
+            p.press(&key.to_lowercase())?;
+            return Ok(format!("Pressed {key}."));
+        }
+        "type_text" => {
+            let text = if value.is_empty() { args.str("text") } else { value };
+            if text.is_empty() {
+                return Ok("No text provided to type.".into());
+            }
+            p.paste_text(&text)?;
+            if args.bool("press_enter", false) {
+                p.press("enter")?;
+            }
+            return Ok(format!("Typed {} characters.", text.chars().count()));
+        }
+        "file_explorer" => {
+            p.open_path(&ctx.core.paths.user_home().to_string_lossy())?;
+            return Ok("Opened the home folder.".into());
+        }
+        _ => {}
+    }
+    let place = match action {
+        "snap_left" => "left",
+        "snap_right" => "right",
+        "minimize" | "maximize" => action,
+        _ => "",
+    };
+    if !place.is_empty() && p.can_move_windows() {
+        return windows::place(ctx, place, "", 0, 0);
+    }
+
+    let state = call(p, action, mac)?;
+    match action {
+        "mute" | "unmute" => {
+            let back = action == "unmute";
+            let said = if back { "Sound muted again." } else { "Sound back on." };
+            push_undo(ctx, format!("sound {action}d"), said.into(), move |p| p.set_output_muted(back));
+        }
+        "brightness_up" | "brightness_down" => {
+            // the platform cannot read brightness, so undo steps back by the same amount
+            let delta = if action == "brightness_up" { -STEP } else { STEP };
+            push_undo(ctx, format!("brightness ({action})"), "Brightness stepped back.".into(), move |p| {
+                p.brightness(delta)
+            });
+        }
+        "dark_mode" => {
+            let now = on_off(state == Some(true));
+            push_undo(ctx, format!("dark mode {now}"), "Theme switched back.".into(), |p| {
+                p.toggle(alfred_core::platform::Toggle::DarkMode).map(drop)
+            });
+            return Ok(format!("Dark mode is now {now}."));
+        }
+        _ => {}
+    }
+    Ok(format!("Done: {}.", action.replace('_', " ")))
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alfred_core::bus::EventKind;
+    use alfred_core::json;
+    use alfred_core::platform::WindowInfo;
+    use alfred_core::testkit::TestBed;
+
+    fn bed() -> TestBed {
+        TestBed::with(register)
+    }
+    fn say(bed: &TestBed, args: alfred_core::Value) -> String {
+        bed.call("computer_settings", args)
+    }
+
+    #[test]
+    fn every_declared_action_reaches_the_platform_in_both_columns() {
+        for action in ACTION.split_once("One of: ").unwrap().1.split('|').map(str::trim) {
+            if gated(action).is_some() || MIC.iter().any(|m| m.0 == action) {
+                continue;
+            }
+            for mac in [true, false] {
+                let bed = bed();
+                bed.platform.windows.lock().push(WindowInfo {
+                    id: "7:0".into(),
+                    app: "Finder".into(),
+                    title: "Desktop".into(),
+                    ..Default::default()
+                });
+                let value = match action {
+                    "volume_set" => "30",
+                    "press_key" => "f5",
+                    "type_text" => "hello",
+                    _ => "",
+                };
+                let out = run(&Args::from_value(json!({"action": action, "value": value})), &bed.ctx(), mac);
+                assert!(out.is_ok(), "{action} {mac}: {out:?}");
+                assert!(!bed.platform.called().is_empty(), "{action} {mac}");
+            }
+        }
+    }
+
+    #[test]
+    fn columns_differ() {
+        for (mac, want) in [(true, "hotkey mod+["), (false, "hotkey alt+left")] {
+            let bed = bed();
+            run(&Args::from_value(json!({"action": "go_back"})), &bed.ctx(), mac).unwrap();
+            assert_eq!(bed.platform.called(), [want]);
+        }
+        let bed = bed();
+        say(&bed, json!({"action": "reopen_closed_tab"}));
+        assert_eq!(bed.platform.called(), ["hotkey mod+shift+t"]);
+    }
+
+    #[test]
+    fn gated_actions_wait_for_the_click() {
+        for (action, call, said) in [
+            ("restart", "power Restart", "Restarting the computer."),
+            ("shutdown", "power Shutdown", "Shutting the computer down."),
+            ("toggle_wifi", "toggle Wifi", "WiFi is now on."),
+        ] {
+            let bed = bed();
+            assert!(say(&bed, json!({"action": action})).starts_with("[CONFIRMATION_PENDING]"));
+            assert!(bed.platform.called().is_empty());
+            assert_eq!(bed.answer(true), said);
+            assert_eq!(bed.platform.called(), [call]);
+            assert!(!format!("{:?}", bed.seen(EventKind::ConfirmRequested)).contains("10 seconds"));
+        }
+        let bed = bed();
+        say(&bed, json!({"action": "shutdown"}));
+        bed.answer(false);
+        assert!(bed.platform.called().is_empty());
+    }
+
+    #[test]
+    fn mute_and_unmute_differ_and_undo() {
+        let bed = bed();
+        say(&bed, json!({"action": "mute"}));
+        say(&bed, json!({"action": "unmute"}));
+        assert_eq!(bed.core.store.undo(), "Sound muted again.");
+        assert_eq!(
+            bed.platform.called(),
+            ["set_output_muted true", "set_output_muted false", "set_output_muted true"]
+        );
+    }
+
+    #[test]
+    fn mic_mute_goes_through_the_app() {
+        let bed = bed();
+        assert_eq!(say(&bed, json!({"action": "mute_mic"})), "Microphone muted.");
+        assert_eq!(say(&bed, json!({"description": "unmute my mic"})), "Microphone unmuted.");
+        assert_eq!(say(&bed, json!({"action": "toggle_mic"})), "Microphone muted.");
+        let seen: Vec<bool> = bed
+            .seen(EventKind::SetMuted)
+            .into_iter()
+            .filter_map(|e| if let Event::SetMuted { muted } = e { Some(muted) } else { None })
+            .collect();
+        assert_eq!(seen, [true, false, true]);
+        assert!(bed.platform.called().is_empty());
+    }
+
+    #[test]
+    fn volume_is_absolute_stepped_clamped_and_undoable() {
+        let bed = bed();
+        assert_eq!(say(&bed, json!({"action": "volume_set", "value": "30"})), "Volume set to 30%.");
+        assert_eq!(bed.core.store.undo(), "Volume back to 50%.");
+        *bed.platform.volume.lock() = Some(95);
+        assert_eq!(say(&bed, json!({"action": "volume_up"})), "Volume set to 100%.");
+        say(&bed, json!({"action": "volume_down"}));
+        say(&bed, json!({"description": "set volume to 30"}));
+        assert_eq!(
+            bed.platform.called(),
+            ["set_volume 30", "set_volume 50", "set_volume 100", "set_volume 90", "set_volume 30"]
+        );
+    }
+
+    #[test]
+    fn brightness_and_dark_mode_push_undo() {
+        let bed = bed();
+        say(&bed, json!({"action": "brightness_up"}));
+        assert_eq!(bed.core.store.undo(), "Brightness stepped back.");
+        assert_eq!(say(&bed, json!({"action": "dark_mode"})), "Dark mode is now on.");
+        assert_eq!(bed.core.store.undo(), "Theme switched back.");
+        assert_eq!(
+            bed.platform.called(),
+            ["brightness 10", "brightness -10", "toggle DarkMode", "toggle DarkMode"]
+        );
+    }
+
+    #[test]
+    fn near_miss_nothing_asked_and_typing() {
+        let bed = bed();
+        let out = say(&bed, json!({"action": "zoomify"}));
+        assert_eq!(out, suggest("zoomify"));
+        assert!(out.contains("zoom_in"));
+        assert_eq!(say(&bed, json!({})), "Tell me which computer action you want.");
+        assert!(bed.platform.called().is_empty());
+        let typed = say(&bed, json!({"action": "type_text", "value": "héllo ✓", "press_enter": "true"}));
+        assert_eq!(typed, "Typed 7 characters.");
+        assert_eq!(bed.platform.called(), ["paste_text héllo ✓", "press enter"]);
+    }
+
+    #[test]
+    fn platform_errors_are_spoken_as_they_are() {
+        let bed = bed();
+        *bed.platform.fail.lock() = Some(AlfredError::unsupported());
+        let out = say(&bed, json!({"action": "volume_set", "value": "20"}));
+        assert_eq!(out, "That is not supported on this system.");
+        assert_eq!(bed.core.store.undo(), "Nothing to undo.");
+        let out = run(&Args::from_value(json!({"action": "snap_left"})), &bed.ctx(), true);
+        assert!(out.is_err());
+    }
+}

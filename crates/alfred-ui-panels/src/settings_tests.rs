@@ -1,0 +1,431 @@
+use std::collections::VecDeque;
+
+use super::*;
+use crate::stage::{NEW_KEY, OLD_KEY, Stage};
+use alfred_core::audio::AudioDevices;
+use alfred_core::testkit::TestBed;
+use egui::{Event as Input, Key, Role};
+
+struct Devices(bool);
+impl AudioDevices for Devices {
+    fn list(&self, kind: DeviceKind) -> alfred_core::Res<Vec<String>> {
+        if !self.0 {
+            return Err(alfred_core::AlfredError::user("CoreAudio is not there."));
+        }
+        let kind = if kind == DeviceKind::Input { "input" } else { "output" };
+        Ok(vec![format!("{kind} one"), format!("{kind} two")])
+    }
+}
+
+/// The sheet alone; `folders` are the answers of the folder dialog.
+fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> Stage {
+    let folders = Mutex::new(VecDeque::from(folders));
+    let pick: PickFolder = Box::new(move |_, _, done| {
+        let next = folders.lock().pop_front().unwrap();
+        done(next)
+    });
+    let sheet = SettingsSheet::new(core, &bed.services, pick);
+    Stage::with(bed, vec![Box::new(sheet)])
+}
+fn sheet(setup: impl FnOnce(&TestBed)) -> Stage {
+    let bed = TestBed::new();
+    setup(&bed);
+    if bed.services.devices.get().is_none() {
+        bed.services.devices.set(Arc::new(Devices(true)));
+    }
+    let core = bed.core.clone();
+    sheet_on(bed, &core, vec![])
+}
+fn open(s: &mut Stage) {
+    s.bed.core.bus.publish(Event::OpenSettings);
+    s.settle();
+    assert!(s.overlays[0].visible());
+}
+fn publish(s: &mut Stage, event: Event) {
+    s.bed.core.bus.publish(event);
+    s.settle();
+}
+/// Opens a list and picks one of its lines.
+fn choose(s: &mut Stage, label: &str, option: &str) {
+    s.press(label);
+    s.settle();
+    s.press(option);
+    s.settle();
+}
+
+#[test]
+fn opens_with_every_control_and_closes() {
+    let mut s = sheet(|_| {});
+    s.settle();
+    assert!(!s.overlays[0].visible());
+    open(&mut s);
+    assert!(s.overlays[0].wants_escape());
+    let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
+    assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
+    assert_eq!(count(&s, Role::TextInput), TEXTS.len());
+    assert_eq!(count(&s, Role::ComboBox), 3);
+    assert_eq!(count(&s, Role::PasswordInput), 1);
+    assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
+    let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
+    assert!(s.sees(&root));
+    s.escape();
+    assert!(!s.overlays[0].visible());
+    open(&mut s);
+    s.click("Close");
+    assert!(!s.overlays[0].visible());
+    assert!(!s.bed.core.config.exists(), "looking at the settings writes nothing");
+}
+
+#[test]
+fn each_toggle_round_trips() {
+    let labels = [
+        ("Think before answering", "thinking_enabled"),
+        ("Ignore talk not meant for the assistant", "proactive_audio"),
+        ("Wake word", "wake_word_enabled"),
+        ("Push to talk", "push_to_talk_enabled"),
+        ("Morning brief", "morning_brief_enabled"),
+        ("Check-ins", "proactive_checkins"),
+        ("System alerts", "system_alerts"),
+        ("Wellbeing remarks", "wellbeing_remarks"),
+        ("Frosted background", "ui_frosted"),
+        ("Start at login", "start_at_login"),
+    ];
+    assert_eq!(labels.len(), TOGGLES.len());
+    let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
+    let mut s = sheet(|bed| {
+        for (_, key) in labels {
+            bed.core.config.set(key, (!usual(key)).into()).unwrap();
+        }
+    });
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    for (label, key) in labels {
+        let on = |s: &Stage| s.nodes.iter().find(|n| n.label == label && n.on.is_some()).unwrap().on;
+        assert_eq!(on(&s), Some(!usual(key)), "{key} is loaded from the file");
+        s.press(label);
+        assert_eq!((config.get(key), on(&s)), (usual(key).into(), Some(usual(key))), "{key}");
+        s.press(label);
+        assert_eq!(config.get(key), !usual(key), "{key}");
+    }
+}
+
+#[test]
+fn text_fields_save_when_left() {
+    let fields = [
+        ("Assistant name", "assistant_name"),
+        ("Your name", "user_name"),
+        ("Global hotkey", "global_hotkey"),
+    ];
+    for (label, key) in fields {
+        let mut s = sheet(|bed| bed.core.config.set(key, "before".into()).unwrap());
+        open(&mut s);
+        let config = s.bed.core.config.clone();
+        assert_eq!(s.value(label), "before");
+        s.press_focus(label);
+        s.erase();
+        s.frame(vec![Input::Text("  ctrl+shift+a ".into())]);
+        assert_eq!(config.get(key), "before", "not while typing");
+        s.key(Key::Enter);
+        assert_eq!((config.str(key), s.value(label)), ("ctrl+shift+a".into(), "ctrl+shift+a".into()));
+        // Closing the sheet over a half-finished edit keeps it.
+        s.press_focus(label);
+        s.erase();
+        s.frame(vec![Input::Text("later".into())]);
+        s.escape();
+        assert!(!s.overlays[0].visible());
+        assert_eq!(config.get(key), "later");
+    }
+}
+
+#[test]
+fn an_empty_assistant_name_is_not_saved() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    s.press_focus("Assistant name");
+    s.erase();
+    s.frame(vec![Input::Text("   ".into())]);
+    s.key(Key::Enter);
+    assert_eq!(s.value("Assistant name"), "Alfred");
+    assert!(!s.bed.core.config.exists());
+}
+
+#[test]
+fn voice_and_device_choices_round_trip() {
+    let mut s = sheet(|bed| {
+        bed.core.config.set("voice_name", "Kore".into()).unwrap();
+        bed.core.config.set("output_device", "Old headset".into()).unwrap();
+    });
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    assert_eq!(s.value("Voice"), "Kore");
+    assert_eq!(s.value("Microphone"), "System default");
+    assert_eq!(s.value("Speaker"), "Old headset (not connected)");
+
+    s.press("Voice");
+    s.settle();
+    for voice in VOICES {
+        assert!(s.sees(voice), "{voice}");
+    }
+    s.escape(); // closes the list, not the sheet
+    s.settle();
+    assert!(s.overlays[0].visible() && !s.sees("Aoede"));
+
+    choose(&mut s, "Voice", "Aoede");
+    choose(&mut s, "Microphone", "input two");
+    choose(&mut s, "Speaker", "output one");
+    assert_eq!(config.get("voice_name"), "Aoede");
+    assert_eq!(
+        (config.str("input_device"), config.str("output_device")),
+        ("input two".into(), "output one".into())
+    );
+    choose(&mut s, "Microphone", "System default");
+    assert_eq!(config.get("input_device"), "");
+    s.escape();
+    open(&mut s);
+    assert_eq!(s.value("Speaker"), "output one");
+}
+
+#[test]
+fn a_broken_audio_stack_leaves_the_sheet_usable() {
+    let mut s = sheet(|bed| {
+        bed.services.devices.set(Arc::new(Devices(false)));
+        bed.core.config.set("input_device", "USB mic".into()).unwrap();
+    });
+    open(&mut s);
+    assert_eq!(s.value("Microphone"), "USB mic (not connected)");
+    s.press("System alerts");
+    assert_eq!(s.bed.core.config.get("system_alerts"), true);
+}
+
+#[test]
+fn scrolling_changes_no_value() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    let (from, voice) = (s.rect("Voice"), s.value("Voice"));
+    let turn = Input::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    };
+    s.frame(vec![Input::PointerMoved(from.center()), turn]);
+    for _ in 0..20 {
+        s.frame(vec![]);
+    }
+    assert!(s.rect("Voice").top() < from.top() - 50.0, "the sheet scrolls");
+    assert_eq!(s.value("Voice"), voice);
+    assert!(!s.bed.core.config.exists());
+}
+
+#[test]
+fn a_setting_that_cannot_be_written_is_reported() {
+    let mut s = sheet(|bed| std::fs::create_dir_all(bed.core.config.path()).unwrap());
+    open(&mut s);
+    s.press("System alerts");
+    s.settle();
+    assert!(s.sees("I could not save that setting."));
+}
+
+#[test]
+fn a_failed_save_after_closing_is_a_toast() {
+    let mut s = sheet(|bed| std::fs::create_dir_all(bed.core.config.path()).unwrap());
+    open(&mut s);
+    s.press_focus("Your name");
+    s.frame(vec![Input::Text("Bruce".into())]);
+    s.escape();
+    s.settle();
+    assert_eq!(
+        s.bed.seen(EventKind::Toast),
+        [Event::Toast { text: "I could not save that setting.".into(), level: Level::Error }]
+    );
+}
+
+#[test]
+fn a_finished_save_leaves_a_newer_note_alone() {
+    let (bed, later) = (TestBed::new(), Arc::new(Later::default()));
+    let core = core_with(&bed, bed.core.bus.clone(), later.clone());
+    let mut s = sheet_on(bed, &core, vec![]);
+    open(&mut s);
+    s.press("System alerts");
+    s.press("Save key"); // empty: refused at once
+    let jobs = std::mem::take(&mut *later.0.lock());
+    jobs.into_iter().for_each(|job| job());
+    s.settle();
+    assert_eq!(core.config.get("system_alerts"), true);
+    assert!(s.sees("That does not look like an API key."));
+    s.press("System alerts");
+    assert!(!s.sees("That does not look like an API key."), "the next change clears it");
+}
+
+/// Workers that run when the test says so.
+#[derive(Default)]
+struct Later(Mutex<Vec<alfred_core::time::Job>>);
+impl alfred_core::time::Workers for Later {
+    fn spawn(&self, _name: &str, f: alfred_core::time::Job) {
+        self.0.lock().push(f);
+    }
+}
+
+#[test]
+fn quick_changes_reach_the_file_in_order() {
+    // All clicks happen before the first write.
+    let (bed, later) = (TestBed::new(), Arc::new(Later::default()));
+    let core = core_with(&bed, bed.core.bus.clone(), later.clone());
+    let mut s = sheet_on(bed, &core, vec![]);
+    open(&mut s);
+    later.0.lock().clear(); // the device list
+    for _ in 0..3 {
+        s.press("System alerts");
+    }
+    let jobs = std::mem::take(&mut *later.0.lock());
+    assert_eq!(jobs.len(), 1, "one writer");
+    jobs.into_iter().for_each(|job| job());
+    assert_eq!(s.bed.core.config.get("system_alerts"), true);
+}
+
+fn core_with(
+    bed: &TestBed,
+    bus: alfred_core::Bus,
+    workers: Arc<dyn alfred_core::time::Workers>,
+) -> Arc<Core> {
+    let c = &bed.core;
+    Arc::new(Core {
+        paths: c.paths.clone(),
+        config: c.config.clone(),
+        store: c.store.clone(),
+        bus,
+        net: c.net.clone(),
+        proc: c.proc.clone(),
+        clock: c.clock.clone(),
+        timers: c.timers.clone(),
+        workers,
+        cache: alfred_core::cache::Cache::new(c.clock.clone()),
+        meter: c.meter.clone(),
+        guard: c.guard.clone(),
+        tunables: c.tunables.clone(),
+    })
+}
+
+#[test]
+fn wake_status_and_voice_enrolment() {
+    let mut s = sheet(|_| {});
+    publish(&mut s, Event::WakeStatus { status: WakeState::Ready }); // before it is open
+    open(&mut s);
+    assert!(s.sees("Listening for the wake word."));
+    publish(&mut s, Event::WakeStatus { status: WakeState::Unavailable });
+    assert!(s.sees("Not available on this computer."));
+
+    s.press("Enrol voice");
+    s.settle();
+    assert_eq!(s.bed.seen(EventKind::EnrolVoiceRequested).len(), 1);
+    assert!(s.sees("Starting.") && s.disabled("Enrol voice"));
+    let step = |step, message: &str, done, ok| Event::EnrolVoiceProgress {
+        step,
+        total: 3,
+        message: message.into(),
+        done,
+        ok,
+    };
+    publish(&mut s, step(1, "Say the phrase.", false, false));
+    assert!(s.sees("Sample 1 of 3. Say the phrase.") && s.disabled("Enrol voice"));
+    publish(&mut s, step(3, "", true, true));
+    assert!(s.sees("Voice enrolled.") && !s.disabled("Enrol voice"));
+    publish(&mut s, step(3, "", true, false));
+    assert!(s.sees("Enrolment failed."));
+}
+
+#[test]
+fn a_request_nobody_hears_says_so() {
+    let bed = TestBed::new();
+    let core = core_with(&bed, alfred_core::Bus::new(), bed.core.workers.clone()); // no recorder on it
+    let mut s = sheet_on(bed, &core, vec![]);
+    core.bus.publish(Event::OpenSettings);
+    s.settle();
+    s.press("Enrol voice");
+    s.settle();
+    assert!(s.sees("Voice enrolment is not available right now.") && !s.disabled("Enrol voice"));
+    s.press("Pair phone");
+    s.settle();
+    assert!(s.sees("The phone remote is not available right now."));
+}
+
+#[test]
+fn phone_pairing_shows_the_code_and_the_picture() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    s.press("Pair phone");
+    s.settle();
+    assert_eq!(s.bed.seen(EventKind::PairPhoneRequested).len(), 1);
+    assert!(s.sees("Preparing a pairing code."));
+    let qr = s.bed.dir.join("qr.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([255; 3])).save(&qr).unwrap();
+    let pairing = |qr_png: String| Event::PhonePairing {
+        url: "http://192.168.1.9:8765".into(),
+        code: "482913".into(),
+        qr_png,
+    };
+    publish(&mut s, pairing(qr.to_string_lossy().into_owned()));
+    assert!(s.sees("http://192.168.1.9:8765") && s.sees("Code: 482913"));
+    assert_eq!(s.nodes.iter().filter(|n| n.role == Role::Image).count(), 1);
+    publish(&mut s, Event::PhoneLinked { linked: true });
+    assert!(s.sees("Phone linked."));
+    publish(&mut s, pairing("/nowhere.png".into()));
+    assert!(s.sees("Code: 482913") && !s.nodes.iter().any(|n| n.role == Role::Image));
+}
+
+#[test]
+fn a_new_data_folder_is_remembered() {
+    let bed = TestBed::new();
+    let (core, target) = (bed.core.clone(), bed.dir.join("elsewhere"));
+    std::fs::create_dir(&target).unwrap();
+    let answers = vec![None, Some(bed.dir.join("nope")), Some(target.clone())];
+    let mut s = sheet_on(bed, &core, answers);
+    open(&mut s);
+    let before = core.paths.data_root();
+    let mut change = || {
+        s.press("Change folder");
+        s.settle();
+        (s.sees("That folder does not exist."), s.sees("Restart to use the new data folder."))
+    };
+    assert_eq!(change(), (false, false)); // cancelled
+    assert_eq!(change(), (true, false));
+    assert_eq!(core.paths.data_root(), before);
+    assert_eq!(change(), (false, true));
+    assert_eq!(core.paths.data_root(), before); // until the restart
+    assert!(s.sees(&target.to_string_lossy()));
+    assert!(core.paths.home_root().join("root.json").is_file());
+}
+
+#[test]
+fn replacing_the_key_never_shows_one() {
+    let mut s = sheet(|bed| bed.core.config.set("gemini_api_key", OLD_KEY.into()).unwrap());
+    open(&mut s);
+    assert_eq!(s.value("Gemini API key"), "");
+    s.press("Save key");
+    s.settle();
+    assert!(s.sees("That does not look like an API key."));
+    s.frame(vec![Input::Paste(NEW_KEY.into())]); // the field has the keyboard after a refusal
+    s.key(Key::Enter);
+    s.settle();
+    assert_eq!(s.bed.core.config.get("gemini_api_key"), NEW_KEY);
+    assert_eq!(s.bed.seen(EventKind::ApiKeySaved).len(), 1);
+    assert!(s.sees("Key saved.") && s.value("Gemini API key").is_empty());
+    assert!(!s.ever_saw(OLD_KEY) && !s.ever_saw(NEW_KEY));
+}
+
+#[test]
+fn the_folder_dialog_is_awaited_without_a_runtime() {
+    let (tx, rx) = mpsc::channel::<std::task::Waker>();
+    let waker = std::thread::spawn(move || rx.recv().unwrap().wake());
+    let mut asked = false;
+    let answer = block_on(std::future::poll_fn(move |cx| {
+        if std::mem::replace(&mut asked, true) {
+            return std::task::Poll::Ready(7);
+        }
+        tx.send(cx.waker().clone()).unwrap();
+        std::task::Poll::Pending
+    }));
+    assert_eq!(answer, 7);
+    waker.join().unwrap();
+}

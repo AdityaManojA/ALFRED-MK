@@ -1,0 +1,190 @@
+//! The system prompt: spec/prompt.txt with the clock, identity, memory block and tool names
+//! filled in. Built once per connection, off the UI thread.
+use std::sync::Arc;
+
+use alfred_core::Core;
+use alfred_core::services::{Memory, PromptBuilder};
+
+const FALLBACK: &str = "You are {assistant_name}, a voice assistant on the user's computer. Be concise and \
+direct, reply in the user's language, and use the provided tools instead of describing what you would do.";
+const WELLBEING_OFF: &str =
+    "Mention the time only when it matters. Do not tell the user to rest, sleep or take a break.";
+const ADDRESS: &str = "Call the user 'sir' in English, or use the ordinary respectful form of address of the \
+language you are speaking.";
+
+pub struct SystemPrompt {
+    core: Arc<Core>,
+    memory: Arc<dyn Memory>,
+}
+impl SystemPrompt {
+    pub fn new(core: Arc<Core>, memory: Arc<dyn Memory>) -> Self {
+        Self { core, memory }
+    }
+    /// prompt.txt without its editor notes; FALLBACK when it cannot be read.
+    fn template(&self) -> String {
+        match std::fs::read_to_string(self.core.paths.code_root().join("spec/prompt.txt")) {
+            Ok(raw) => {
+                let kept: Vec<_> = raw.lines().filter(|l| *l != "#" && !l.starts_with("# ")).collect();
+                kept.join("\n")
+            }
+            Err(e) => {
+                log::error!("prompt.txt could not be read: {e}");
+                FALLBACK.into()
+            }
+        }
+    }
+}
+
+/// Plain {key} replacement, in the order given; unknown {braces} survive.
+fn render(mut text: String, values: &[(&str, &str)]) -> String {
+    for (key, value) in values {
+        text = text.replace(&format!("{{{key}}}"), value);
+    }
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text.trim().to_owned() + "\n"
+}
+
+/// "macOS 26.1", or the bare name when the version cannot be read.
+fn platform() -> String {
+    let (name, file) = match std::env::consts::OS {
+        "macos" => ("macOS", "/System/Library/CoreServices/SystemVersion.plist"),
+        "linux" => ("Linux", "/proc/sys/kernel/osrelease"),
+        "windows" => return "Windows".into(),
+        other => return other.into(),
+    };
+    let raw = std::fs::read_to_string(file).unwrap_or_default();
+    let version = match raw.split_once("<key>ProductVersion</key>") {
+        Some((_, rest)) => rest.split(['<', '>']).nth(2).unwrap_or_default(),
+        None if name == "Linux" => &raw,
+        None => "",
+    };
+    format!("{name} {}", version.trim()).trim_end().to_owned()
+}
+
+impl PromptBuilder for SystemPrompt {
+    fn build(&self, tools: &[&str]) -> String {
+        let config = &self.core.config;
+        let user = config.user_name();
+        let address =
+            if user.is_empty() { ADDRESS.to_owned() } else { format!("Always call the user '{user}'.") };
+        let names = if tools.is_empty() { "none".to_owned() } else { tools.join(", ") };
+        render(
+            self.template(),
+            &[
+                ("now", &self.core.clock.now().format("%A, %B %d, %Y — %I:%M %p").to_string()),
+                ("wellbeing", if config.flag("wellbeing_remarks") { "" } else { WELLBEING_OFF }),
+                ("assistant_name", &config.assistant_name()),
+                ("platform", &platform()),
+                ("address", &address),
+                ("capabilities", &names),
+                // last, so nothing the user stored is treated as a token
+                ("memory", self.memory.prompt_block().trim()),
+            ],
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::LongTermMemory;
+    use alfred_core::paths::Paths;
+    use alfred_core::testkit::TestBed;
+    use alfred_core::{Map, Value};
+    use regex::Regex;
+
+    fn legacy_names() -> Vec<String> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/legacy_tools.json");
+        let spec: Map<String, Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        spec.keys().cloned().collect()
+    }
+    fn build(bed: &TestBed, tools: &[&str]) -> String {
+        SystemPrompt::new(bed.core.clone(), Arc::new(LongTermMemory::new(bed.core.clone()))).build(tools)
+    }
+
+    #[test]
+    fn time_identity_and_capabilities() {
+        let bed = TestBed::new();
+        let text = build(&bed, &["alpha_tool", "beta"]);
+        assert!(text.contains("Tuesday, March 10, 2026 — 09:00 AM. Use this"));
+        assert!(text.contains("Your name is Alfred."));
+        assert!(text.contains("ADDRESS: Call the user 'sir' in English"));
+        assert!(text.contains("Your tools: alpha_tool, beta\n"));
+        assert!(text.contains("Do not tell the user to rest"));
+        assert!(!text.contains('{') && !text.contains("# ") && !text.contains("\n\n\n"));
+        assert!(build(&bed, &[]).contains("Your tools: none\n"));
+        if cfg!(target_os = "macos") {
+            assert!(Regex::new(r"this machine \(macOS \d+[\d.]*\)").unwrap().is_match(&text));
+        }
+    }
+
+    #[test]
+    fn names_and_the_wellbeing_switch_come_from_the_settings() {
+        let bed = TestBed::new();
+        for (k, v) in [
+            ("assistant_name", "Lucius".into()),
+            ("user_name", "Bruce".into()),
+            ("wellbeing_remarks", true.into()),
+        ] {
+            bed.core.config.set(k, v).unwrap();
+        }
+        let text = build(&bed, &[]);
+        assert!(
+            text.contains("Your name is Lucius.") && text.contains("ADDRESS: Always call the user 'Bruce'.")
+        );
+        assert!(!text.contains("Do not tell the user to rest"));
+    }
+
+    #[test]
+    fn the_memory_block_sits_after_identity_and_is_not_rendered_again() {
+        let bed = TestBed::new();
+        LongTermMemory::new(bed.core.clone()).save("identity", "name", "{platform} {now}").unwrap();
+        let text = build(&bed, &[]);
+        assert!(text.contains("Name: {platform} {now}\n"));
+        let at = |s: &str| text.find(s).unwrap();
+        assert!(at("[IDENTITY]") < at("[WHAT YOU KNOW") && at("[WHAT YOU KNOW") < at("[VOICE]"));
+        assert!(!text.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn the_static_text_names_only_declared_tools_and_every_tag() {
+        let (bed, names) = (TestBed::new(), legacy_names());
+        let text = build(&bed, &[]);
+        let snake = Regex::new(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b").unwrap();
+        let mut words: Vec<&str> = snake.find_iter(&text).map(|m| m.as_str()).collect();
+        words.sort();
+        words.dedup();
+        assert_eq!(words, ["go_to_sleep", "shutdown_alfred"]);
+        for tag in [
+            "ALREADY_DONE",
+            "CONFIRMATION_PENDING",
+            "ANNOUNCE",
+            "PROACTIVE_CHECK",
+            "VISION_ACTIVE",
+            "TOOL_STARTING",
+            "SYSTEM_ALERT",
+            "STARTUP_BRIEFING",
+            "Background Task Result",
+            "SCREEN MONITOR CHECK",
+            "FILE_UPLOADED",
+            "WINDOW_CONTEXT",
+            "IMAGE SOURCE: WEBCAM",
+            "IMAGE SOURCE: SCREEN CAPTURE",
+        ] {
+            assert!(text.contains(&format!("[{tag}]")), "{tag}");
+        }
+        let full = build(&bed, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(full.chars().count() / 4 < 1800); // about 4 characters per token
+    }
+
+    #[test]
+    fn unknown_braces_survive_and_a_missing_file_has_a_fallback() {
+        assert_eq!(render("a {x} {y}\n\n\n\nb".into(), &[("x", "1")]), "a 1 {y}\n\nb\n");
+        let mut bed = TestBed::new();
+        let lost = Paths::new(bed.dir.join("gone"), bed.dir.clone(), bed.dir.clone(), bed.dir.clone());
+        Arc::get_mut(&mut bed.core).unwrap().paths = lost;
+        assert!(build(&bed, &[]).starts_with("You are Alfred, a voice assistant"));
+    }
+}

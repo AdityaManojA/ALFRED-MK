@@ -1,0 +1,18 @@
+[package]
+name = "alfred-audio"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+alfred-core.workspace = true
+chrono.workspace = true
+cpal.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rubato.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+alfred-core = { workspace = true, features = ["testkit"] }
