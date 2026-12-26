@@ -66,8 +66,16 @@ impl Tray {
             .with_tooltip(name)
             .with_menu(Box::new(menu))
             // On macOS a click opens the menu; elsewhere it toggles the window.
-            .with_menu_on_left_click(cfg!(target_os = "macos"));
-        if let Some(image) = app_icon(core, 64) {
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
+            // macOS draws a template from its shape alone, white or black to suit the menu bar.
+            .with_icon_as_template(true);
+        // The macOS menu bar takes a shape, not a picture: always the transparent bat there.
+        let image = if cfg!(target_os = "macos") {
+            image::open(core.paths.icon("Trasparent.png")).ok().map(|i| i.thumbnail(64, 64).to_rgba8())
+        } else {
+            app_icon(core, 64)
+        };
+        if let Some(image) = image {
             let (w, h) = image.dimensions();
             icon = icon.with_icon(Icon::from_rgba(image.into_raw(), w, h).map_err(|e| fail(&e))?);
         }
