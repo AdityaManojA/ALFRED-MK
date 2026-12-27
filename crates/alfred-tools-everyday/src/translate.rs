@@ -1,7 +1,7 @@
 //! quick_translate.
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::tool::{Args, Tool, ToolCtx, string};
-use alfred_core::{Registry, Res, bail};
+use alfred_core::{Registry, Res};
 
 pub fn register(reg: &mut Registry) {
     reg.add(
@@ -64,9 +64,10 @@ fn quick_translate(a: &Args, ctx: &ToolCtx) -> Res<String> {
          explanation, no quotation marks, no preamble.\n\n{}",
         a.str("text")
     );
-    let out = ctx.services.llm.need()?.text(&Ask::fast(prompt)).unwrap_or_default();
+    let llm = ctx.services.llm.need()?;
+    let out = llm.text(&Ask::fast(prompt)).unwrap_or_default();
     if out.trim().is_empty() {
-        bail!("I could not translate that to {target} just now.");
+        return Err(llm_failed(&*llm, format!("I could not translate that to {target} just now.")));
     }
     Ok(format!("In {target}: {}", out.trim()))
 }
@@ -75,6 +76,15 @@ fn quick_translate(a: &Args, ctx: &ToolCtx) -> Res<String> {
 mod tests {
     use alfred_core::testkit::TestBed;
     use serde_json::json;
+
+    #[test]
+    fn a_used_up_quota_is_what_he_says() {
+        let bed = TestBed::new();
+        let bed = TestBed::with(super::register);
+        *bed.llm.trouble.lock() = Some("The quota is used up.".into());
+        let said = bed.call("quick_translate", json!({"text": "hi", "target_lang": "German"}));
+        assert_eq!(said, "The quota is used up.");
+    }
 
     #[test]
     fn makes_one_llm_call() {

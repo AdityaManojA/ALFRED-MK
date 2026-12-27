@@ -6,6 +6,8 @@ use alfred_core::{State, Tunables};
 pub enum Verdict {
     Drop,
     Wake,
+    /// Kept, not sent: the user may be talking over him.
+    Watch,
     Send,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum Deadline {
     HoldOver,
     PromptCap,
     StaleTurn,
+    /// The sound that opened the user's turn had no words in it.
+    NoWords,
     Sleep,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,10 @@ pub struct GateView {
     pub awake: bool,
     pub wake_enabled: bool,
     pub model_turn: bool,
+    /// Listen for the user talking over his voice.
+    pub watch: bool,
+    /// The user cut in: only the device's own delay is left of his voice.
+    pub cut: bool,
     pub echo_until: f64,
     pub hold_until: f64,
 }
@@ -55,6 +63,8 @@ impl GateView {
             Verdict::Drop
         } else if !self.awake {
             if self.wake_enabled { Verdict::Wake } else { Verdict::Drop }
+        } else if self.model_turn && self.watch || !self.model_turn && self.cut && now < self.echo_until {
+            Verdict::Watch
         } else if self.model_turn || now < self.echo_until || now < self.hold_until {
             Verdict::Drop
         } else {
@@ -74,6 +84,13 @@ pub struct TurnState {
     muted: bool,
     /// The user holds the microphone open: he does not fall asleep under it.
     held: bool,
+    /// The setting that lets the user talk over him.
+    watch: bool,
+    /// The last turn ended because the user cut in.
+    cut: bool,
+    /// Sound opened the user's turn then, and whether it is loud enough to be nothing but speech.
+    sound_at: Option<f64>,
+    clear: bool,
     /// Model audio reached the speaker this turn.
     audio: bool,
     /// (when, output latency): the speaker ran dry before the turn completed.
@@ -115,6 +132,10 @@ impl TurnState {
             awake: !wake_enabled,
             muted: false,
             held: false,
+            watch: false,
+            cut: false,
+            sound_at: None,
+            clear: false,
             audio: false,
             drained: None,
             draining: false,
@@ -170,6 +191,14 @@ impl TurnState {
             self.reply_over = false;
             self.last_event = now;
             self.clear_hold();
+        }
+    }
+    /// Sound from the microphone made this the user's turn, and its words have to follow.
+    /// `clear`: this loud can only be speech, so the wait for them is long.
+    pub fn on_sound(&mut self, now: f64, clear: bool) {
+        if self.turn == Turn::User {
+            self.sound_at.get_or_insert(now);
+            self.clear |= clear;
         }
     }
     pub fn on_user_speech_end(&mut self, now: f64) {
@@ -244,6 +273,15 @@ impl TurnState {
             self.end_turn(now, tail);
         }
     }
+    /// The user talks over him: his voice is flushed, and what the microphone hears during the
+    /// device's own delay is kept for afterwards.
+    pub fn on_barge_in(&mut self, now: f64) {
+        if self.model_turn() {
+            let tail = self.audio.then_some(now + self.t.out_latency_s);
+            self.end_turn(now, tail);
+            self.cut = true;
+        }
+    }
     pub fn on_turn_done(&mut self, now: f64) {
         // Not after a tool response or in the user's turn: a new reply is still to come.
         let waits = self.after_tool || self.turn == Turn::User;
@@ -287,6 +325,9 @@ impl TurnState {
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
     }
+    pub fn set_watch(&mut self, on: bool) {
+        self.watch = on;
+    }
     pub fn set_held(&mut self, held: bool, now: f64) {
         if self.held && !held {
             self.quiet_since = self.quiet_since.max(now);
@@ -326,6 +367,8 @@ impl TurnState {
             awake: self.awake,
             wake_enabled: self.wake_enabled,
             model_turn: self.model_turn(),
+            watch: self.watch && self.audio,
+            cut: self.cut,
             echo_until: self.echo_until,
             hold_until: self.hold_until,
         }
@@ -357,6 +400,10 @@ impl TurnState {
     }
     pub fn model_turn(&self) -> bool {
         matches!(self.turn, Turn::Model | Turn::Tool)
+    }
+    /// When a loud block last came in.
+    pub fn last_speech(&self) -> f64 {
+        self.last_speech
     }
     pub fn reply_over(&self) -> bool {
         self.reply_over
@@ -391,6 +438,7 @@ impl TurnState {
                     self.tools = 0;
                     self.end_turn(now, None);
                 }
+                Deadline::NoWords => self.end_turn(now, None),
                 Deadline::Sleep => self.awake = false,
             }
         }
@@ -424,6 +472,9 @@ impl TurnState {
         self.draining = false;
         self.after_tool = false;
         self.heard = false;
+        self.cut = false;
+        self.sound_at = None;
+        self.clear = false;
         self.drained = None;
         self.clear_prompt();
         self.quiet_since = now;
@@ -449,6 +500,10 @@ impl TurnState {
             // The dispatcher answers within this time.
             let tool = if self.turn == Turn::Tool { t.tool_timeout_s } else { 0.0 };
             out.push((self.last_event + playing.max(tool) + t.stale_turn_s, Deadline::StaleTurn));
+            if let Some(at) = self.sound_at.filter(|_| self.turn == Turn::User && !self.heard && !self.held) {
+                let wait = if self.clear { t.no_words_loud_s } else { t.no_words_s };
+                out.push((at + wait, Deadline::NoWords));
+            }
         } else if self.awake && self.wake_enabled && !self.held && self.prompt_at.is_none() {
             let quiet = self.quiet_since + t.auto_sleep_s;
             out.push((quiet.max(self.holdoff_until).max(self.echo_until), Deadline::Sleep));

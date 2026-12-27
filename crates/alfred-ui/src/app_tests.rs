@@ -454,7 +454,7 @@ fn odd_sizes_and_times_do_not_panic() {
 }
 
 #[test]
-fn a_double_click_on_the_orb_wakes_or_interrupts() {
+fn a_double_click_on_the_orb_wakes_and_one_click_stops() {
     let mut rig = Rig::new();
     let at = Areas::new(Rect::from_min_size(Pos2::ZERO, SIZE)).orb.center();
     rig.click_at(at);
@@ -464,7 +464,9 @@ fn a_double_click_on_the_orb_wakes_or_interrupts() {
     rig.publish(Event::StateChanged { state: State::Speaking });
     (0..60).for_each(|_| rig.pass(vec![])); // time passes: not a triple click
     rig.click_at(at);
-    rig.click_at(at);
+    assert_eq!((rig.count(EventKind::ToggleAwake), rig.count(EventKind::Interrupt)), (1, 1));
+    rig.publish(Event::StateChanged { state: State::Idle });
+    rig.click_at(at); // a double click that began as a stop does not put him to sleep
     assert_eq!((rig.count(EventKind::ToggleAwake), rig.count(EventKind::Interrupt)), (1, 1));
 }
 

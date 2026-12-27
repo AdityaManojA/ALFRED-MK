@@ -15,7 +15,7 @@ use crate::outbox::wire_text;
 use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
 
-const RECONNECT_KEYS: [&str; 7] = [
+const RECONNECT_KEYS: [&str; 9] = [
     "voice_name",
     "thinking_enabled",
     "proactive_audio",
@@ -23,7 +23,10 @@ const RECONNECT_KEYS: [&str; 7] = [
     "turn_tuning",
     "assistant_name",
     "user_name",
+    "language",
+    "model_live",
 ];
+pub(crate) const WAKE_WORD: &str = "wake word";
 const DREW: &str =
     "The user drew around this part of their screen and asks about it. Do not save it to memory.";
 const NOT_SAVED: &str = "Not saved: screen questions are not remembered.";
@@ -34,12 +37,16 @@ const SUMMARY: &str = "Summarise this conversation between a user and their voic
 impl Task {
     // ---- mic ----
     pub async fn pump_mic(&mut self) {
+        if matches!(self.phase, Phase::Connecting(_)) {
+            return; // it waits in the gate until the link is up
+        }
         for block in self.gate.take() {
             let now = self.now();
             match block {
                 Block::Audio { pcm, loud } => {
                     if loud {
                         self.ts.on_user_speech(now);
+                        self.ts.on_sound(now, self.gate.is_clear());
                         if !self.shown
                             && !self.typing
                             && let Some(frame) = self.crop.as_ref().map(|c| ClientMsg::Frame(c.jpeg.clone()))
@@ -54,19 +61,35 @@ impl Task {
                     self.send(SendKind::MicAudio, [ClientMsg::AudioEnd]).await;
                     self.ts.on_user_speech_end(now);
                 }
+                Block::CutIn => self.on_cut_in().await,
             }
         }
     }
 
     // ---- server events ----
     pub async fn on_event(&mut self, event: ServerEvent) {
+        self.heard_stop(&event).await;
+        if matches!(event, ServerEvent::Interrupted) {
+            self.held.clear(); // the server heard the user go on
+        }
+        if !self.hold_reply(&event) {
+            if matches!(event, ServerEvent::ToolCalls(_)) && !self.held.is_empty() {
+                for event in std::mem::take(&mut self.held) {
+                    self.handle(event).await; // what he said before the call comes before it
+                }
+            }
+            self.handle(event).await;
+        }
+    }
+    pub async fn handle(&mut self, event: ServerEvent) {
         let now = self.now();
         match event {
             // The tail of a reply the user stopped.
             ServerEvent::Audio(_) | ServerEvent::OutputText(_) if self.discard => self.discard_at = now,
             ServerEvent::Audio(pcm) => {
                 self.model_output();
-                match self.services.audio_out.get() {
+                let silent = self.core.config.flag("text_only");
+                match self.services.audio_out.get().filter(|_| !silent) {
                     None => self.ts.on_model_text(now),
                     Some(speaker) => {
                         self.ts.on_model_audio(now);
@@ -94,6 +117,12 @@ impl Task {
                     self.finish_lines(); // the rest of a stopped reply is still private
                     self.private = false;
                 }
+                if self.ts.last_speech() > self.muted_at {
+                    // New words since the stop: the reply to them is wanted.
+                    (self.discard, self.server_turn) = (false, false);
+                    self.muted_at = f64::INFINITY;
+                }
+                self.barge_until = None;
                 self.ts.on_user_transcript(now);
                 self.heard += &text;
                 self.transcript(Role::User, self.heard.trim(), false);
@@ -127,6 +156,7 @@ impl Task {
             ServerEvent::TurnDone => {
                 self.server_turn = false;
                 self.discard = false;
+                self.quota_told = false;
                 self.then_armed = self.then != Then::Nothing;
                 self.finish_lines();
                 self.ts.on_turn_done(now);
@@ -143,7 +173,7 @@ impl Task {
     }
 
     /// The first model output of a turn closes the user's line.
-    fn model_output(&mut self) {
+    pub fn model_output(&mut self) {
         self.server_turn = true;
         let heard = std::mem::take(&mut self.heard);
         self.line(Role::User, &heard);
@@ -208,10 +238,18 @@ impl Task {
             entry.reply = Some(ToolReply::plain(NOT_SAVED, None));
             return self.calls.push_back(entry);
         }
+        if self.background.iter().any(|t| t.running() && t.is(&call)) {
+            let text = format!("[ALREADY_DONE] {} is still running for the last request.", call.name);
+            entry.reply = Some(ToolReply::plain(text, None));
+            return self.calls.push_back(entry);
+        }
         match self.dispatcher.start(call, epoch, allowed, done) {
             Started::Refused(reply) => entry.reply = Some(reply),
             Started::Running(ticket) => {
-                entry.due = now + ticket.timeout_s;
+                // A long job is answered at once, so that the turn ends and the mic opens.
+                let t = &self.core.tunables;
+                let long = ticket.timeout_s > t.tool_timeout_s;
+                entry.due = now + if long { t.long_ack_s } else { ticket.timeout_s };
                 entry.ticket = Some(ticket);
             }
         }
@@ -330,11 +368,11 @@ impl Task {
             }
             Cmd::File(path) => self.file(path),
             Cmd::Image(jpeg, note) => self.image = Some((jpeg, note)), // the newest frame wins
-            Cmd::Interrupt => self.interrupt(),
+            Cmd::Interrupt => self.stop_all().await,
             Cmd::Sleep(reason) => self.sleep(&reason),
             Cmd::Wake(reason) => self.wake(&reason),
             Cmd::ToggleAwake if self.ts.awake() => {
-                self.interrupt();
+                self.stop_all().await;
                 self.sleep("manual");
             }
             Cmd::ToggleAwake => self.wake("manual"),
@@ -347,6 +385,7 @@ impl Task {
                 self.talk_held = down;
                 self.hold_mic();
                 if down {
+                    self.talk_key_down().await;
                     self.wake("push to talk");
                 }
             }
@@ -354,6 +393,7 @@ impl Task {
             Cmd::Retry { key_saved } => self.retry(key_saved),
             Cmd::Config(keys) => self.config_changed(&keys),
             Cmd::ClearChat => self.clear_chat(),
+            Cmd::Play(pcm) => self.play(&pcm),
             Cmd::Hold(seconds) => self.outbox.hold(self.now() + seconds),
             Cmd::Shutdown { own } => self.say_goodbye(own).await,
             Cmd::QuitSeen => self.from_bus = true,
@@ -391,7 +431,7 @@ impl Task {
         if text.is_empty() {
             return;
         }
-        self.interrupt(); // the rest of the reply is not wanted
+        self.typed_over().await;
         self.finish_lines();
         self.ts.on_user_text(self.now()); // bumps the epoch, wakes
         (self.private, self.private_over) = (about_screen, false);
@@ -436,16 +476,6 @@ impl Task {
         self.core.workers.spawn("file", Box::new(job));
     }
 
-    fn interrupt(&mut self) {
-        self.discard = self.server_turn; // drop the rest of a reply still streaming
-        self.discard_at = self.now();
-        self.private_over |= self.ts.model_turn();
-        if let Some(speaker) = self.services.audio_out.get() {
-            speaker.flush();
-        }
-        self.ts.on_interrupted(self.now());
-    }
-
     fn drained(&mut self) {
         let Some(speaker) = self.services.audio_out.get() else { return };
         if speaker.idle_since().is_none() {
@@ -467,6 +497,9 @@ impl Task {
     }
     fn wake(&mut self, reason: &str) {
         if self.ts.wake(self.now()) {
+            if reason != WAKE_WORD {
+                self.gate.reset(); // only the words around the wake word are for him
+            }
             log::info!("awake ({reason})");
             self.unpark();
         }
@@ -497,6 +530,9 @@ impl Task {
             self.ts.set_wake_enabled(wake_enabled(&config, &self.services));
             self.unpark();
         }
+        if has("voice_interrupt") {
+            self.watch_setting();
+        }
         if has("push_to_talk_enabled") {
             self.gate.set_ptt(config.flag("push_to_talk_enabled"));
         }
@@ -508,7 +544,8 @@ impl Task {
             speaker.reopen();
         }
         if RECONNECT_KEYS.into_iter().any(has) {
-            self.reconnect("settings", has("voice_name")); // the voice is baked into the handle
+            // the voice and the model are baked into the handle
+            self.reconnect("settings", has("voice_name") || has("model_live"));
         }
     }
 

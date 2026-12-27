@@ -139,7 +139,7 @@ pub fn check_sample(x: &[i16]) -> Option<&'static str> {
 }
 
 /// Owner-only: a voiceprint is biometric data.
-fn restrict(path: &std::path::Path, mode: u32) {
+pub fn restrict(path: &std::path::Path, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

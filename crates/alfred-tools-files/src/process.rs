@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use alfred_core::proc::{Cmd, Proc};
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::tool::{Args, Tool, ToolCtx, boolean, integer, number, string};
 use alfred_core::{Registry, Res, bail, store};
 use image::codecs::jpeg::JpegEncoder;
@@ -223,10 +223,11 @@ fn ask(ctx: &ToolCtx, src: &Path, kind: &str, action: &str, instruction: &str, s
         bail!("{name} has no text in it.");
     }
     ask.timeout_s = 120.0;
-    let answer = ctx.services.llm.need()?.text(&ask).unwrap_or_default();
+    let llm = ctx.services.llm.need()?;
+    let answer = llm.text(&ask).unwrap_or_default();
     let answer = answer.trim();
     if answer.is_empty() {
-        bail!("I could not get an answer about {name} just now.");
+        return Err(llm_failed(&*llm, format!("I could not get an answer about {name} just now.")));
     }
     if ctx.cancel.is_set() {
         bail!("I stopped before saving anything.");

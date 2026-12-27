@@ -1,8 +1,10 @@
 //! Gemini: the live link, one-shot calls, the prompt, memory and session tools.
+mod limits;
 mod link;
 mod llm;
 mod memory;
 mod prompt;
+mod sample;
 mod tools;
 mod wire;
 
@@ -25,6 +27,7 @@ pub fn install(boot: &mut Boot) -> Res<()> {
     services.prompt.set(Arc::new(prompt::SystemPrompt::new(core.clone(), memory.clone())));
     services.memory.set(memory);
     register(&mut boot.registry);
+    sample::listen(boot);
     Ok(())
 }
 

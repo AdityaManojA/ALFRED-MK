@@ -37,6 +37,23 @@ fn keep_last(v: &mut Vec<f32>, n: usize) {
 }
 
 impl WakeModel {
+    /// The size of what the personal layer sees.
+    pub const FEATS: usize = HISTORY * EMBED;
+    /// The embeddings under the last score; None while the model warms up.
+    pub fn feats(&self) -> Option<&[f32]> {
+        (self.warmup == 0).then_some(self.feats.as_slice())
+    }
+    /// The embeddings after every frame of a recording. The model is then as it was before.
+    pub fn replay(&mut self, audio: &[i16]) -> Res<Vec<Vec<f32>>> {
+        let before = (self.raw.clone(), self.rows.clone(), self.feats.clone(), self.warmup);
+        let mut out = vec![];
+        for frame in audio.chunks_exact(FRAME) {
+            self.predict(frame)?;
+            out.push(self.feats.clone());
+        }
+        (self.raw, self.rows, self.feats, self.warmup) = before;
+        Ok(out)
+    }
     pub fn load(paths: &Paths) -> Res<Self> {
         let mut me = Self {
             score: Model::load(&paths.model("alfred.onnx"))?,

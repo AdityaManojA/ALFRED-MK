@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 const NO_TOOL: &str = "[ALREADY_DONE] No tool is needed for this. Just say it to the user.";
 const TOO_MANY: &str =
     "[ALREADY_DONE] Too many tool calls for one request. Answer the user with what you have.";
+const STOPPED: &str = "[STOPPED] The user stopped this. Say nothing.";
 const SILENT: Option<&str> = Some("SILENT");
 /// Characters of a tool's arguments, and of its result, in the chat log.
 const LOGGED: usize = 600;
@@ -78,6 +79,19 @@ impl Ticket {
         let name = &self.job.call.name;
         let text = format!("Still working on {name}. I will tell you when it is done.");
         Some(ToolReply { executed: true, ..ToolReply::plain(text, self.job.scheduling) })
+    }
+    /// The user stopped it: what to answer now. Nobody is told when it ends.
+    pub fn stop(&self) -> Option<ToolReply> {
+        self.cancel();
+        self.give_up().map(|reply| ToolReply { text: STOPPED.into(), ..reply })
+    }
+    pub fn running(&self) -> bool {
+        !matches!(*self.job.phase.lock(), Phase::Over)
+    }
+    /// The same tool with the same arguments.
+    pub fn is(&self, call: &ToolCall) -> bool {
+        let args = |c: &ToolCall| norm(&Value::Object(c.args.clone()));
+        self.job.call.name == call.name && args(&self.job.call) == args(call)
     }
 }
 

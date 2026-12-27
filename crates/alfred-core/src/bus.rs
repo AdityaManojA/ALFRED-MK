@@ -173,6 +173,8 @@ events! {
     ScreenCrop { crop: Option<crate::services::Capture> },
     /// Screen mode: the user types the question, so what the microphone hears is not it.
     ScreenTyping { on: bool },
+    /// Settings: let me hear this voice.
+    VoiceSampleRequested { voice: String },
 }
 
 pub type Handler = Arc<dyn Fn(&Event) + Send + Sync>;
@@ -264,6 +266,7 @@ impl Bus {
 pub struct Meter {
     mic: AtomicU32,
     out: AtomicU32,
+    out_rms: AtomicU32,
 }
 impl Meter {
     pub fn mic(&self) -> f32 {
@@ -277,6 +280,13 @@ impl Meter {
     }
     pub fn set_out(&self, v: f32) {
         self.out.store(v.to_bits(), Ordering::Relaxed)
+    }
+    /// The int16 RMS that leaves the speaker, which the level cuts off at 1.
+    pub fn out_rms(&self) -> f32 {
+        f32::from_bits(self.out_rms.load(Ordering::Relaxed))
+    }
+    pub fn set_out_rms(&self, v: f32) {
+        self.out_rms.store(v.to_bits(), Ordering::Relaxed)
     }
 }
 

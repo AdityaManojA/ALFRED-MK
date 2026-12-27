@@ -13,9 +13,15 @@ use std::sync::Arc;
 
 use alfred_core::{Boot, Res};
 
+#[cfg(feature = "testkit")]
+pub use backend::{Backend, Format, MakePump, Pump, Trouble, TroubleFn};
+
 /// Fills the audio slots. Opens no device and asks for no permission.
 pub fn install(boot: &mut Boot) -> Res<()> {
-    let backend = Arc::new(backend::Cpal);
+    install_with(boot, Arc::new(backend::Cpal))
+}
+/// With another sound system: tests play the part of the devices.
+pub fn install_with(boot: &mut Boot, backend: Arc<dyn backend::Backend>) -> Res<()> {
     let engine = engine::Engine::new(boot.core.clone(), backend.clone());
     boot.services.devices.set(Arc::new(devices::Devices(backend)));
     boot.services.audio_in.set(Arc::new(mic::Mic::new(boot.core.clone(), engine.clone())));

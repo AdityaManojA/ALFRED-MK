@@ -156,6 +156,7 @@ impl Shared {
             was_playing
         };
         self.core.meter.set_out(0.0);
+        self.core.meter.set_out_rms(0.0);
         if was_playing {
             self.fire_drained();
         }
@@ -199,6 +200,7 @@ impl Shared {
         }
         out[n..].fill(0.0);
         self.core.meter.set_out(loudness(squares, n));
+        self.core.meter.set_out_rms((squares / n.max(1) as f64).sqrt() as f32);
         if drained {
             self.drains.fetch_add(1, Ordering::Release);
             engine.unpark();

@@ -3976,8 +3976,10 @@ parser of `llm.py`; search with `tools:[{"google_search":{}}]`. Ladders:
 | smart | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-latest |
 | search | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-latest, gemini-flash-lite-latest |
 
-429 or 404 rests that model for 300 s (search counts separately). When all search models are out of
-quota, search is closed for 900 s. Minimum HTTP timeout 10 s. Never an Err: `None`.
+A refusal rests that model as long as the server asks, or by its kind (`limits.rs`; search counts
+separately). With every model resting no request is sent, and `Llm::trouble()` is the sentence for the
+user. The model chosen in Settings (`Config::model(job)`) goes first. Minimum HTTP timeout 10 s.
+Never an Err: `None`.
 
 ### 6.4 Audio, wake word, voice profile
 
@@ -3992,9 +3994,12 @@ quota, search is closed for 900 s. Minimum HTTP timeout 10 s. Never an Err: `Non
   feature buffer (keeps 120). `models/alfred.onnx` on the last 16 features as [1,16,96] gives the
   score. The first 5 scores after a reset count as 0. The feature buffer starts from the embeddings
   of 4 s of noise in Python; use a fixed-seed noise so tests are repeatable.
+- The score is the larger of the model and the personal layer (`head.rs`, `data/wake_head.json`,
+  threshold `wake_head_threshold`), trained after enrolment when `data/wakeword_samples/negative` holds
+  at least 20 clips. The loaded model is kept between sleeps.
 - A wake is a score of at least `wake_threshold` (0.038) for `wake_frames` (2) frames in a row, with
   a maximum RMS over the last 19 frames of at least 50, not within 1.2 s of the last one, and, when
-  a voice profile exists, the last 1.5 s accepted by the speaker check. The thread flushes with 20
+  a voice profile exists, the voiced part of the last 1.5 s accepted by the speaker check. The thread flushes with 20
   silent frames after loading and after each candidate. Enrolment suppresses wakes.
 - Speaker features: 25 ms Hamming window, 10 ms hop, 512-point FFT, power / 512, 80 HTK mel filters
   with bins floor(513 * hz / 16000), 10*log10 (zero becomes f64 epsilon), per-bin mean removed, at
@@ -4002,7 +4007,7 @@ quota, search is closed for 900 s. Minimum HTTP timeout 10 s. Never an Err: `Non
   [1,512], L2-normalised.
 - Score = .50 centroid + .35 best + .15 mean of the top 3 (without a centroid .70 best + .30 top 3).
   Accept at the profile's threshold (default 0.52). Clips under 0.30 s or RMS 40 are not checked.
-- Enrolment: 3 clips of 2 s, 6 s wait for speech; 0.40-4.00 s, RMS at least 50, at most 1% of
+- Enrolment: 8 clips of 2 s, 6 s wait for speech; 0.40-4.00 s, RMS at least 50, at most 1% of
   samples clipped (>= 32700); pairwise floors .32/.35/.40 as in `voiceprint.py`; threshold =
   clip(mean * .85, .48, .58). File: `~/.alfred/voice_profiles/<id>.json`, mode 0600, directory 0700,
   fields schema_version 1, profile_id, user_name, enrolled_at, template_embeddings,
@@ -4461,3 +4466,17 @@ ignored; an array without `items` in the spec file must be `strings(..)`.
 - No window, tray, hotkey, microphone, speaker, camera or live Gemini session was opened.
 - imap, lettre, the Vision and AVFoundation bindings, calamine, pdf-extract and scraper compile; no
   code here has used them yet.
+
+### 10.7 Voice behaviour (differs from the sections above)
+
+- `gate.rs` learns the noise floor of the room; `speech_level` is only its lowest value. A mic opened
+  by noise alone closes again after `no_words_s`.
+- Interrupt, a spoken "stop" and the talk key also cancel running tools. A tool that runs longer than
+  `long_ack_s` is acknowledged, the mic opens, and its result comes later as a prompt.
+- A reply that would start over the user's voice is held for `reply_held_s`.
+- New settings: `text_only`, `voice_interrupt`, `duck_while_listening` (all off), `language`, and
+  `model_live`, `model_fast`, `model_smart`, `model_steps`, `model_search` (empty: automatic).
+- `VoiceSampleRequested` plays a sample of a voice, kept in `data/voice_samples`.
+- `LinkSetup.language` is a hint for the transcription. A live model that is refused falls back to
+  the default one.
+- A used-up live quota is a toast and the status text: without the link he cannot speak.

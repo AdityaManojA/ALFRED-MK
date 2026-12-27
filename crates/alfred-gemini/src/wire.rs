@@ -41,7 +41,10 @@ pub fn setup(s: &LinkSetup) -> Value {
         Some(handle) => json!({"handle": handle}),
         None => json!({}),
     };
-    out["inputAudioTranscription"] = json!({});
+    out["inputAudioTranscription"] = match &s.language {
+        Some(code) if s.tier == 0 => json!({"languageCodes": [code]}), // refused: the next tier has none
+        _ => json!({}),
+    };
     out["outputAudioTranscription"] = json!({});
     let tuning = &s.turn_tuning;
     if s.tier < 2 && tuning.enabled {
@@ -105,7 +108,7 @@ fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 /// Standard or url-safe base64, padded or not.
-fn audio(data: &str) -> Vec<i16> {
+pub fn audio(data: &str) -> Vec<i16> {
     let plain = data.trim_end_matches('=').replace('-', "+").replace('_', "/");
     match STANDARD_NO_PAD.decode(plain) {
         Ok(bytes) => pcm_from_bytes(&bytes),
@@ -204,6 +207,7 @@ pub(crate) mod tests {
                 end_sensitivity: "high".into(),
                 start_sensitivity: "default".into(),
             },
+            language: None,
         }
     }
     fn captured() -> Value {
@@ -236,6 +240,9 @@ pub(crate) mod tests {
         let mut bare = without(captured(), &["proactivity", "realtimeInputConfig"]);
         bare["setup"]["generationConfig"].as_object_mut().unwrap().shift_remove("mediaResolution");
         assert_eq!(setup(&tier(2)), bare);
+        let hint = |tier| setup(&LinkSetup { tier, language: Some("hi".into()), ..full() });
+        assert_eq!(hint(0)["setup"]["inputAudioTranscription"], json!({"languageCodes": ["hi"]}));
+        assert_eq!(hint(1), setup(&tier(1)), "a server that refuses the hint gets none");
         let quiet = LinkSetup { proactive_audio: false, ..full() };
         assert_eq!(setup(&quiet), without(captured(), &["proactivity"]));
         assert_eq!(

@@ -79,6 +79,8 @@ pub trait SessionApi: Send + Sync {
     fn is_awake(&self) -> bool;
     /// Model turn, tool running or user speaking.
     fn is_busy(&self) -> bool;
+    /// 24 kHz sound that is not a reply (a voice sample), with the microphone shut as for one.
+    fn play(&self, pcm: Vec<i16>);
     /// Since the last real user input.
     fn seconds_since_user(&self) -> f64;
     fn hold_prompts(&self, seconds: f64);
@@ -126,6 +128,14 @@ pub trait Llm: Send + Sync {
     fn json(&self, ask: &Ask) -> Option<Value>;
     /// Google-grounded answer; None on failure or while the quota breaker is open.
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
+    /// After a None: what the user should hear when it was the quota or an overload.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
+}
+/// The error of a tool whose one-shot call gave nothing: the quota when that was it, else `what`.
+pub fn llm_failed(llm: &dyn Llm, what: impl Into<String>) -> AlfredError {
+    AlfredError::user(llm.trouble().unwrap_or_else(|| what.into()))
 }
 pub trait Memory: Send + Sync {
     fn get(&self, category: &str, key: &str) -> Option<String>;

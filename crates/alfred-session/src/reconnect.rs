@@ -13,6 +13,7 @@ pub enum FailureKind {
     ResumeRejected,
     ConfigRejected,
     Policy,
+    Quota,
     Auth,
     Network,
     Unknown,
@@ -34,12 +35,18 @@ static HANDLE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONFIG: LazyLock<Regex> =
     LazyLock::new(|| re(r"invalid[ _]argument|unknown name|invalid json payload|unsupported"));
+static QUOTA: LazyLock<Regex> = LazyLock::new(|| re(r"resource[_ ]exhausted|\bquota\b|\b429\b"));
+static DELAY: LazyLock<Regex> = LazyLock::new(|| re(r"retry in (\d+(?:\.\d+)?) ?s"));
 static NETWORK: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"connection (reset|aborted|refused|closed)|broken pipe|timed out|timeout|name resolution|getaddrinfo|nodename|lookup address|\bdns\b|\btls\b|\bssl\b|certificate|handshake|no close frame|unreachable",
     )
 });
 
+/// The wait that a refusal for quota asks for.
+pub fn quota_delay(reason: &str) -> Option<f64> {
+    DELAY.captures(&reason.to_lowercase())?[1].parse::<f64>().ok().map(|s| (s + 1.0).min(3600.0))
+}
 /// `None`: the stream simply ended, which is a clean close.
 pub fn classify(closed: Option<&LinkClosed>, voluntary: bool) -> FailureKind {
     if voluntary {
@@ -54,6 +61,8 @@ pub fn classify(closed: Option<&LinkClosed>, voluntary: bool) -> FailureKind {
     let is = |codes: &[u16]| code.is_some_and(|c| codes.contains(&c));
     if is(&[401, 403]) || AUTH.is_match(&text) {
         FailureKind::Auth
+    } else if is(&[429]) || QUOTA.is_match(&text) {
+        FailureKind::Quota
     } else if HANDLE.is_match(&text) {
         FailureKind::ResumeRejected
     } else if is(&[1000, 1001]) || text.contains("go_away") || text.contains("goaway") {
@@ -112,6 +121,10 @@ impl ReconnectPolicy {
     pub fn on_connected(&mut self, now: f64) {
         self.connected_at = Some(now);
     }
+    /// The connection has lasted: what ended it was not the setup.
+    pub fn lived(&self, now: f64) -> bool {
+        self.connected_at.is_some_and(|at| now - at >= self.t.lived_reset_s)
+    }
     pub fn on_closed(&mut self, kind: FailureKind, now: f64) -> Decision {
         let lived = self.connected_at.take().is_some_and(|at| now - at >= self.t.lived_reset_s);
         if lived {
@@ -144,6 +157,8 @@ impl ReconnectPolicy {
                 d.drop_handle = true;
                 d.delay_s = self.t.policy_delay_s;
             }
+            // The setup and the handle were fine.
+            FailureKind::Quota => d.delay_s = self.t.policy_delay_s,
             FailureKind::Network | FailureKind::Unknown => d.delay_s = self.backoff(),
         }
         while self.attempts.front().is_some_and(|a| now - a >= self.t.storm_window_s) {
@@ -177,6 +192,9 @@ mod tests {
     fn classify_table() {
         let table: &[(&str, Option<u16>, K)] = &[
             ("", Some(1000), K::ServerRefresh),
+            ("You exceeded your current quota, please check your plan", Some(1011), K::Quota),
+            ("RESOURCE_EXHAUSTED", Some(1008), K::Quota),
+            ("HTTP error: 429 Too Many Requests", None, K::Quota),
             ("going away", Some(1001), K::ServerRefresh),
             ("go_away", None, K::ServerRefresh),
             ("Invalid session handle", Some(1007), K::ResumeRejected),

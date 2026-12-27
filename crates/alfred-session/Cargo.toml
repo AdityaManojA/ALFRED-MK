@@ -14,5 +14,6 @@ regex.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+alfred-audio = { workspace = true, features = ["testkit"] }
 alfred-core = { workspace = true, features = ["testkit"] }
 chrono.workspace = true

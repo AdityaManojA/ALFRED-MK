@@ -10,7 +10,54 @@ use crate::Res;
 use crate::store::{atomic_write_json, read_json};
 use crate::tool::plain;
 
-pub const VOICES: [&str; 5] = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"];
+/// Every voice of Gemini Live and Google's word for it; the first is the default.
+pub const VOICES: [(&str, &str); 30] = [
+    ("Charon", "informative"),
+    ("Puck", "upbeat"),
+    ("Kore", "firm"),
+    ("Fenrir", "excitable"),
+    ("Aoede", "breezy"),
+    ("Zephyr", "bright"),
+    ("Leda", "youthful"),
+    ("Orus", "firm"),
+    ("Callirrhoe", "easy-going"),
+    ("Autonoe", "bright"),
+    ("Enceladus", "breathy"),
+    ("Iapetus", "clear"),
+    ("Umbriel", "easy-going"),
+    ("Algieba", "smooth"),
+    ("Despina", "smooth"),
+    ("Erinome", "clear"),
+    ("Algenib", "gravelly"),
+    ("Rasalgethi", "informative"),
+    ("Laomedeia", "upbeat"),
+    ("Achernar", "soft"),
+    ("Alnilam", "firm"),
+    ("Schedar", "even"),
+    ("Gacrux", "mature"),
+    ("Pulcherrima", "forward"),
+    ("Achird", "friendly"),
+    ("Zubenelgenubi", "casual"),
+    ("Vindemiatrix", "gentle"),
+    ("Sadachbia", "lively"),
+    ("Sadaltager", "knowledgeable"),
+    ("Sulafat", "warm"),
+];
+/// What the user can say he speaks, and its code; any other setting means automatic.
+pub const LANGUAGES: [(&str, &str); 12] = [
+    ("English", "en"),
+    ("Hindi", "hi"),
+    ("Spanish", "es"),
+    ("French", "fr"),
+    ("German", "de"),
+    ("Italian", "it"),
+    ("Portuguese", "pt"),
+    ("Dutch", "nl"),
+    ("Arabic", "ar"),
+    ("Japanese", "ja"),
+    ("Korean", "ko"),
+    ("Chinese", "zh"),
+];
 /// A key whose lower-case name contains one of these holds a secret.
 pub const SECRET_WORDS: [&str; 4] = ["key", "secret", "token", "password"];
 
@@ -29,6 +76,9 @@ pub fn defaults() -> Map<String, Value> {
         "ui_frosted": true, "debug_timestamps": false, "screen_marks": true,
         "suppress_other_media": true, "video_play_destination": "app",
         "city": "", "global_hotkey": "", "start_at_login": false,
+        "text_only": false, "duck_while_listening": false, "voice_interrupt": false,
+        "language": "English", "model_live": "", "model_fast": "", "model_smart": "",
+        "model_steps": "", "model_search": "",
         "type_shortcut": "", "screen_shortcut": "rcmd+down", "window_shortcut": "",
     });
     match table {
@@ -200,7 +250,19 @@ impl Config {
     /// voice_name when it is one of VOICES, else "Charon".
     pub fn voice_name(&self) -> String {
         let v = self.str("voice_name");
-        if VOICES.contains(&v.as_str()) { v } else { VOICES[0].into() }
+        if VOICES.iter().any(|(name, _)| *name == v) { v } else { VOICES[0].0.into() }
+    }
+    /// The model the user picked for a job ("live", "fast", "smart", "steps", "search"); None: automatic.
+    /// The name goes into a URL, so anything but a plain name counts as none.
+    pub fn model(&self, job: &str) -> Option<String> {
+        let name = self.str(&format!("model_{job}"));
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-');
+        (!name.is_empty() && name.chars().all(plain)).then_some(name)
+    }
+    /// The entry of LANGUAGES the user picked; None: automatic.
+    pub fn language(&self) -> Option<(&'static str, &'static str)> {
+        let picked = self.str("language");
+        LANGUAGES.into_iter().find(|(name, _)| *name == picked)
     }
     pub fn turn_tuning(&self) -> TurnTuning {
         let saved = self.get("turn_tuning");
@@ -358,6 +420,17 @@ mod tests {
             start_sensitivity: "default".into(),
         };
         assert_eq!(cfg.turn_tuning(), want);
+    }
+
+    #[test]
+    fn a_picked_model_must_be_a_plain_name() {
+        let (_d, cfg, _) = setup();
+        assert_eq!(cfg.model("fast"), None);
+        for (name, ok) in [("gemini-3.5-flash", true), ("x/../y", false), ("a?key=b", false), ("A B", false)]
+        {
+            cfg.set("model_fast", name.into()).unwrap();
+            assert_eq!(cfg.model("fast"), ok.then(|| name.to_owned()));
+        }
     }
 
     #[test]

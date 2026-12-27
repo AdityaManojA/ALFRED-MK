@@ -205,7 +205,8 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             if ctx.cancel.is_set() {
                 continue;
             }
-            return Ok(last_note("I stopped before the end: Gemini gave me no usable answer", &last));
+            let why = llm.trouble().unwrap_or_else(|| "Gemini gave me no usable answer".into());
+            return Ok(last_note(&format!("I stopped before the end: {}", why.trim_end_matches('.')), &last));
         };
         let verb = text_of(&step, "do", "");
         if verb == "done" || verb == "ask" {

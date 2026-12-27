@@ -28,6 +28,8 @@ use crate::window::{Areas, FOOTER_HINT, Place, View, elide, title};
 /// ConfirmBanner, SettingsSheet, SetupPanel and PermissionsPanel: the last ones alfred_ui_panels::overlays() gives.
 /// They lie above the video, whose native picture would cover them.
 const ABOVE_VIDEO: usize = 4;
+/// A double click that began as a stop is over by then.
+const ORB_STOP_S: f64 = 0.7;
 
 /// From the tray, the file dialog and the image worker.
 enum Action {
@@ -58,6 +60,8 @@ pub(crate) struct App {
     tell: Sender<Action>,
     view: View,
     orb: Orb,
+    /// When a click on it last stopped him.
+    orb_stop: f64,
     transport: Transport,
     frost: Frost,
     frosted: bool,
@@ -101,6 +105,7 @@ impl App {
             tell,
             view: View::new(core.config.assistant_name()),
             orb: Orb::default(),
+            orb_stop: f64::NEG_INFINITY,
             transport: Transport::default(),
             frost: Frost::default(),
             frosted: core.config.flag("ui_frosted"),
@@ -380,13 +385,16 @@ impl App {
         let orb = ui.interact(areas.orb, ui.scope_id().with("orb"), Sense::click());
         ui.ctx().accesskit_node_builder(orb.id, |node| {
             node.set_role(egui::accesskit::Role::Button);
-            node.set_label("Wake or sleep; interrupts while speaking");
+            node.set_label("Wake or sleep; stops while speaking or thinking");
         });
-        // The mouse needs a double click, the keyboard one press.
+        // One click stops him. To wake or sleep, the mouse needs a double click, the keyboard one press.
         let by_key = orb.clicked() && !orb.clicked_by(egui::PointerButton::Primary);
-        if orb.double_clicked() || by_key {
-            let speaking = self.view.state == State::Speaking;
-            self.publish(if speaking { Event::Interrupt } else { Event::ToggleAwake });
+        let now = ui.input(|i| i.time);
+        if orb.clicked() && matches!(self.view.state, State::Speaking | State::Thinking) {
+            self.orb_stop = now;
+            self.publish(Event::Interrupt);
+        } else if (orb.double_clicked() || by_key) && now - self.orb_stop > ORB_STOP_S {
+            self.publish(Event::ToggleAwake);
         }
         let painter = ui.painter_at(areas.orb);
         self.orb.paint(&painter, areas.orb, self.view.state);

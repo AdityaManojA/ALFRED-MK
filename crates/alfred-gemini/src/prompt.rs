@@ -9,6 +9,7 @@ const FALLBACK: &str = "You are {assistant_name}, a voice assistant on the user'
 direct, reply in the user's language, and use the provided tools instead of describing what you would do.";
 const WELLBEING_OFF: &str =
     "Mention the time only when it matters. Do not tell the user to rest, sleep or take a break.";
+const ANY_LANGUAGE: &str = "Reply in the language of the user's most recent message; English when in doubt.";
 const ADDRESS: &str = "Call the user 'sir' in English, or use the ordinary respectful form of address of the \
 language you are speaking.";
 
@@ -69,6 +70,13 @@ impl PromptBuilder for SystemPrompt {
         let user = config.user_name();
         let address =
             if user.is_empty() { ADDRESS.to_owned() } else { format!("Always call the user '{user}'.") };
+        let language = config.language().map_or(ANY_LANGUAGE.to_owned(), |(name, _)| {
+            format!(
+                "Speak {name}. Change only when the user asks for it, or speaks whole sentences in \
+                 another language twice in a row; then stay with that one. A short or odd fragment in \
+                 another language was misheard."
+            )
+        });
         let names = if tools.is_empty() { "none".to_owned() } else { tools.join(", ") };
         render(
             self.template(),
@@ -78,6 +86,7 @@ impl PromptBuilder for SystemPrompt {
                 ("assistant_name", &config.assistant_name()),
                 ("platform", &platform()),
                 ("address", &address),
+                ("language", &language),
                 ("capabilities", &names),
                 // last, so nothing the user stored is treated as a token
                 ("memory", self.memory.prompt_block().trim()),
@@ -135,6 +144,14 @@ mod tests {
             text.contains("Your name is Lucius.") && text.contains("ADDRESS: Always call the user 'Bruce'.")
         );
         assert!(!text.contains("Do not tell the user to rest"));
+    }
+
+    #[test]
+    fn the_prompt_names_the_language() {
+        let bed = TestBed::new();
+        assert!(build(&bed, &[]).contains("Speak English. Change only"));
+        bed.core.config.set("language", "Automatic".into()).unwrap();
+        assert!(build(&bed, &[]).contains("most recent message; English when in doubt."));
     }
 
     #[test]

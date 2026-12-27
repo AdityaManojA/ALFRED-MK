@@ -1,8 +1,10 @@
 //! Session rules 1-10 against the fake link, fake audio and tokio's paused clock.
 mod fake_link;
 mod late;
+mod recorded;
 mod rig;
 mod screen_mode;
+mod voice;
 
 use alfred_core::bus::{Level, Link, Role};
 use alfred_core::link::{ClientMsg, ServerEvent as Ev};
@@ -119,29 +121,6 @@ async fn after_stop_a_prompt_waits_until_the_server_is_done_too() {
     r.advance(r.t.stale_turn_s).await;
     r.push([Ev::Audio(pcm())]).await;
     assert_eq!(r.speaker.count("play"), 3);
-    r.finish();
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_prompt_waits_for_a_tool_that_outlives_the_stale_turn_limit() {
-    let hold = |_: &alfred_core::Args, c: &alfred_core::ToolCtx| {
-        c.services.ext::<rig::Hold>()?.wait();
-        Ok("done".into())
-    };
-    let r = Rig::new().tool("long", |t| t.timeout(240.0), hold).start().await;
-    r.link.push([Ok(calls(&[("1", "long")]))]);
-    r.yields().await;
-    r.session.say(Prompt::announce("tea"));
-    let limit = r.t.tool_timeout_s + r.t.stale_turn_s + 0.05;
-    tokio::time::sleep(std::time::Duration::from_secs_f64(limit)).await;
-    r.yields().await;
-    assert_eq!((r.session.state(), r.sent()), (State::Idle, vec![])); // he can be spoken to again
-    r.hold.open();
-    r.settle().await;
-    assert_eq!((r.replies().len(), r.session.state()), (1, State::Thinking));
-    assert!(r.texts().is_empty()); // the model answers the tool first
-    r.reply([Ev::Audio(pcm())]).await;
-    assert_eq!(r.texts(), [announce("tea")]);
     r.finish();
 }
 

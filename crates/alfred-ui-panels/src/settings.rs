@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
-use alfred_core::config::VOICES;
+use alfred_core::config::{LANGUAGES, VOICES};
 use alfred_core::keys::Shortcut;
 use alfred_core::platform::Platform;
 use alfred_core::text::elide;
@@ -23,7 +23,7 @@ use crate::setup::KeyField;
 use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 11] = [
+const TOGGLES: [&str; 14] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -35,6 +35,27 @@ const TOGGLES: [&str; 11] = [
     "ui_frosted",
     "screen_marks",
     "start_at_login",
+    "text_only",
+    "voice_interrupt",
+    "duck_while_listening",
+];
+/// The jobs a model can be picked for, and the models offered; empty is automatic.
+const LIVE_MODELS: &[&str] =
+    &["gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-latest", "gemini-4-live"];
+const ONE_SHOT_MODELS: &[&str] = &[
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+];
+const MODELS: [(&str, &str, &[&str]); 5] = [
+    ("Conversation", "model_live", LIVE_MODELS),
+    ("Quick answers", "model_fast", ONE_SHOT_MODELS),
+    ("Longer texts", "model_smart", ONE_SHOT_MODELS),
+    ("Jobs in the browser and apps", "model_steps", ONE_SHOT_MODELS),
+    ("Web search", "model_search", ONE_SHOT_MODELS),
 ];
 const TEXTS: [&str; 2] = ["assistant_name", "user_name"];
 
@@ -164,7 +185,8 @@ impl SettingsSheet {
         self.flags = TOGGLES.map(|k| (k, config.flag(k))).into();
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
-        for key in ["input_device", "output_device"] {
+        let models = MODELS.iter().map(|m| m.1);
+        for key in ["input_device", "output_device", "language"].into_iter().chain(models) {
             self.texts.insert(key, config.str(key));
         }
         self.saved = self.texts.clone();
@@ -430,12 +452,23 @@ impl SettingsSheet {
         self.text(ui, "Assistant name", "assistant_name", "");
         self.text(ui, "Your name", "user_name", "How to address you");
         Self::section(ui, "Voice");
-        self.choice(ui, "Voice", "voice_name", &VOICES.map(|v| (v.to_owned(), v.to_owned())));
+        self.choice(ui, "Voice", "voice_name", &VOICES.map(|(v, how)| (format!("{v}, {how}"), v.to_owned())));
+        if Self::button(ui, "Hear this voice", "Play sample", true) {
+            let voice = self.texts.get("voice_name").cloned().unwrap_or_default();
+            let missing = "Voice samples are not available right now.";
+            self.ask(Event::VoiceSampleRequested { voice }, "Getting the sample.", missing);
+        }
+        let languages = [("Automatic", "")].into_iter().chain(LANGUAGES);
+        let languages: Vec<_> = languages.map(|(l, _)| (l.to_owned(), l.to_owned())).collect();
+        self.choice(ui, "Language", "language", &languages);
+        self.toggle(ui, "Answer in text only, without sound", "text_only");
+        self.toggle(ui, "Let me talk over Alfred (best with headphones)", "voice_interrupt");
         self.toggle(ui, "Think before answering", "thinking_enabled");
         self.toggle(ui, "Ignore talk not meant for the assistant", "proactive_audio");
         Self::section(ui, "Audio");
         self.device(ui, "Microphone", "input_device", 0);
         self.device(ui, "Speaker", "output_device", 1);
+        self.toggle(ui, "Lower other sound while I talk", "duck_while_listening");
         Self::section(ui, "Wake word");
         self.toggle(ui, "Wake word", "wake_word_enabled");
         Self::info(ui, self.wake);
@@ -470,6 +503,12 @@ impl SettingsSheet {
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
             self.change_folder();
+        }
+        Self::section(ui, "Models");
+        for (label, key, models) in MODELS {
+            let automatic = ("Automatic".to_owned(), String::new());
+            let models = models.iter().map(|m| (m.to_string(), m.to_string()));
+            self.choice(ui, label, key, &[automatic].into_iter().chain(models).collect::<Vec<_>>());
         }
         Self::section(ui, "Phone");
         if Self::button(ui, "Phone remote", "Pair phone", true) {

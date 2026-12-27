@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 
 use alfred_core::bus::{Event, EventKind, State, Subscription, WakeState};
 use alfred_core::platform::Guarded;
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::store::atomic_write;
 use alfred_core::tool::{Args, Then, Tool, ToolCtx, ToolResult, string};
 use alfred_core::{Lifecycle, Registry, Res, bail};
@@ -223,7 +223,7 @@ impl Recorder {
             bail!("the recording is empty");
         }
         if failed == parts.len() {
-            bail!("the recording could not be transcribed");
+            return Err(llm_failed(&*llm, "the recording could not be transcribed"));
         }
         parts.retain(|t| !t.is_empty());
         let transcript = parts.join("\n");

@@ -1,4 +1,5 @@
 //! The conversation: turn state, reconnects, prompts and tool dispatch.
+mod barge;
 mod context;
 mod dispatch;
 mod gate;
@@ -7,6 +8,7 @@ mod outbox;
 mod reconnect;
 mod session;
 mod state;
+mod stop;
 mod turn;
 
 use std::sync::Arc;
@@ -50,6 +52,7 @@ pub(crate) enum Cmd {
     },
     Config(Vec<String>),
     ClearChat,
+    Play(Vec<i16>),
     Hold(f64),
     /// `own`: the session itself decided, so it asks the app to quit when it is done.
     Shutdown {
@@ -187,6 +190,9 @@ impl SessionApi for Session {
     }
     fn is_busy(&self) -> bool {
         self.snapshot.lock().busy
+    }
+    fn play(&self, pcm: Vec<i16>) {
+        self.post(Cmd::Play(pcm));
     }
     fn seconds_since_user(&self) -> f64 {
         let (now, last) = (self.clock.mono(), self.snapshot.lock().last_user);

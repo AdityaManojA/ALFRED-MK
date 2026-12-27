@@ -72,8 +72,8 @@ dependencies only for macOS.
 | alfred-mac-drivers | `lib`; `osa` AppleScript runner and its error sentences; `page` browser tabs; `page_js` page scripts; `ax` Accessibility snapshot, press, type, menus, windows; `ax_ffi` the C calls | regex, url, mac: objc2, objc2-foundation, -app-kit, -application-services, -core-foundation, -core-graphics |
 | alfred-platform-other | `lib`; `windows` PowerShell and argv; `linux` argv | regex, url |
 | alfred-audio | `lib`; `devices` names and matching; `engine` the thread that owns the streams; `mic`; `speaker` ring, prebuffer, drain; `resample`; `duck` | cpal, rubato |
-| alfred-wake | `lib`; `onnx` environment and sessions; `features` mel and embeddings; `detector` the wake thread; `fbank`; `voiceprint` profiles and scoring; `enrol` | ort, ndarray, rustfft, rand |
-| alfred-session | `lib`; `state` turn and presence; `reconnect` failure classes and policy; `outbox` app prompts; `dispatch` loop guard; `context` ToolCtx factory; `gate` mic gate and preroll; `session` the select loop; `out` the one send function; `tests/fake_link.rs` | tokio, regex |
+| alfred-wake | `lib`; `onnx` environment and sessions; `features` mel and embeddings; `detector` the wake thread; `head` the personal scoring layer; `fbank`; `voiceprint` profiles and scoring; `enrol` | ort, ndarray, rustfft, rand |
+| alfred-session | `lib`; `state` turn and presence; `reconnect` failure classes and policy; `outbox` app prompts; `dispatch` loop guard; `context` ToolCtx factory; `gate` mic gate, learned noise floor and preroll; `barge` hears the user over his voice (off by default); `stop` stops speech and tools; `session` the select loop; `out` the one send function; `tests/fake_link.rs` | tokio, regex |
 | alfred-gemini | `lib`; `wire` setup and message JSON, both directions; `link` the socket; `llm` one-shot calls; `prompt`; `memory` long-term memory; `tools` its 8 tools | tokio, tokio-tungstenite, futures-util, rustls, base64, regex |
 | alfred-schedule | `lib`; `scheduler`; `proactive`; `when` spoken dates and times; `tools` | sysinfo, rand, regex |
 | alfred-watch | `lib`; `watcher`; `focus`; `tools_watch`; `tools_focus` | md-5, regex, rand |
@@ -195,7 +195,7 @@ snapshot behind a mutex.
 | Bug in the legacy app | What prevents it here |
 |---|---|
 | Tool-call loops | The dispatcher runs an identical call once per user request, at most 12 calls per request, and refuses tools during app prompts. Three refusals in a row start a fresh session. |
-| Alfred interrupting himself | One function (`out.rs`) sends to the link and asks `TurnState::may_send`. Mic audio is dropped while the model speaks and during the echo tail. The fake link fails any test that sends during generation. |
+| Alfred interrupting himself | One function (`out.rs`) sends to the link and asks `TurnState::may_send`. Mic audio is dropped while the model speaks and during the echo tail; with `voice_interrupt` on, his speech is stopped first and only then the mic goes out. The fake link fails any test that sends during generation. |
 | Long thinking | Thinking level MINIMAL, short prompt, tool rules only in tool descriptions, slow tools non-blocking or turned into late results. |
 | Camera crash | Capture happens in a child process with a 6 s limit; the parent has no capture code path. |
 | Process polling | `proc.rs` is the only launcher and counts; front-app changes come from NSWorkspace; the idle test expects zero. |

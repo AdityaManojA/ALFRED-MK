@@ -64,7 +64,7 @@ fn opens_with_every_control_and_closes() {
     let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
     assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
     assert_eq!(count(&s, Role::TextInput), TEXTS.len());
-    assert_eq!(count(&s, Role::ComboBox), 3);
+    assert_eq!(count(&s, Role::ComboBox), 4 + MODELS.len());
     assert_eq!(count(&s, Role::PasswordInput), 1);
     assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
@@ -91,6 +91,9 @@ fn each_toggle_round_trips() {
         ("Frosted background", "ui_frosted"),
         ("Show what Alfred is doing on screen", "screen_marks"),
         ("Start at login", "start_at_login"),
+        ("Answer in text only, without sound", "text_only"),
+        ("Let me talk over Alfred (best with headphones)", "voice_interrupt"),
+        ("Lower other sound while I talk", "duck_while_listening"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -155,20 +158,20 @@ fn voice_and_device_choices_round_trip() {
     });
     open(&mut s);
     let config = s.bed.core.config.clone();
-    assert_eq!(s.value("Voice"), "Kore");
+    assert_eq!(s.value("Voice"), "Kore, firm");
     assert_eq!(s.value("Microphone"), "System default");
     assert_eq!(s.value("Speaker"), "Old headset (not connected)");
 
     s.press("Voice");
     s.settle();
-    for voice in VOICES {
-        assert!(s.sees(voice), "{voice}");
+    for (voice, how) in VOICES {
+        assert!(s.sees(&format!("{voice}, {how}")), "{voice}");
     }
     s.escape(); // closes the list, not the sheet
     s.settle();
-    assert!(s.overlays[0].visible() && !s.sees("Aoede"));
+    assert!(s.overlays[0].visible() && !s.sees("Aoede, breezy"));
 
-    choose(&mut s, "Voice", "Aoede");
+    choose(&mut s, "Voice", "Aoede, breezy");
     choose(&mut s, "Microphone", "input two");
     choose(&mut s, "Speaker", "output one");
     assert_eq!(config.get("voice_name"), "Aoede");
@@ -181,6 +184,33 @@ fn voice_and_device_choices_round_trip() {
     s.escape();
     open(&mut s);
     assert_eq!(s.value("Speaker"), "output one");
+}
+
+#[test]
+fn a_sample_is_asked_for_only_by_its_button() {
+    let mut s = sheet(|bed| bed.core.config.set("voice_name", "Kore".into()).unwrap());
+    open(&mut s);
+    choose(&mut s, "Voice", "Puck, upbeat");
+    assert!(s.bed.seen(EventKind::VoiceSampleRequested).is_empty());
+    s.press("Play sample");
+    assert_eq!(
+        s.bed.seen(EventKind::VoiceSampleRequested),
+        [Event::VoiceSampleRequested { voice: "Puck".into() }]
+    );
+}
+
+#[test]
+fn a_language_and_a_model_are_picked() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    assert_eq!((s.value("Language"), s.value("Web search")), ("English".into(), "Automatic".into()));
+    choose(&mut s, "Language", "Hindi");
+    choose(&mut s, "Web search", "gemini-3.5-flash");
+    assert_eq!(
+        (config.language(), config.model("search")),
+        (Some(("Hindi", "hi")), Some("gemini-3.5-flash".into()))
+    );
 }
 
 #[test]

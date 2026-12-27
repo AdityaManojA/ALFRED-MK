@@ -2,7 +2,7 @@
 use std::sync::LazyLock;
 
 use alfred_core::net::Req;
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::store::atomic_write;
 use alfred_core::tool::{boolean, string};
 use alfred_core::{Args, Core, Registry, Res, Tool, ToolCtx, bail};
@@ -331,10 +331,11 @@ fn summarize(ctx: &ToolCtx, id: &str, save: bool) -> Res<String> {
     }
     let mut prompt = SUMMARY_PROMPT.to_owned();
     prompt.extend(text.chars().take(TRANSCRIPT_CAP));
-    let reply = ctx.services.llm.need()?.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
+    let llm = ctx.services.llm.need()?;
+    let reply = llm.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
     let summary = reply.trim();
     if summary.is_empty() {
-        bail!("I could not summarise that video right now.");
+        return Err(llm_failed(&*llm, "I could not summarise that video right now."));
     }
     ctx.show("Video summary", summary);
     if !save {

@@ -48,7 +48,8 @@ impl ContextFactory {
         Arc::new(move |name, text| {
             if let Some(session) = services.session.get() {
                 let prompt = Prompt::tagged("Background Task Result", format!("{name}: {text}"));
-                session.say(prompt.key(&format!("late:{name}")));
+                // with tools: the request may have more steps than this one
+                session.say(prompt.key(&format!("late:{name}")).tools_allowed());
             }
         })
     }

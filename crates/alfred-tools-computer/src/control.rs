@@ -3,7 +3,7 @@ use std::io::Write;
 
 use alfred_core::marks::{Area, Mark, Pointing};
 use alfred_core::platform::Button;
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::text::ratio;
 use alfred_core::tool::{boolean, integer, number, string};
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
@@ -88,6 +88,7 @@ fn locate(ctx: &ToolCtx, description: &str) -> Res<Option<(f64, f64)>> {
     };
     Ok(match llm.json(&ask) {
         Some(Value::Array(a)) if a.len() == 2 => fraction(&a[0]).zip(fraction(&a[1])).map(|(y, x)| (x, y)),
+        None if llm.trouble().is_some() => return Err(llm_failed(&*llm, "")),
         _ => None,
     })
 }

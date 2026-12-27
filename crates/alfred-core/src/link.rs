@@ -31,6 +31,8 @@ pub struct LinkSetup {
     pub proactive_audio: bool,
     pub media_resolution: String,
     pub turn_tuning: TurnTuning,
+    /// What the user speaks, as a code such as "en": a hint for the transcript.
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

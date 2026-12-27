@@ -18,9 +18,11 @@ const QUEUE: usize = 60;
 const WINDOW: usize = 19;
 /// Silent frames that clear the model's rolling window.
 const FLUSH: usize = 20;
+/// A near miss is logged this often at most.
+const NEAR_S: f64 = 5.0;
 
 /// One frame -> score.
-type Score = Box<dyn FnMut(&[i16]) -> Res<f32>>;
+type Score = Box<dyn FnMut(&[i16]) -> Res<f32> + Send>;
 type Load = Box<dyn Fn() -> Res<Score> + Send + Sync>;
 type OnWake = Arc<dyn Fn(f32) + Send + Sync>;
 
@@ -75,6 +77,8 @@ struct Inner {
     voice: Arc<Voiceprint>,
     enrolment: Arc<Enrolment>,
     load: Load,
+    /// The loaded model between two sleeps: loading it again left him deaf for a moment.
+    kept: Mutex<Option<Score>>,
     state: Mutex<State>,
     quiet_until: Mutex<f64>,
 }
@@ -84,15 +88,31 @@ pub struct WakeWord(Arc<Inner>);
 impl WakeWord {
     pub fn new(core: Arc<Core>, voice: Arc<Voiceprint>, enrolment: Arc<Enrolment>) -> Self {
         let paths = core.paths.clone();
+        let (enough, enough_head) = (core.tunables.wake_threshold, core.tunables.wake_head_threshold);
+        let head = enrolment.head.clone();
         let load = move || {
-            let mut model = WakeModel::load(&paths)?;
-            Ok(Box::new(move |frame: &[i16]| model.predict(frame)) as Score)
+            let (mut model, head) = (WakeModel::load(&paths)?, head.clone());
+            Ok(Box::new(move |frame: &[i16]| {
+                let score = model.predict(frame)?;
+                // on the model's scale, where both have the same threshold
+                let own =
+                    head.lock().as_ref().zip(model.feats()).map(|(h, f)| h.score(f) / enough_head * enough);
+                Ok(score.max(own.unwrap_or(0.0)))
+            }) as Score)
         };
         Self::with(core, voice, enrolment, Box::new(load))
     }
     fn with(core: Arc<Core>, voice: Arc<Voiceprint>, enrolment: Arc<Enrolment>, load: Load) -> Self {
         let state = Mutex::new(State { status: WakeState::Off, run: None, on_wake: None });
-        Self(Arc::new(Inner { core, voice, enrolment, load, state, quiet_until: Mutex::new(0.0) }))
+        Self(Arc::new(Inner {
+            core,
+            voice,
+            enrolment,
+            load,
+            kept: Mutex::new(None),
+            state,
+            quiet_until: Mutex::new(0.0),
+        }))
     }
 }
 
@@ -196,12 +216,19 @@ impl Inner {
     }
 
     fn listen(&self, run: &Arc<Run>) -> Res<()> {
-        let mut score = (self.load)()?;
+        let kept = self.kept.lock().take();
+        let mut score = kept.map_or_else(|| (self.load)(), Ok)?;
+        // a model that failed is not kept
+        self.hear(run, &mut score)?;
+        *self.kept.lock() = Some(score);
+        Ok(())
+    }
+    fn hear(&self, run: &Arc<Run>, score: &mut Score) -> Res<()> {
         let flush = |score: &mut Score| (0..FLUSH).try_for_each(|_| score(&[0; FRAME]).map(|_| ()));
         if run.stopped() {
             return Ok(());
         }
-        flush(&mut score)?;
+        flush(score)?;
         if self.voice.has_profile() {
             self.voice.hold(true);
         }
@@ -215,7 +242,7 @@ impl Inner {
         let t = &self.core.tunables;
         let mut buf: Vec<i16> = vec![];
         let mut heard: VecDeque<(f64, Vec<i16>)> = VecDeque::new();
-        let mut hits = 0;
+        let (mut hits, mut near_at) = (0, f64::NEG_INFINITY);
         while let Some(block) = run.next() {
             buf.extend(block);
             while buf.len() >= FRAME && !run.stopped() {
@@ -230,6 +257,11 @@ impl Inner {
                 let loud = heard.iter().any(|(level, _)| *level >= f64::from(t.wake_rms_min));
                 hits = if value >= t.wake_threshold && loud { hits + 1 } else { 0 };
                 if hits < t.wake_frames {
+                    let now = self.core.clock.mono();
+                    if loud && value >= t.wake_threshold / 2.0 && now - near_at >= NEAR_S {
+                        near_at = now;
+                        log::info!("wake.near score={value:.3} needs={:.3}", t.wake_threshold);
+                    }
                     continue;
                 }
                 hits = 0;
@@ -241,12 +273,12 @@ impl Inner {
                     }
                     *until = now + t.wake_cooldown_s;
                 }
-                let pcm: Vec<i16> = heard.drain(..).flat_map(|(_, f)| f).collect();
+                let pcm = voiced(heard.drain(..).collect());
                 self.candidate(value, &pcm, run);
                 if run.stopped() {
                     return Ok(());
                 }
-                flush(&mut score)?;
+                flush(score)?;
                 buf.clear();
             }
         }
@@ -279,6 +311,15 @@ impl Inner {
             log::error!("wake handler failed");
         }
     }
+}
+
+/// From the first to the last frame with a voice: the quiet around it is nobody's voice One frame
+/// more on each side keeps soft beginnings, and a short phrase long enough to check.
+fn voiced(frames: Vec<(f64, Vec<i16>)>) -> Vec<i16> {
+    let floor = frames.iter().map(|(level, _)| *level).fold(0.0, f64::max) / 10.0;
+    let first = frames.iter().position(|(level, _)| *level >= floor).unwrap_or(0).saturating_sub(1);
+    let last = frames.iter().rposition(|(level, _)| *level >= floor).map_or(0, |i| i + 2);
+    frames.into_iter().take(last).skip(first).flat_map(|(_, f)| f).collect()
 }
 
 #[cfg(test)]

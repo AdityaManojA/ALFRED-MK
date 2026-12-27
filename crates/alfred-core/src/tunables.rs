@@ -9,6 +9,14 @@ pub struct Tunables {
     pub hangover_s: f64,
     pub preroll_chunks: usize,
     pub mic_backlog: usize,
+    /// While the link is coming up: about 10 s, so that no words are lost.
+    pub mic_backlog_connecting: usize,
+    /// Sound louder than this always counts as speech, whatever the room is like.
+    pub open_level_max: f32,
+    /// This many of the last 5 blocks must be loud: a click is no speech.
+    pub onset_blocks: usize,
+    /// Kept while asleep, so that the words after the wake word are sent too.
+    pub wake_preroll_blocks: usize,
     pub reply_hold_s: f64,
     pub echo_tail_s: f64,
     pub out_latency_s: f64,
@@ -18,6 +26,14 @@ pub struct Tunables {
     pub keepalive_s: f64,
     pub stale_turn_s: f64,
     pub user_quiet_s: f64,
+    /// A sound without words ends the user's turn after this long; a loud one after the second.
+    pub no_words_s: f64,
+    pub no_words_loud_s: f64,
+    /// A reply that starts this soon after the user's last word is held for up to the second.
+    pub overlap_s: f64,
+    pub reply_held_s: f64,
+    /// A cut-in that brings no words within this long was his own echo.
+    pub barge_words_s: f64,
     pub prompt_turn_cap_s: f64,
     pub auto_sleep_s: f64,
     pub wake_holdoff_s: f64,
@@ -39,10 +55,14 @@ pub struct Tunables {
     pub calls_per_epoch: u32,
     pub suppressed_before_reset: u32,
     pub tool_timeout_s: f64,
+    /// A tool that may take longer than tool_timeout_s is acknowledged after this, so the mic opens.
+    pub long_ack_s: f64,
     pub confirm_timeout_s: f64,
     pub result_cap_chars: usize,
     // wake word
     pub wake_threshold: f32,
+    /// For the layer trained on the user's own recordings.
+    pub wake_head_threshold: f32,
     pub wake_frames: u32,
     pub wake_rms_min: f32,
     pub wake_cooldown_s: f64,
@@ -61,6 +81,10 @@ impl Default for Tunables {
             hangover_s: 1.2,
             preroll_chunks: 16,
             mic_backlog: 40,
+            mic_backlog_connecting: 310,
+            open_level_max: 0.25,
+            onset_blocks: 3,
+            wake_preroll_blocks: 48,
             reply_hold_s: 0.5,
             echo_tail_s: 0.25,
             out_latency_s: 0.08,
@@ -69,6 +93,11 @@ impl Default for Tunables {
             keepalive_s: 20.0,
             stale_turn_s: 20.0,
             user_quiet_s: 0.25,
+            no_words_s: 6.0,
+            no_words_loud_s: 30.0,
+            overlap_s: 0.35,
+            reply_held_s: 0.6,
+            barge_words_s: 3.0,
             prompt_turn_cap_s: 120.0,
             auto_sleep_s: 15.0,
             wake_holdoff_s: 3.0,
@@ -88,9 +117,11 @@ impl Default for Tunables {
             calls_per_epoch: 12,
             suppressed_before_reset: 3,
             tool_timeout_s: 30.0,
+            long_ack_s: 4.0,
             confirm_timeout_s: 90.0,
             result_cap_chars: 4_000,
             wake_threshold: 0.038,
+            wake_head_threshold: 0.9,
             wake_frames: 2,
             wake_rms_min: 50.0,
             wake_cooldown_s: 1.2,
@@ -111,6 +142,10 @@ impl Tunables {
             &mut t.keepalive_s,
             &mut t.stale_turn_s,
             &mut t.user_quiet_s,
+            &mut t.no_words_s,
+            &mut t.no_words_loud_s,
+            &mut t.reply_held_s,
+            &mut t.barge_words_s,
             &mut t.prompt_turn_cap_s,
             &mut t.auto_sleep_s,
             &mut t.wake_holdoff_s,
@@ -126,6 +161,7 @@ impl Tunables {
             &mut t.storm_hold_cap_s,
             &mut t.policy_delay_s,
             &mut t.tool_timeout_s,
+            &mut t.long_ack_s,
             &mut t.confirm_timeout_s,
             &mut t.wake_cooldown_s,
             &mut t.checkin_silence_s,
@@ -135,6 +171,8 @@ impl Tunables {
             *v /= 100.0;
         }
         t.backoff_jitter = 0.0;
+        t.onset_blocks = 1; // these tests feed single blocks
+        t.overlap_s = 0.0; // and answer them at once
         t
     }
 }
