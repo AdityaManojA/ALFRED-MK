@@ -59,6 +59,29 @@ fn call(p: &dyn Platform, action: &str, mac: bool) -> Res<Option<bool>> {
     .map(|()| None)
 }
 
+/// On or off, when the words say one of them and not the other.
+fn switch(text: &str) -> Option<bool> {
+    const ON: &[&str] = &["on", "true", "yes", "1", "enable", "enabled", "activate", "start"];
+    const OFF: &[&str] = &[
+        "off",
+        "false",
+        "no",
+        "0",
+        "disable",
+        "disabled",
+        "deactivate",
+        "stop",
+        "exit",
+        "end",
+        "not",
+        "don",
+    ];
+    let text = text.to_lowercase();
+    let has = |list: &[&str]| text.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
+    let (on, off) = (has(ON), has(OFF));
+    (on != off).then_some(on)
+}
+
 /// An undo entry: runs `back`, says `said`, or says why it failed.
 fn push_undo(
     ctx: &ToolCtx,
@@ -155,7 +178,11 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
     }
     match action {
         "lite_mode" => {
-            let on = !matches!(value.to_lowercase().as_str(), "off" | "false" | "no" | "0");
+            // the action may say it too ("lite_mode_off"); the description only when nothing else does
+            let said = switch(&format!("{value} {asked_action}")).or_else(|| switch(&asked_text));
+            let Some(on) = said else {
+                return Ok("Nothing changed. Should lite mode be on or off? Say it in value.".into());
+            };
             ctx.core.config.set("lite_mode", on.into())?;
             return Ok(format!("Lite mode is {}. It is also in Settings, Models.", on_off(on)));
         }
@@ -402,10 +429,32 @@ mod tests {
     #[test]
     fn lite_mode_is_a_setting_of_alfreds_own() {
         let bed = bed();
-        let said = say(&bed, json!({"action": "lite_mode"}));
-        assert!(said.starts_with("Lite mode is on.") && bed.core.config.lite());
-        say(&bed, json!({"action": "lite_mode", "value": "Off"}));
-        assert!(!bed.core.config.lite() && bed.platform.called().is_empty());
+        for (args, want) in [
+            (json!({"action": "lite_mode", "value": "On"}), Some(true)),
+            (json!({"action": "lite_mode", "value": true}), Some(true)),
+            (json!({"action": "lite_mode_on"}), Some(true)),
+            (json!({"description": "turn on lite mode"}), Some(true)),
+            (json!({"action": "lite_mode", "value": "Off"}), Some(false)),
+            (json!({"action": "lite_mode", "value": false}), Some(false)),
+            (json!({"action": "lite_mode", "value": "disable"}), Some(false)),
+            (json!({"action": "lite_mode", "value": "turn off"}), Some(false)),
+            (json!({"action": "lite_mode_off"}), Some(false)),
+            (json!({"action": "turn_off_lite_mode"}), Some(false)),
+            (json!({"action": "lite_mode", "description": "turn off lite mode"}), Some(false)),
+            (json!({"description": "turn off lite mode"}), Some(false)),
+            (json!({"description": "disable lite mode"}), Some(false)),
+            (json!({"action": "lite_mode"}), None),
+            (json!({"action": "lite_mode", "value": "maybe"}), None),
+            (json!({"description": "don't turn on lite mode"}), None),
+        ] {
+            for before in [true, false] {
+                bed.core.config.set("lite_mode", before.into()).unwrap();
+                let said = say(&bed, args.clone());
+                assert_eq!(bed.core.config.lite(), want.unwrap_or(before), "{args}: {said}");
+                assert_eq!(said.starts_with("Nothing changed"), want.is_none(), "{args}: {said}");
+            }
+        }
+        assert!(bed.platform.called().is_empty());
         say(&bed, json!({"description": "light mode"}));
         assert_eq!(bed.platform.called(), ["toggle DarkMode"]);
     }

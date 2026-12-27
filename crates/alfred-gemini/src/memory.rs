@@ -419,7 +419,7 @@ impl Memory for LongTermMemory {
         self.keep(lines)
     }
     fn learn(&self, llm: &dyn Llm) {
-        // the conversations are kept, and read once lite mode is off
+        // the last 30 conversations are kept, and read once lite mode is off
         if !self.core.config.lite() {
             self.learn_all(llm);
         }

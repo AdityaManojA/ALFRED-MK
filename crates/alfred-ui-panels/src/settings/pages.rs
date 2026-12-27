@@ -24,6 +24,7 @@ impl SettingsSheet {
         self.toggle(ui, "Lite mode: cheaper and faster, less thorough", "lite_mode");
         if self.flags.get("lite_mode") == Some(&true) {
             Self::info(ui, &format!("On: every job below starts with {LIGHTEST_MODEL}, whatever is picked."));
+            Self::info(ui, "The last 30 conversations wait and are learned from once this is off.");
         }
         for (label, key, models) in MODELS {
             let usual = usual_model(key.trim_start_matches("model_")).trim_start_matches("gemini-");

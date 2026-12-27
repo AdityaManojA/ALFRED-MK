@@ -4151,18 +4151,20 @@ parser of `llm.py`; search with `tools:[{"google_search":{}}]`. The models:
 
 Then the backups of Settings, Models (`backup_model_1` to `_4`; `Config::models(job)` gives the whole list, each
 once): gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest, gemini-flash-latest. A model
-that hangs gets half of a deadline up to 60 s (12 s for a step), then the next is asked; of a longer
-deadline each of two gets all. `Llm::answered()` is the model that gave this thread its last answer; the
-job panel shows it (`Event::JobModel`).
+that hangs gets the whole deadline (12 s for a step), then the next is asked: with half as much again, at
+least 10 s, or with as much again when the deadline is over 60 s. A model that hung rests a minute, but is
+asked all the same when every model rests: it may have been the connection. `Llm::answered()` is the
+model that gave this thread its last answer; the job panel shows it (`Event::JobModel`).
 
 Lite mode (`lite_mode`): `LIGHTEST_MODEL` first for every job and little thinking, no learning pass and no
 recent conversations in the prompt, one sub-agent at a time, 12 steps for a browser or app job, 5 for a
 helper, 40 calls and 15 minutes for a divided task. `Event::QuotaUsedUp` (every model for a one-shot call,
-search not counted) makes Alfred offer it once a day; `computer_settings` `lite_mode` turns it on or off.
+search not counted) while he is awake and online makes Alfred offer it once a day, counted from the start of
+the app; `computer_settings` `lite_mode` turns it on or off. The last 30 conversations wait to be learned from.
 
 A refusal rests that model as long as the server asks, or by its kind (`limits.rs`; search counts
-separately). With every model resting no request is sent, and `Llm::trouble()` is the sentence for the
-user. The model chosen in Settings (`Config::model(job)`) takes the place of the first. Minimum HTTP timeout 10 s.
+separately). With every model resting (and none of them only because it hung) no request is sent, and
+`Llm::trouble()` is the sentence for the user. The model chosen in Settings (`Config::model(job)`) takes the place of the first. Minimum HTTP timeout 10 s.
 Never an Err: `None`.
 
 ### 6.4 Audio, wake word, voice profile

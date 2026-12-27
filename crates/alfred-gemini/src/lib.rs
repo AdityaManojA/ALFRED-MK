@@ -42,18 +42,23 @@ pub fn install(boot: &mut Boot) -> Res<()> {
     Ok(())
 }
 
-/// When the quota is used up, one spoken line, at most once a day. A Yes comes back as
-/// computer_settings lite_mode.
+/// He may be busy, or fall asleep, before he can say it.
+const OFFER_S: f64 = 3600.0;
+
+/// When the quota is used up while he can say so, one spoken line, at most once a day (a restart begins
+/// anew). A Yes comes back as computer_settings lite_mode.
 fn offer_lite(boot: &Boot) {
     let (core, services, last) = (boot.core.clone(), Arc::downgrade(&boot.services), Mutex::new(None));
     let offer = move |_: &Event| {
         let today = Some(core.clock.now().date());
         let Some(session) = services.upgrade().and_then(|s| s.session.get()) else { return };
-        if core.config.lite() || std::mem::replace(&mut *last.lock(), today) == today {
+        // the learning pass runs while he sleeps: its failure must not use up the offer of the day
+        let heard = session.is_awake() && !session.is_offline();
+        if !heard || core.config.lite() || std::mem::replace(&mut *last.lock(), today) == today {
             return;
         }
         let text = "The Gemini quota is used up for now. Shall I turn on lite mode? It makes fewer and lighter calls.";
-        session.say(Prompt::announce(text).key("lite").needs_awake());
+        session.say(Prompt::announce(text).key("lite").needs_awake().ttl(OFFER_S));
     };
     boot.core.bus.subscribe(&[EventKind::QuotaUsedUp], Arc::new(offer)).forever();
 }
@@ -70,6 +75,12 @@ mod tests {
             bed.core.bus.publish(super::Event::QuotaUsedUp);
             bed.session.said.lock().len()
         };
+        *bed.session.awake.lock() = false;
+        assert_eq!(offers(&bed), 0);
+        *bed.session.awake.lock() = true;
+        *bed.session.now.lock() = alfred_core::bus::State::Offline;
+        assert_eq!(offers(&bed), 0, "it would only be a toast");
+        *bed.session.now.lock() = alfred_core::bus::State::Listening;
         assert_eq!((offers(&bed), offers(&bed)), (1, 1));
         assert!(bed.session.said.lock()[0].text.contains("lite mode?"));
         bed.time.advance(86_400.0);

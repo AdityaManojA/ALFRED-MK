@@ -137,12 +137,12 @@ fn a_talk_waits_for_an_answer_and_is_given_up_after_three_days() {
 }
 
 #[test]
-fn the_sixth_talk_pushes_out_the_first_and_a_failure_ends_the_pass() {
+fn one_talk_too_many_pushes_out_the_first_and_a_failure_ends_the_pass() {
     let (_bed, m, llm) = bed();
-    for i in 0..6 {
+    for i in 0..=MAX_TALKS {
         talk(&m, &[&format!("User: talk {i}")]);
     }
-    assert_eq!(m.pending().len(), 5);
+    assert_eq!(m.pending().len(), MAX_TALKS);
     assert_eq!(m.pending()[0]["lines"][0], "User: talk 1");
     m.learn(&llm);
     assert_eq!(llm.asked.lock().len(), 1);
@@ -151,13 +151,20 @@ fn the_sixth_talk_pushes_out_the_first_and_a_failure_ends_the_pass() {
 #[test]
 fn lite_mode_learns_later() {
     let (bed, m, llm) = bed();
-    talk(&m, &["User: I like tea"]);
     bed.core.config.set("lite_mode", true.into()).unwrap();
-    m.learn(&llm);
-    assert_eq!((llm.asked.lock().len(), m.pending().len()), (0, 1));
+    for i in 0..7 {
+        talk(&m, &[&format!("User: talk {i}")]);
+        m.learn(&llm);
+    }
+    assert_eq!((llm.asked.lock().len(), m.pending().len()), (0, 7));
     bed.core.config.set("lite_mode", false.into()).unwrap();
-    m.learn(&llm);
-    assert_eq!(llm.asked.lock().len(), 1);
+    talk(&m, &["User: talk 7"]);
+    for left in [3, 0] {
+        (0..PER_PASS).for_each(|_| llm.reply(json!({"summary": "s"})));
+        m.learn(&llm);
+        assert_eq!(m.pending().len(), left);
+    }
+    assert!(llm.asked.lock()[0].contains("talk 0"), "none was lost");
 }
 
 #[test]

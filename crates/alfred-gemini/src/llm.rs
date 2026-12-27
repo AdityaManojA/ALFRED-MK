@@ -20,8 +20,8 @@ use crate::limits::{Why, rest_for, sentence};
 /// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
 const STEP_TIMEOUT_S: f64 = 12.0;
 const HUNG_S: f64 = 60.0;
-/// Up to this deadline somebody waits for the answer: two models share it. A longer one is for work in the
-/// background, where the second model gets as much again.
+/// Up to this deadline somebody waits for the answer: after a model that hangs the backup gets half as much
+/// again. A longer one is for work in the background, where it gets as much again.
 const WAITED_FOR_S: f64 = 60.0;
 /// With every model resting, the one that is free this soon is tried anyway.
 const NEARLY_S: f64 = 5.0;
@@ -108,13 +108,19 @@ impl Gemini {
         let rests: Vec<_> = all.iter().filter_map(|m| Some((rest(m)?, m.clone()))).collect();
         let is = |r: &((f64, Why), String), of: &[Why]| of.contains(&r.0.1);
         let quota = rests.iter().any(|r| is(r, &[Why::Quota, Why::Day]))
-            && !rests.iter().any(|r| is(r, &[Why::Busy]));
-        let first = rests.into_iter().min_by(|a, b| a.0.0.total_cmp(&b.0.0));
+            && !rests.iter().any(|r| is(r, &[Why::Busy, Why::Hung]));
+        // a dead connection looks like models that hang, so one of those is asked again all the same
+        let hung = rests.iter().any(|r| is(r, &[Why::Hung]));
+        let rests = rests.into_iter().filter(|r| !hung || is(r, &[Why::Hung]));
+        let first = rests.min_by(|a, b| a.0.0.total_cmp(&b.0.0));
         let Some(((until, why), model)) = first else { return (vec![], false) };
         if until - now <= NEARLY_S {
             return (vec![model], false);
         }
         limits.trouble = Some(self.trouble_text(why, until));
+        if hung {
+            return (vec![model], false);
+        }
         (vec![], quota)
     }
     fn trouble_text(&self, why: Why, until: f64) -> String {
@@ -140,11 +146,11 @@ impl Gemini {
             return (None, false);
         }
         let search = extra.as_ref().is_some_and(|(k, _)| *k == "tools");
-        // for all of them, for each one, and for the last
-        let (timeout_s, each_s, last_s) = match timeout_s.max(MIN_TIMEOUT_S) {
-            t if matches!(job, "steps" | "plan") => (t, STEP_TIMEOUT_S, STEP_TIMEOUT_S),
-            t if t > WAITED_FOR_S => (2.0 * t, t, t),
-            t => (t, t / 2.0, t),
+        // for all of them, and for each one
+        let (timeout_s, each_s) = match timeout_s.max(MIN_TIMEOUT_S) {
+            t if matches!(job, "steps" | "plan") => (t, STEP_TIMEOUT_S),
+            t if t > WAITED_FOR_S => (2.0 * t, t),
+            t => (t + (t / 2.0).max(MIN_TIMEOUT_S), t),
         };
         let mut content: Vec<Value> = parts
             .iter()
@@ -162,13 +168,12 @@ impl Gemini {
         if models.is_empty() {
             return (None, quota_only); // everything rests: no request, so no more quota is spent
         }
-        let count = models.len();
         for (model, n) in models.into_iter().zip(1..) {
             let left = timeout_s - (self.clock.mono() - started);
             if left <= 0.0 {
                 break; // do not double the wait
             }
-            let limit = left.min(if n == count { last_s } else { each_s }).max(MIN_TIMEOUT_S);
+            let limit = left.min(each_s).max(MIN_TIMEOUT_S);
             let url =
                 format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
             let req = Req::post(url).header("x-goog-api-key", &key).json(body.clone());
@@ -181,7 +186,7 @@ impl Gemini {
                     let now = self.clock.mono();
                     if now - asked >= limit {
                         log::info!("llm.rest model={model} why=hung s={HUNG_S:.0}");
-                        self.limits.lock().resting.insert((model, search), (now + HUNG_S, Why::Busy));
+                        self.limits.lock().resting.insert((model, search), (now + HUNG_S, Why::Hung));
                     }
                     continue;
                 }
@@ -216,7 +221,7 @@ impl Gemini {
                     other = true;
                     limits.busy.insert(model.clone(), strikes + 1);
                 }
-                Why::Gone => {}
+                Why::Hung | Why::Gone => {}
             }
             // grounding has its own quota: its 429 must not rest the model for plain text
             let grounding = search && matches!(why, Why::Quota | Why::Day);
@@ -344,7 +349,7 @@ mod tests {
         assert_eq!(g.text(&ask.clone().timeout(1.0)).as_deref(), Some("hello"));
         g.text(&ask.timeout(45.0));
         let sent = bed.net.sent.lock();
-        assert_eq!((sent[0].timeout_s, sent[1].timeout_s), (10.0, 22.5)); // half, for a backup
+        assert_eq!((sent[0].timeout_s, sent[1].timeout_s), (10.0, 45.0));
         assert_eq!(
             sent[0].url,
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
@@ -441,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_out_rung_ends_the_walk() {
+    fn two_timed_out_rungs_end_the_walk() {
         struct Slow(Arc<FakeTime>, Mutex<usize>);
         impl Net for Slow {
             fn send(&self, _: &Req) -> Res<Resp> {
@@ -453,7 +458,7 @@ mod tests {
         let (bed, mut g) = bed();
         let slow = Arc::new(Slow(bed.time.clone(), Mutex::new(0)));
         g.net = slow.clone();
-        assert_eq!((text(&g), *slow.1.lock()), (None, 1));
+        assert_eq!((text(&g), *slow.1.lock()), (None, 2));
     }
 
     #[test]
@@ -494,7 +499,9 @@ mod tests {
                 alfred_core::bail!("timed out")
             }
         }
-        for (ask, want) in [(20.0, [10.0, 10.0]), (60.0, [30.0, 30.0]), (180.0, [180.0, 180.0])] {
+        for (ask, want) in
+            [(10.0, [10.0, 10.0]), (20.0, [20.0, 10.0]), (60.0, [60.0, 30.0]), (180.0, [180.0, 180.0])]
+        {
             let (bed, mut g) = bed();
             says(&bed, FAST[1], "ok");
             let hangs = Arc::new(Hangs(bed.time.clone(), bed.net.clone(), Mutex::default()));
@@ -509,6 +516,35 @@ mod tests {
         says(&bed, FAST[0], "ok");
         g.text(&Ask::smart("q").timeout(60.0));
         assert_eq!(bed.net.sent.lock()[0].timeout_s, 60.0, "no backup: all the time for the one");
+    }
+
+    #[test]
+    fn a_dead_connection_does_not_close_the_door() {
+        struct Dead(Arc<FakeTime>, Mutex<usize>);
+        impl Net for Dead {
+            fn send(&self, req: &Req) -> Res<Resp> {
+                self.0.advance(req.timeout_s);
+                *self.1.lock() += 1;
+                alfred_core::bail!("timed out")
+            }
+        }
+        for backups in [true, false] {
+            let (bed, mut g) = bed();
+            if !backups {
+                BACKUP_MODELS.iter().for_each(|b| bed.core.config.set(b.0, "".into()).unwrap());
+            }
+            let dead = Arc::new(Dead(bed.time.clone(), Mutex::default()));
+            g.net = dead.clone();
+            for _ in 0..4 {
+                assert_eq!(text(&g), None);
+            }
+            let said = g.trouble().unwrap();
+            assert!(said.starts_with("Gemini is not answering"), "{said}");
+            g.net = bed.net.clone(); // the connection is back
+            FAST.iter().for_each(|m| says(&bed, m, "ok"));
+            assert_eq!((text(&g).as_deref(), g.trouble()), (Some("ok"), None));
+            assert_eq!((asked(&bed).len(), bed.seen(EventKind::QuotaUsedUp).len()), (1, 0));
+        }
     }
 
     /// The first model is made to answer 429 here; the next one is real. The key comes from this checkout's

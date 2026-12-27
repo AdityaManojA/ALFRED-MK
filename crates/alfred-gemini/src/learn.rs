@@ -15,7 +15,10 @@ use crate::memory::{
 /// How the session marks what the user typed.
 const TYPED: &str = "User (typed): ";
 const SPOKEN: &str = "User: ";
-const MAX_TALKS: usize = 5;
+/// Many, because nothing is read while lite mode is on.
+const MAX_TALKS: usize = 30;
+/// Read in one pass, so that a long list does not eat the quota at once.
+const PER_PASS: usize = 5;
 /// Unusable answers, or days without any answer, before a conversation is given up.
 const MAX_TRIES: f64 = 3.0;
 const MAX_LINES: usize = 120;
@@ -172,6 +175,9 @@ impl LongTermMemory {
             let talks = talks.arr();
             talks.push(json!({"at": at, "tries": 0, "lines": lines}));
             let extra = talks.len().saturating_sub(MAX_TALKS);
+            if extra > 0 {
+                log::warn!("memory.dropped {extra} unread: more than {MAX_TALKS} conversations wait");
+            }
             talks.drain(..extra);
         })
     }
@@ -180,7 +186,7 @@ impl LongTermMemory {
     /// unusable answer is the trouble of that one conversation.
     pub(crate) fn learn_all(&self, llm: &dyn Llm) {
         let _one = self.learning.lock();
-        for talk in self.pending() {
+        for talk in self.pending().into_iter().take(PER_PASS) {
             let texts = talk.get("lines").and_then(Value::as_array).into_iter().flatten();
             let texts: Vec<String> = texts.filter_map(Value::as_str).map(str::to_owned).collect();
             let (lines, data) = (numbered(&texts), self.load());

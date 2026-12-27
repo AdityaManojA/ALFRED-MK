@@ -27,6 +27,8 @@ pub enum Why {
     /// The quota of the day.
     Day,
     Busy,
+    /// It took all its time: the model hangs, or the connection does.
+    Hung,
     Gone,
 }
 /// Why the model must rest and for how long; None: this error says nothing about the next call.
@@ -54,6 +56,7 @@ pub fn sentence(why: Why, left_s: f64, clock: &str) -> String {
     match why {
         Why::Day => format!("The Gemini quota for today is used up. It comes back around {clock}."),
         Why::Busy => format!("Gemini is overloaded right now. Try again {wait}."),
+        Why::Hung => format!("Gemini is not answering right now. Try again {wait}."),
         Why::Quota | Why::Gone => format!("The Gemini quota is used up for the moment. Try again {wait}."),
     }
 }
