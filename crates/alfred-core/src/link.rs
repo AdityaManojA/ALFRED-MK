@@ -53,8 +53,18 @@ pub enum ClientMsg {
     Audio(Vec<i16>),
     AudioEnd,
     Text(String),
-    Image { jpeg: Vec<u8>, note: String },
-    ToolResponse { id: String, name: String, text: String, scheduling: Option<&'static str> },
+    /// Earlier turns, {"role", "parts"} in Gemini's own form, that the model does not answer.
+    History(Vec<Value>),
+    Image {
+        jpeg: Vec<u8>,
+        note: String,
+    },
+    ToolResponse {
+        id: String,
+        name: String,
+        text: String,
+        scheduling: Option<&'static str>,
+    },
     Close,
 }
 

@@ -52,7 +52,7 @@ pub fn register(reg: &mut Registry) {
             "go_to_sleep",
             "Puts the assistant into standby: 'go to sleep', 'sleep', 'take a nap', 'stand down', 'stop \
              listening', 'sleep mode'. It stops listening until the wake word. This does not quit the \
-             application.",
+             application. Not for 'wait' or 'hang on', in any language.",
             |_, _| Ok(then("Going to sleep. The wake word wakes me.", Then::Sleep)),
         )
         .once_per_request(),

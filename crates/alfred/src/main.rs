@@ -5,13 +5,13 @@ use std::io::Write;
 use std::sync::Arc;
 
 use alfred_app::lifecycle::{App, OnFirstPass, watch_signals};
-use alfred_app::{check, task_cli, wiring};
+use alfred_app::{check, drill_cli, task_cli, wiring};
 use alfred_core::proc::{Proc, RealProc};
 use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options] | --drill [options]]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -34,6 +34,14 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
                --hold SECONDS       how long the marks stay (2; at most the 8 of the tool)
                --from page          find it the way browser_task does
                --window ID          as above
+  --drill    put the test sentences of spec/drill/cases.jsonl to the real voice model, as text, for a
+             made-up user. Tools are never run: they get canned answers. Then judge the results with
+             spec/drill/judge.py. Options:
+               --smoke              only the 25 cases marked for a quick look
+               --only ID,ID         only these; a name without its number (screen) takes the group
+               --limit N            at most N cases
+               --out FILE           where the results go; cases that are in it already are skipped
+               --cases FILE         other cases
 ";
 
 fn main() {
@@ -80,6 +88,25 @@ fn main() {
             }),
             None => usage(),
         },
+        ["--drill", ref job @ ..] => match drill_cli::parse(job) {
+            Some(job) => match drill_cli::core(real()) {
+                Ok(core) => with_core(core, |boot, _| match drill_cli::run(boot, &job) {
+                    Ok(said) => {
+                        say(&said);
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }),
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            },
+            None => usage(),
+        },
         // The child process of one camera picture.
         ["--camera-grab", index] => alfred_vision::camera_child(index.parse().unwrap_or(0)),
         _ => usage(),
@@ -115,6 +142,9 @@ fn runtime() -> Res<tokio::runtime::Runtime> {
 }
 
 fn with_boot(proc: Arc<dyn Proc>, f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
+    with_core(wiring::core(proc), f)
+}
+fn with_core(core: Arc<Core>, f: impl FnOnce(Boot, Vec<&'static str>) -> i32) -> i32 {
     let rt = match runtime() {
         Ok(rt) => rt,
         Err(e) => {
@@ -122,7 +152,6 @@ fn with_boot(proc: Arc<dyn Proc>, f: impl FnOnce(Boot, Vec<&'static str>) -> i32
             return 1;
         }
     };
-    let core = wiring::core(proc);
     let platform = wiring::platform(&core);
     let (boot, failed) = wiring::build(core, platform, Arc::new(Services::default()), rt.handle().clone());
     let code = f(boot, failed);

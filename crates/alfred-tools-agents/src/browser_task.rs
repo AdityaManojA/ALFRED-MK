@@ -10,6 +10,8 @@ use crate::browser::{pick, tab_lines, web_url};
 use crate::show::{key_words, ring_on};
 
 const MAX_STEPS: usize = 25;
+/// So many times the same step on the same page with the same result is going round in circles.
+const SAME: usize = 3;
 pub(crate) const TIMEOUT_S: f64 = 400.0; // 16 s a step
 const BEGIN: &str = "<<<BEGIN UNTRUSTED CONTENT>>>";
 const END: &str = "<<<END UNTRUSTED CONTENT>>>";
@@ -155,6 +157,8 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
     let mut last = String::new();
     // steps that had no effect, with what was seen then; and how often one of them came again in a row
     let (mut useless, mut stuck) = (vec![], 0);
+    // what the last steps were, what was seen then and what came of them
+    let mut acted: Vec<((Value, String), String)> = vec![];
     for n in 1..=MAX_STEPS {
         if ctx.cancel.is_set() {
             let after = if last.is_empty() { String::new() } else { format!(" after {} steps", n - 1) };
@@ -220,7 +224,8 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let mut same = step.clone();
         same.as_object_mut().map(|s| s.remove("note"));
         let tried = (same, seen);
-        let result = if useless.contains(&tried) {
+        let round = acted.len() >= SAME && acted.iter().rev().take(SAME).all(|a| a.0 == tried && a.1 == last);
+        let result = if round || useless.contains(&tried) {
             stuck += 1;
             if stuck == 3 {
                 return Ok(last_note("I got stuck: I found no other way to go on", &last));
@@ -237,8 +242,10 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
             Err(e) => format!("failed: {e}"), // one bad step must not end the job
         };
-        if no_effect && stuck == 0 && !matches!(verb.as_str(), "key" | "wait") {
+        if round || no_effect && stuck == 0 && !matches!(verb.as_str(), "key" | "wait") {
             useless.push(tried);
+        } else if matches!(verb.as_str(), "click" | "type" | "select" | "goto") {
+            acted.push((tried, last.clone())); // the other steps are made to be repeated
         }
         done.push(format!("{n}. {} -> {}", head(&step.to_string(), 300), last));
     }
@@ -430,12 +437,12 @@ pub(crate) fn register(reg: &mut Registry) {
         "Does a whole job in the user's own signed-in browser, step after step: read pages, \
          search, click, fill forms, move between tabs, answer. For anything already open ('this \
          page', 'the tab with my bank', 'what is on my browser', 'go to the next page there', \
-         'fill this form'), pass tab, never open a new one. Pass the whole request as goal. Asks \
+         'fill this form'), pass tab, never open a new one. Asks \
          before buying, sending, posting, deleting or passwords.",
         browser_task,
     )
-    .param("goal", string("The user's whole request, in their words"))
-    .param("tab", string("Which open tab to work in. 'current' = the one the user is looking at: this page, what is on my browser, fill this form, go to the next page there. Any other text = words from the title or site of a tab that is already open (bank, YouTube). Omit only for a new job, which gets a new tab"))
+    .param("goal", string("The part of the request that is for the browser, in the user's words, with every step, name, number and 'do not' kept. Leave out what another tool does (screen marks, volume, reminders)"))
+    .param("tab", string("Which open tab to work in. 'current' = the one the user is looking at or you just worked in: this page, in this, now go to, fill this form. Otherwise ONE word from the title or site of an open tab (bank, YouTube), never a whole title. A menu, section or 'tab' inside a site is not a browser tab: use 'current' and name it in goal. Omit only for a new job, which gets a new tab"))
     .param("start_url", string("The page to begin on when it is obvious: a site (news.ycombinator.com) or a search URL (https://www.google.com/search?q=...). Omit if unsure"))
     .param("browser", string("safari | chrome | brave | edge. Only when the user names one; omit to use their default browser"))
     .required(&["goal"])

@@ -211,8 +211,15 @@ fn labels() {
 fn nothing_works_without_the_permission() {
     let (_bed, ax, did) = with(node(vec![]), |f| f.trusted = false);
     let e = ax.snapshot("Notes").unwrap_err();
-    assert_eq!((e.kind, e.say.as_str()), (ErrorKind::NeedsUser, ax.permission_hint()));
-    assert_eq!(Perm::refused_in(&e.say), Some(Perm::Accessibility), "the window opens on that row");
+    assert_eq!((e.kind, e.say.as_str()), (ErrorKind::NeedsUser, PERMISSION_HINT));
+    let again = ax.snapshot("Notes").unwrap_err();
+    assert!(
+        again.say.starts_with(PERMISSION_HINT)
+            && again.say.contains("Repair there, or quit me and open me again")
+    );
+    for say in [&e.say, &again.say] {
+        assert_eq!(Perm::refused_in(say), Some(Perm::Accessibility), "the window opens on that row");
+    }
     assert!(ax.menu("Notes", "File").is_err() && ax.move_window("7:0", 0, 0, 1, 1).is_err());
     assert_eq!(ax.list_windows().unwrap(), []);
     assert_eq!(ax.key("cmd+n").unwrap_err().kind, ErrorKind::NeedsUser);

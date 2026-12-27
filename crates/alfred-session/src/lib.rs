@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use session::Task;
+pub use session::live_setup;
 
 /// Everything that reaches the session task from other threads.
 pub(crate) enum Cmd {

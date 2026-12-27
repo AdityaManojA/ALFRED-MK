@@ -3,6 +3,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use alfred_core::geo::{best_place, local_zone, split_city};
 use alfred_core::net::Req;
 use alfred_core::store::JsonExt;
 use alfred_core::text::{commas, parse_date};
@@ -39,7 +40,7 @@ pub fn register(reg: &mut Registry) {
              contains.",
             daily_brief,
         )
-        .param("city", string("Optional city for the weather."))
+        .param("city", string("Only when the user names one; leave out for their own city."))
         .param("include_email", boolean("Include unread mail. Default true."))
         .param("include_weather", boolean("Include the weather. Default true."))
         .param("include_reminders", boolean("Include today's reminders. Default true."))
@@ -179,13 +180,11 @@ fn weather(ctx: &ToolCtx, city: &str) -> Res<String> {
     if let Some(Value::String(hit)) = ctx.core.cache.get(&key) {
         return Ok(hit);
     }
+    let (name, region) = split_city(city);
     let req =
-        Req::get("https://geocoding-api.open-meteo.com/v1/search").query("name", city).query("count", 1);
+        Req::get("https://geocoding-api.open-meteo.com/v1/search").query("name", name).query("count", 10);
     let found = ctx.core.net.json(&req.timeout(4.0))?;
-    let place = &found["results"][0];
-    if place.is_null() {
-        return Ok(String::new());
-    }
+    let Some(place) = best_place(&found, region, &local_zone()) else { return Ok(String::new()) };
     let req = Req::get("https://api.open-meteo.com/v1/forecast")
         .query("latitude", &place["latitude"])
         .query("longitude", &place["longitude"])

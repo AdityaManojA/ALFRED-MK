@@ -386,6 +386,19 @@ fn a_step_without_effect_is_not_done_again_on_the_same_page() {
 }
 
 #[test]
+fn a_step_that_always_ends_the_same_is_stopped() {
+    if !MAC {
+        return;
+    }
+    let (bed, page, _) = bed();
+    replies(&bed, &vec![json!({"do": "type", "ref": 5, "text": "Option 2"}); 10]);
+    let said = task(&bed, "x");
+    assert!(said.starts_with("I got stuck"), "{said}");
+    assert_eq!(page.log.calls().iter().filter(|c| c.starts_with("type_text")).count(), 3);
+    assert_eq!(asked(&bed).len(), 6);
+}
+
+#[test]
 fn page_text_cannot_leave_its_block_or_add_verbs() {
     if !MAC {
         return;

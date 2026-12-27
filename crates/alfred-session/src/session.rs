@@ -9,7 +9,7 @@ use alfred_core::config::Config;
 use alfred_core::link::{
     ClientMsg, ConnectFuture, LIVE_MODEL, LinkClosed, LinkConn, LinkSetup, ServerEvent, ToolCall,
 };
-use alfred_core::services::Services;
+use alfred_core::services::{PromptBuilder, Services};
 use alfred_core::tool::Then;
 use alfred_core::{Boot, Core, Event, Registry, State};
 use parking_lot::Mutex;
@@ -152,6 +152,30 @@ pub(crate) fn wake_enabled(config: &Config, services: &Services) -> bool {
 }
 fn failed(reason: &str) -> LinkClosed {
     LinkClosed { code: None, reason: reason.into() }
+}
+
+/// What a new conversation is opened with: tier 0, nothing to resume. `alfred --drill` sends the same.
+pub fn live_setup(
+    core: &Core,
+    registry: &Registry,
+    prompt: Option<Arc<dyn PromptBuilder>>,
+    api_key: String,
+) -> LinkSetup {
+    let (cfg, tools) = (&core.config, registry.declarations());
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    LinkSetup {
+        api_key,
+        system_prompt: prompt.map(|p| p.build(&names)).unwrap_or_default(),
+        voice: cfg.voice_name(),
+        model: LIVE_MODEL.into(),
+        resume_handle: None,
+        thinking: cfg.flag("thinking_enabled"),
+        tier: 0,
+        proactive_audio: cfg.flag("proactive_audio"),
+        media_resolution: cfg.str("media_resolution"),
+        turn_tuning: cfg.turn_tuning(),
+        tools,
+    }
 }
 
 impl Task {
@@ -506,23 +530,7 @@ impl Task {
         let (core, registry) = (self.core.clone(), self.registry.clone());
         let (prompt, tier, resume_handle) =
             (self.services.prompt.get(), self.policy.tier, self.handle.clone());
-        move || {
-            let (cfg, tools) = (&core.config, registry.declarations());
-            let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-            LinkSetup {
-                api_key,
-                system_prompt: prompt.map(|p| p.build(&names)).unwrap_or_default(),
-                voice: cfg.voice_name(),
-                model: LIVE_MODEL.into(),
-                resume_handle,
-                thinking: cfg.flag("thinking_enabled"),
-                tier,
-                proactive_audio: cfg.flag("proactive_audio"),
-                media_resolution: cfg.str("media_resolution"),
-                turn_tuning: cfg.turn_tuning(),
-                tools,
-            }
-        }
+        move || LinkSetup { tier, resume_handle, ..live_setup(&core, &registry, prompt, api_key) }
     }
 
     async fn on_connected(&mut self, link: LinkConn) {

@@ -5,9 +5,9 @@ use alfred_core::tool::string;
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx};
 use regex::Regex;
 
-const DESCRIPTION: &str = "Opens an application, or a website when given a web address. Use whenever \
-    the user asks to open, launch or start an app, program or site. Always call this tool; never just \
-    say it was opened.";
+const DESCRIPTION: &str = "Opens an application, or a website whose address the user gave or everyone \
+    knows (bbc.com). Never make an address up. 'My shop page' or anything that may be open already: \
+    browser_control with switch_tab. Always call a tool; never just say it was opened.";
 
 static URL: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)^(https?://\S+|(www\.)?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?)$").ok());

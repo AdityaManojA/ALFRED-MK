@@ -1,4 +1,5 @@
 //! weather_report, air_quality.
+use alfred_core::geo::{best_place, local_zone, split_city};
 use alfred_core::net::Req;
 use alfred_core::tool::{Args, Tool, ToolCtx, string};
 use alfred_core::{Registry, Res, bail};
@@ -13,7 +14,10 @@ pub fn register(reg: &mut Registry) {
              weather.",
             weather_report,
         )
-        .param("city", string("City name. The user's own city when none is named."))
+        .param(
+            "city",
+            string("City with its country: 'Valencia, Spain'. The user's own city when none is named."),
+        )
         .required(&["city"]),
     );
     reg.add(
@@ -69,20 +73,10 @@ fn city(a: &Args, ctx: &ToolCtx) -> Res<String> {
 
 /// (coordinates for the forecast calls, "Name, Country")
 fn locate(ctx: &ToolCtx, city: &str) -> Res<([(&'static str, String); 3], String)> {
-    let (name, rest) = city.split_once(',').unwrap_or((city, ""));
-    let params = [("name", name.trim().to_owned()), ("count", "10".to_owned())];
+    let (name, region) = split_city(city);
+    let params = [("name", name.to_owned()), ("count", "10".to_owned())];
     let found = meteo(ctx, "geocoding-api", "search", &params)?;
-    // shortcut: "Paris, Texas" matches a full region or country name or a country code, not a
-    // state abbreviation such as "TX"; those fall back to the best-known place of the name.
-    let want = rest.trim().to_lowercase();
-    let hits = found["results"].as_array().map_or(&[][..], Vec::as_slice);
-    let named = |h: &&Value| {
-        !want.is_empty()
-            && ["admin1", "country", "country_code"]
-                .iter()
-                .any(|k| h[*k].as_str().is_some_and(|v| v.to_lowercase() == want))
-    };
-    let Some(hit) = hits.iter().find(named).or_else(|| hits.first()) else {
+    let Some(hit) = best_place(&found, region, &local_zone()) else {
         bail!("I could not find '{city}'.");
     };
     let (Some(lat), Some(lon)) = (hit["latitude"].as_f64(), hit["longitude"].as_f64()) else {

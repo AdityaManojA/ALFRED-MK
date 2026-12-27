@@ -54,7 +54,7 @@ impl State {
                 }
                 false
             }
-            ClientMsg::AudioEnd | ClientMsg::Close => false,
+            ClientMsg::AudioEnd | ClientMsg::History(_) | ClientMsg::Close => false,
         };
         if barge && matches!(msg, ClientMsg::Text(_)) && std::mem::take(&mut self.allow_barge_in) {
             self.generating = false;

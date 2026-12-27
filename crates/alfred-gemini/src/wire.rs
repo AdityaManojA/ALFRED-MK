@@ -75,6 +75,7 @@ pub fn client(msg: &ClientMsg) -> Value {
             "audio": {"data": STANDARD.encode(pcm_bytes(pcm)), "mime_type": "audio/pcm"}}}),
         ClientMsg::AudioEnd => json!({"realtime_input": {"audioStreamEnd": true}}),
         ClientMsg::Text(text) => turn(json!([{"text": text}])),
+        ClientMsg::History(turns) => json!({"client_content": {"turns": turns, "turnComplete": false}}),
         ClientMsg::Image { jpeg, note } => turn(json!([
             {"inlineData": {"data": STANDARD.encode(jpeg), "mime_type": "image/jpeg"}},
             {"text": note},
@@ -288,6 +289,10 @@ pub(crate) mod tests {
             (
                 ClientMsg::Text("hi".into()),
                 r#"{"client_content":{"turns":[{"parts":[{"text":"hi"}],"role":"user"}],"turnComplete":true}}"#,
+            ),
+            (
+                ClientMsg::History(vec![json!({"role": "model", "parts": [{"text": "yes"}]})]),
+                r#"{"client_content":{"turns":[{"role":"model","parts":[{"text":"yes"}]}],"turnComplete":false}}"#,
             ),
             (
                 ClientMsg::Image { jpeg: b"jpg".to_vec(), note },

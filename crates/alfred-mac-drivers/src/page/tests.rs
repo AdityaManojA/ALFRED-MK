@@ -330,8 +330,17 @@ fn focus_tab_matches_through_argv_and_names_the_open_tabs() {
     bed.proc.on(OSA, "true\u{1f}https://bank.test/\u{1f}My Bank\nfalse\u{1f}https://a.b/\u{1f}A");
     assert_eq!(
         say(page.focus_tab("Safari", "mail")),
-        "No open tab in Safari matches mail. The open tabs are: 'My Bank', 'A'."
+        "No open tab in Safari matches mail. The open tabs are: 'My Bank', 'A'. For a menu or section inside \
+         the page in front, use browser_task with tab=current."
     );
+    // a title from memory with one word wrong; half of the words are not enough
+    bed.proc.on(
+        OSA,
+        "true\u{1f}https://bank.test/\u{1f}Hillside · Reports · Bank\nfalse\u{1f}https://a.b/\u{1f}A",
+    );
+    let said = page.focus_tab("Safari", "Hilltop · Reports · Bank").unwrap();
+    assert_eq!(said, "The tab in front, 'Hillside · Reports · Bank', is the one");
+    assert!(page.focus_tab("Safari", "bank page").is_err());
 }
 
 #[test]

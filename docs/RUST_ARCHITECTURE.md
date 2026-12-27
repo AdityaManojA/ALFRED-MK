@@ -51,9 +51,10 @@ section 5, without a body). The risky choices are proven by `tests/spike.rs` in 
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--camera-grab <n>` = camera child. |
+| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--drill` = test sentences for the voice model, `--camera-grab <n>` = camera child. |
 | `src/check.rs` | `--check`: build everything, start nothing, run the models, print a pass/fail table; the comparison with spec/legacy_tools.json. |
 | `src/task_cli.rs` | `--browser-task` and `--point`: their arguments, the run, and the proxy that keeps a test run inside one browser window. |
+| `src/drill_cli.rs` | `--drill`: puts the cases of `spec/drill/` to the real voice model as text, for a made-up user, with canned tool results; `spec/drill/judge.py` scores the results. |
 | `src/wiring.rs` | Builds `Core`, picks the platform, runs every `install` inside `catch_unwind`. |
 | `src/lifecycle.rs` | Builds the session; start and stop order, SIGINT/SIGTERM, the second-quit rule. |
 | `tests/app.rs` | The whole backend against fakes: all 85 tools equal to the legacy schema, a conversation, setup, quitting, and ten simulated idle minutes without a process, a request or a new thread. |

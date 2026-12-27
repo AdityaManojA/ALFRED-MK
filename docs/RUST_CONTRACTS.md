@@ -3072,6 +3072,8 @@ pub enum ClientMsg {
     Audio(Vec<i16>),
     AudioEnd,
     Text(String),
+    /// Earlier turns, {"role", "parts"} in Gemini's own form, that the model does not answer.
+    History(Vec<Value>),
     Image { jpeg: Vec<u8>, note: String },
     ToolResponse { id: String, name: String, text: String, scheduling: Option<&'static str> },
     Close,
@@ -3929,6 +3931,7 @@ Client messages:
 {"realtime_input":{"audio":{"data":"<base64>","mime_type":"audio/pcm"}}}
 {"realtime_input":{"audioStreamEnd":true}}
 {"client_content":{"turns":[{"parts":[{"text":"hi"}],"role":"user"}],"turnComplete":true}}
+{"client_content":{"turns":[{"role":"model","parts":[{"text":"yes"}]}],"turnComplete":false}}
 {"client_content":{"turns":[{"parts":[{"inlineData":{"data":"<base64>","mime_type":"image/jpeg"}},{"text":"note"}],"role":"user"}],"turnComplete":true}}
 {"tool_response":{"functionResponses":[{"scheduling":"SILENT","id":"1","name":"t","response":{"result":"ok"}}]}}
 ```

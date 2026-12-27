@@ -41,9 +41,12 @@ const PARTS: [(&str, Install); 18] = [
 
 /// The real core, with the log and the crash log running.
 pub fn core(proc: Arc<dyn Proc>) -> Arc<Core> {
-    let paths = Paths::discover();
+    core_at(Paths::discover(), std::env::var("GEMINI_API_KEY").ok(), proc)
+}
+/// The same with its files somewhere else. `key` counts when the settings there have none.
+pub fn core_at(paths: Paths, key: Option<String>, proc: Arc<dyn Proc>) -> Arc<Core> {
     let (bus, clock) = (Bus::new(), Arc::new(RealClock::default()));
-    let config = Arc::new(Config::new(paths.config_file(), std::env::var("GEMINI_API_KEY").ok()));
+    let config = Arc::new(Config::new(paths.config_file(), key));
     let changed = bus.clone();
     config.on_change(Arc::new(move |keys| changed.publish(Event::ConfigChanged { keys: keys.to_vec() })));
 

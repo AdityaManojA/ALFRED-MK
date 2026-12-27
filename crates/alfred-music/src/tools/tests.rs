@@ -80,6 +80,18 @@ fn playback_actions_succeed_silently() {
 }
 
 #[test]
+fn another_song_than_the_one_asked_for_is_told() {
+    let bed = tools();
+    let play = |query: &str| bed.run("spotify_control", json!({"query": query}));
+    let out = play("theme song from Obsession");
+    let want =
+        "Asked for theme song from Obsession; the closest was Derezzed by Daft Punk, which is playing now.";
+    assert_eq!((out.text.as_str(), out.silent, out.quiet_s), (want, false, 15.0));
+    assert!(play("the song Derezzed by DAFT punk").silent && !play("Derezzed remix").silent);
+    assert!(super::holds("Don't Stop Me Now by Queen", "dont stop me now"));
+}
+
+#[test]
 fn queue_by_name_searches_first() {
     let bed = tools();
     assert_eq!(
@@ -131,7 +143,7 @@ fn a_failure_is_spoken_not_silent() {
     let bed = tools();
     bed.net.on_bytes("/me/player/play", 403, b"");
     let out = bed.run("spotify_control", json!({"query": "x"}));
-    assert!(out.text.contains("Premium is required") && !out.silent && out.quiet_s == 0.0);
+    assert!(out.text.contains("Spotify refused") && !out.silent && out.quiet_s == 0.0);
 }
 
 #[test]
@@ -177,7 +189,7 @@ fn audio_core_synonyms_become_music_commands() {
     let bed = TestBed::with(super::register);
     let got = player(&bed);
     for (words, cmd) in [
-        (&["pause", "stop", "halt", "mute", "turn off", "off", "disable"][..], Pause),
+        (&["pause", "stop", "halt", "turn off", "off", "disable"][..], Pause),
         (&["resume", "play", "start", "unpause", "turn_on", "on", "enable"], Play),
         (&["toggle", "toggle_play"], Toggle),
         (&["next", "skip_next", "skip"], Next),
@@ -189,6 +201,8 @@ fn audio_core_synonyms_become_music_commands() {
             assert_eq!(got.lock().pop(), Some(cmd), "{word}");
         }
     }
+    let said = bed.call("audio_core", json!({"action": "mute"}));
+    assert!(said.contains("mute_mic") && got.lock().is_empty(), "{said}");
 }
 
 #[test]

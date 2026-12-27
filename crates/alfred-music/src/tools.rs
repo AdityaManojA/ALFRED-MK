@@ -28,7 +28,7 @@ pub fn register(reg: &mut Registry) {
                  search | current_track | close | restore_tron (default: play)",
             ),
         )
-        .param("query", string("Song name, artist, album, or playlist search query"))
+        .param("query", string("Title and artist as you know them, corrected for mishearing. For music from a film, series or game: its title and 'main theme' or 'soundtrack' ('Titanic main theme'), never 'theme song'"))
         .param("search_type", string("track | album | artist | playlist (default: track)"))
         .param("uri", string("Spotify URI (e.g. spotify:track:..., spotify:album:..., spotify:playlist:...)"))
         .param("device_id", string("Optional target Spotify device ID"))
@@ -41,8 +41,8 @@ pub fn register(reg: &mut Registry) {
         Tool::new(
             "audio_core",
             "Controls the app's own background music player (the ambient score, also called the audio core), \
-             not Spotify. Use when the user asks to pause, resume, stop, mute, skip or change the volume of \
-             the background music, ambient music or audio core, or asks what it is playing.",
+             not Spotify. Only when the user names the background music, ambient music or audio core: pause, \
+             resume, stop, skip, volume, or what it is playing. A bare 'mute' is computer_settings.",
             audio_core,
         )
         .param(
@@ -71,6 +71,18 @@ fn title(row: &Row) -> String {
         return format!("{name} by {artist}");
     }
     name.clone()
+}
+
+/// Whether every word asked for is in what was found.
+fn holds(found: &str, asked: &str) -> bool {
+    const SMALL: [&str; 12] =
+        ["a", "an", "and", "by", "from", "in", "music", "of", "on", "some", "song", "the"];
+    let words = |t: &str| -> Vec<String> {
+        let low = t.to_lowercase().replace(['\'', '’'], "");
+        low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    let found = words(found);
+    words(asked).iter().all(|w| SMALL.contains(&w.as_str()) || found.contains(w))
 }
 
 /// The sign-in waits for the browser for up to two minutes: far too long for a tool call, so
@@ -138,11 +150,16 @@ fn spotify_control(args: &Args, ctx: &ToolCtx) -> Res<ToolResult> {
         "connect" => connect(sp, ctx),
         "play" => {
             let row = sp.play(&query, &uri, &kind, &device, &ctx.cancel)?;
-            quiet(if row.name.is_empty() {
-                "Playing on Spotify.".into()
+            let found = title(&row);
+            if found.is_empty() {
+                quiet("Playing on Spotify.")
+            } else if uri.is_empty() && !holds(&found, &query) {
+                // he must be able to say so: not silent
+                let text = format!("Asked for {query}; the closest was {found}, which is playing now.");
+                ToolResult { silent: false, ..quiet(text) }
             } else {
-                format!("Playing {} on Spotify.", title(&row))
-            })
+                quiet(format!("Playing {found} on Spotify."))
+            }
         }
         "pause" | "resume" | "next" | "prev" => {
             sp.transport(act, &device)?;
@@ -224,7 +241,7 @@ fn spotify_control(args: &Args, ctx: &ToolCtx) -> Res<ToolResult> {
 fn audio_core(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let said = action(args, "pause");
     let act = match said.as_str() {
-        "pause" | "stop" | "halt" | "mute" | "turn_off" | "off" | "disable" => "pause",
+        "pause" | "stop" | "halt" | "turn_off" | "off" | "disable" => "pause",
         "resume" | "play" | "start" | "unpause" | "turn_on" | "on" | "enable" | "restore_tron"
         | "tron_music" | "default_score" => "play",
         "toggle" | "toggle_play" => "toggle",
@@ -232,6 +249,10 @@ fn audio_core(args: &Args, ctx: &ToolCtx) -> Res<String> {
         "next" | "skip_next" | "skip" => "next",
         "prev" | "previous" | "skip_prev" => "prev",
         "status" | "info" | "what_is_playing" => "status",
+        "mute" => bail!(
+            "Nothing was muted. For the user's microphone use computer_settings mute_mic, for all sound its \
+             mute; for this music only, pause."
+        ),
         _ => bail!(
             "Unknown background music action '{said}'. Use one of: pause, resume, toggle, set_volume, status, \
              next, prev."

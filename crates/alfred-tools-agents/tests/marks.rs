@@ -202,13 +202,15 @@ fn one_match_is_ringed_with_its_caption() {
     assert_eq!(ax.log.calls(), ["bits Notes|false", "place [0]"]);
     assert_eq!(sent(&bed), ["clear show/", "show/mark ring Format", "show/caption First, open Format."]);
 
+    // made-up words for the action and the look
+    show(&bed, json!({"action": "mark", "target": "format", "style": "flash"}));
+    assert_eq!(sent(&bed)[3..], ["clear show/", "show/mark ring Format"]);
+    bed.events.lock().clear();
+
     ax.spots.lock()[0].via = "File > Export…".into();
     let said = show(&bed, json!({"action": "point", "target": "export", "app": "notes"}));
     assert!(said.contains("in the File menu"), "{said}");
-    assert_eq!(
-        sent(&bed)[3..],
-        ["clear show/", "show/mark ring File", "show/caption Open File, then Export…"]
-    );
+    assert_eq!(sent(&bed), ["clear show/", "show/mark ring File", "show/caption Open File, then Export…"]);
     assert_eq!(show(&bed, json!({"action": "clear"})), "The screen is clear.");
     assert_eq!(sent(&bed).last().unwrap(), "clear ");
 }

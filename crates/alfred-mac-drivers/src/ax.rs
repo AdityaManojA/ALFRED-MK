@@ -4,6 +4,7 @@
 //! snapshot. The C calls are behind `Native`, so everything here is tested without a real app.
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use alfred_core::marks::{Area, Bit, Spot, rank};
 use alfred_core::platform::{AxDriver, AxSnap, WinState, WindowInfo};
@@ -21,6 +22,10 @@ const MAX_VISITED: usize = 2000; // stop walking huge lists after this many node
 
 const PERMISSION_HINT: &str = "macOS has not given me Accessibility access, so I cannot work in other \
                                apps. See Accessibility in my Permissions panel.";
+/// From the second refusal on: some grants only count after a restart.
+const STILL_REFUSED: &str = "macOS has not given me Accessibility access, so I cannot work in other apps. See \
+                             Accessibility in my Permissions panel. If I am already on in that list, press \
+                             Repair there, or quit me and open me again.";
 
 /// Roles worth a number even without a label.
 const ACTIONABLE: [&str; 11] = [
@@ -185,17 +190,26 @@ pub(crate) struct Ax<N: Native> {
     bits: Mutex<Vec<N::El>>,
     /// Window id of the last list_windows -> its element.
     wins: Mutex<HashMap<String, N::El>>,
+    /// The user was told about the missing permission.
+    told: AtomicBool,
 }
 
 impl<N: Native> Ax<N> {
     pub(crate) fn new(core: Arc<Core>, native: N) -> Self {
-        Self { core, native, refs: Mutex::default(), bits: Mutex::default(), wins: Mutex::default() }
+        Self {
+            core,
+            native,
+            refs: Mutex::default(),
+            bits: Mutex::default(),
+            wins: Mutex::default(),
+            told: AtomicBool::new(false),
+        }
     }
     fn pause(&self, secs: f64) {
         self.core.clock.wait(secs, &Cancel::default());
     }
     fn need_trust(&self) -> Res<()> {
-        if self.native.trusted() { Ok(()) } else { Err(AlfredError::needs_user(PERMISSION_HINT)) }
+        if self.native.trusted() { Ok(()) } else { Err(AlfredError::needs_user(self.permission_hint())) }
     }
     /// The text of an attribute; "" when it has none.
     fn text(&self, el: &N::El, name: &str) -> String {
@@ -424,7 +438,7 @@ impl<N: Native> AxDriver for Ax<N> {
         self.native.trusted()
     }
     fn permission_hint(&self) -> &'static str {
-        PERMISSION_HINT
+        if self.told.swap(true, Relaxed) { STILL_REFUSED } else { PERMISSION_HINT }
     }
 
     /// Starts or brings forward `name`; returns its real name.

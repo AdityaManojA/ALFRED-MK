@@ -67,8 +67,11 @@ impl PromptBuilder for SystemPrompt {
     fn build(&self, tools: &[&str]) -> String {
         let config = &self.core.config;
         let user = config.user_name();
-        let address =
-            if user.is_empty() { ADDRESS.to_owned() } else { format!("Always call the user '{user}'.") };
+        let address = if user.is_empty() {
+            ADDRESS.to_owned()
+        } else {
+            format!("The user's form of address is '{user}'.")
+        };
         let names = if tools.is_empty() { "none".to_owned() } else { tools.join(", ") };
         render(
             self.template(),
@@ -132,7 +135,8 @@ mod tests {
         }
         let text = build(&bed, &[]);
         assert!(
-            text.contains("Your name is Lucius.") && text.contains("ADDRESS: Always call the user 'Bruce'.")
+            text.contains("Your name is Lucius.")
+                && text.contains("ADDRESS: The user's form of address is 'Bruce'.")
         );
         assert!(!text.contains("Do not tell the user to rest"));
     }

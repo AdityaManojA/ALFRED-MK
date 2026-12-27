@@ -11,9 +11,9 @@ use crate::{no_question_open, windows};
 
 const DESCRIPTION: &str = "One computer control command: volume, brightness, window and tab \
     shortcuts, zoom, scrolling, copy and paste, typing, screenshots, lock screen, dark mode, WiFi, \
-    restart, shutdown. restart, shutdown and toggle_wifi put a confirmation on screen and do not \
-    happen until the user presses it. Volume, brightness and dark mode can be reversed with the \
-    undo tool.";
+    restart, shutdown. 'Mute', 'mute me' = mute_mic; 'mute the sound' = mute. restart, shutdown and \
+    toggle_wifi only put a confirmation on screen. Volume, brightness and dark mode can be reversed \
+    with undo.";
 const ACTION: &str = "The exact action. Prefer this over description. One of: volume_up | \
     volume_down | volume_set | mute | unmute | mute_mic | unmute_mic | toggle_mic | brightness_up | \
     brightness_down | sleep_display | pause_video | close_app | close_window | full_screen | \

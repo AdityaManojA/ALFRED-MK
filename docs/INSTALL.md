@@ -174,6 +174,9 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
   step; `alfred --help` lists the options.
 - **See where Alfred would point.** `alfred --point "Export"` rings it in the app in front and prints what
   it chose, where, and what else fits.
+- **Test how the voice model reacts to sentences.** `alfred --drill --smoke` asks it 25 test sentences as text,
+  for a made-up user, and runs no tool; it uses your Gemini quota. It prints the command that scores the
+  answers. `alfred --drill` asks all 138, in about 30 minutes.
 - **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind once, in about
   13 seconds. Settings > "Show what Alfred is doing on screen" turns them off.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.

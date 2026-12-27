@@ -7,6 +7,7 @@ pub mod cache;
 pub mod config;
 pub mod confirm;
 pub mod error;
+pub mod geo;
 pub mod guard;
 pub mod link;
 pub mod logging;

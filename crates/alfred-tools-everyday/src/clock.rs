@@ -16,7 +16,11 @@ pub fn register(reg: &mut Registry) {
         )
         .param(
             "zones",
-            strings("IANA zones you derive from the places named, e.g. ['Asia/Dubai', 'America/New_York']."),
+            strings(
+                "Real IANA zones for the places named, e.g. ['Asia/Dubai', 'America/New_York']. Most cities \
+                 have none of their own: use their country's (India: Asia/Kolkata). Only when the user asks \
+                 for a time.",
+            ),
         )
         .param("time", string("HH:MM, 24-hour, to convert. Leave out for now."))
         .param("date", string("YYYY-MM-DD for that time. Default today."))

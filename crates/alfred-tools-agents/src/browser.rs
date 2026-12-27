@@ -219,17 +219,16 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
 pub(crate) fn register(reg: &mut Registry) {
     let tool = Tool::new(
         "browser_control",
-        "One action in the user's own web browser: open a site, search the web, list, switch, \
-         open or close tabs, or click, type, hover, find, scroll and read in the current tab. \
-         go_to and search open a new tab: for one already open use switch_tab with its name, and \
-         to go to another page inside it use browser_task with tab. For a job of several steps use \
-         browser_task.",
+        "One action in the user's own web browser: open a site, search the web, list, switch, open or \
+         close tabs, or click, type, hover, find, scroll and read in the current tab. go_to and search \
+         open a new tab: for one already open ('my shop page') use switch_tab with its name. A menu, \
+         section or 'tab' inside the page, and any job of several steps: browser_task.",
         control,
     )
     .param("action", string("go_to | search | click | type | hover | find | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload. go_to and search open a new tab; the others work in the current one"))
     .param("browser", string("Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Only when the user names one; omit to use their default browser."))
-    .param("url", string("Address or site name for go_to / new_tab"))
-    .param("query", string("Search words for search; for switch_tab and close_tab, words from the title or site of the open tab"))
+    .param("url", string("Address or site name for go_to / new_tab: one the user gave or everyone knows, never made up"))
+    .param("query", string("Search words for search; for switch_tab and close_tab, words from the title or site of the open tab, never a menu inside the page"))
     .param("engine", string("Search engine: google | bing | duckduckgo | yandex (default: google)"))
     .param("selector", string("CSS selector for click / type"))
     .param("text", string("Visible text to click, point at or find on the page; or the text to type (in a list: the option to choose)"))

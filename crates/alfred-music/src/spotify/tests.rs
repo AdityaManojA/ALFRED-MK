@@ -117,7 +117,7 @@ fn a_401_refreshes_once_and_then_says_to_reconnect() {
 #[test]
 fn each_status_has_its_sentence() {
     for (status, words) in [
-        (403, "Premium is required"),
+        (403, "Spotify refused to do that."),
         (404, "could not activate"),
         (429, "rate limiting"),
         (500, "Spotify answered 500."),

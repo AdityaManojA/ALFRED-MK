@@ -364,6 +364,13 @@ impl Page {
     }
 }
 
+/// Whether more than half of the words of `query` are in `tab`.
+fn mostly(tab: &str, query: &str) -> bool {
+    let (tab, query) = (tab.to_lowercase(), query.to_lowercase());
+    let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).collect();
+    words.iter().filter(|w| tab.contains(**w)).count() * 2 > words.len()
+}
+
 impl PageDriver for Page {
     /// The browser the user named, else their default one (Safari when none is set).
     fn pick_browser(&self, name: &str) -> Res<String> {
@@ -467,11 +474,20 @@ impl PageDriver for Page {
             let _ = self.act(app, &page_js::mark(150, false, "", id), id, "", 12.0);
             return Ok(format!("Switched to the tab '{}'", cut(&name, 60)));
         }
-        let open: Vec<String> = self.list_tabs(app)?.iter().map(|t| quoted(&cut(&t.title, 60))).collect();
+        let tabs = self.list_tabs(app)?;
+        // a long title from memory is rarely right in every word
+        if let Some(t) = tabs.iter().find(|t| t.active && mostly(&format!("{} {}", t.title, t.url), query)) {
+            return Ok(format!("The tab in front, '{}', is the one", cut(&t.title, 60)));
+        }
+        let open: Vec<String> = tabs.iter().map(|t| quoted(&cut(&t.title, 60))).collect();
         if open.is_empty() {
             bail!("No tab is open in {app}.");
         }
-        bail!("No open tab in {app} matches {query}. The open tabs are: {}.", open.join(", "))
+        bail!(
+            "No open tab in {app} matches {query}. The open tabs are: {}. For a menu or section inside the page \
+             in front, use browser_task with tab=current.",
+            open.join(", ")
+        )
     }
 
     fn switch_tab(&self, app: &str, direction: &str) -> Res<String> {

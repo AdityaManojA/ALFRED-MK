@@ -24,9 +24,7 @@ const NO_DEVICE: &str = "No controllable Spotify Connect device is available. St
 fn refused(status: u16) -> String {
     match status {
         401 => EXPIRED.into(),
-        403 => {
-            "Spotify rejected playback. Premium is required and the device must allow remote control.".into()
-        }
+        403 => "Spotify refused to do that.".into(), // it does not tell why: Premium, the device, or paused already
         404 => {
             "Spotify could not activate the selected Connect device. Start playback on it once, then retry."
                 .into()

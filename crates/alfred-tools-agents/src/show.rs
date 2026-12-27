@@ -358,7 +358,8 @@ fn front(ctx: &ToolCtx, named: &str) -> Res<String> {
 }
 
 fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
-    let action = args.choice("action", &["point", "card", "clear"], "point")?;
+    let action = args.choice("action", &["point", "card", "clear"], "point");
+    let action = action.unwrap_or_else(|_| "point".into()); // "mark", "show", "highlight"
     if action == "clear" {
         marks::clear(ctx, "");
         return Ok("The screen is clear.".into());
@@ -366,11 +367,9 @@ fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if !marks::enabled(ctx) {
         bail!("Showing things on the screen is switched off in Settings.");
     }
-    let style = args.choice(
-        "style",
-        &["ring", "hover", "underline", "highlight", "spotlight", "frame", "arrow"],
-        "ring",
-    )?;
+    // a look he made up must not cost the mark
+    let looks = ["ring", "hover", "underline", "highlight", "spotlight", "frame", "arrow"];
+    let style = args.choice("style", &looks, "ring").unwrap_or_else(|_| "ring".into());
     let (target, title, lines) = (args.str("target"), args.str("title"), args.list("lines"));
     if action == "point" && target.is_empty() {
         bail!("Tell me what to point at.");
@@ -424,15 +423,16 @@ fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
 pub(crate) fn register(reg: &mut Registry) {
     let tool = Tool::new(
         "show_on_screen",
-        "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where \
-         is the export button', 'show me how' (one call for each step) and answers that are easier to \
-         read than to hear. When several things fit, it lists them: ask which one is meant.",
+        "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is \
+         the export button', 'show me how' (one call for each step) and 'show me the conversion rate': it \
+         answers with the number, say that. Only asked what a figure is, or what something says: read it \
+         with browser_task or screen_process instead. When several things fit, it lists them: ask which.",
         show,
     )
     .param("action", string("point = mark one thing | card = a small window with title and lines | clear = take all marks away"))
     .param("target", string("The words that are visible on the thing (Export, Format), exactly. For a number, the words it stands under or beside (Conversion rate): the number itself is marked and told. For card: what to put it beside; omit for none"))
     .param("request", string("What the user asked, in their own words; it tells a number from its label and a button from a heading. After a question which one is meant: the first request and the answer"))
-    .param("style", string("ring (default) | hover | underline | highlight | spotlight | frame | arrow"))
+    .param("style", string("Leave out unless the user asks for a look: ring | hover | underline | highlight | spotlight | frame | arrow"))
     .param("caption", string("One short line shown with it, e.g. 'First, open the Format menu.'"))
     .param("title", string("Heading of the card"))
     .param("lines", strings("The points on the card, at most 8 short ones"))

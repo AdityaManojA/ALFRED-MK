@@ -1,0 +1,74 @@
+{
+ "identity": {
+  "name": {
+   "value": "Reed",
+   "updated": "2026-01-01"
+  },
+  "city": {
+   "value": "Valencia",
+   "updated": "2026-01-01"
+  },
+  "nationality": {
+   "value": "Spanish",
+   "updated": "2026-01-01"
+  },
+  "job": {
+   "value": "runs a small online shop",
+   "updated": "2026-01-01"
+  }
+ },
+ "projects": {
+  "shop": {
+   "value": "Larkwell, a clothing shop on Shopify; its admin page is usually open in the browser",
+   "updated": "2026-12-01"
+  }
+ },
+ "preferences": {
+  "bread": {
+   "value": "rye",
+   "updated": "2026-11-01"
+  },
+  "briefing": {
+   "value": "shop news and football",
+   "updated": "2026-11-01"
+  },
+  "football_team": {
+   "value": "Valencia CF",
+   "updated": "2026-11-01"
+  }
+ },
+ "relationships": {
+  "sam": {
+   "value": "friend, on WhatsApp",
+   "updated": "2026-10-01"
+  },
+  "mum": {
+   "value": "Carmen, lives in Cuenca",
+   "updated": "2026-10-02"
+  },
+  "priya": {
+   "value": "does the shop's photos",
+   "updated": "2026-10-03"
+  },
+  "leo": {
+   "value": "nephew",
+   "updated": "2026-10-04"
+  },
+  "accountant": {
+   "value": "Ms Duarte",
+   "updated": "2026-10-05"
+  },
+  "neighbour": {
+   "value": "Pau",
+   "updated": "2026-10-06"
+  },
+  "sister_name": {
+   "value": "Ines",
+   "updated": "2025-01-01"
+  },
+  "landlord": {
+   "value": "Mr Ortega, prefers calls to emails",
+   "updated": "2025-01-02"
+  }
+ }
+}

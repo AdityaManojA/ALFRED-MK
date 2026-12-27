@@ -69,7 +69,7 @@
     ],
     "behavior": null,
     "scheduling": null,
-    "description": "One action in the user's own web browser: open a site, search the web, list, switch, open or close tabs, or click, type, scroll and read in the current tab. go_to and search open a new tab: for one already open use switch_tab with its name, and to go to another page inside it use browser_task with tab. Pass 'browser' only when the user names one. For a job of several steps use browser_task."
+    "description": "One action in the user's own web browser: open a site, search the web, list, switch, open or close tabs, or click, type, hover, find, scroll and read in the current tab. go_to and search open a new tab: for one already open ('my shop page') use switch_tab with its name. A menu, section or 'tab' inside the page, and any job of several steps: browser_task."
   },
   "browser_task": {
     "params": {
@@ -84,7 +84,7 @@
     "behavior": "NON_BLOCKING",
     "behavior_was": null,
     "scheduling": null,
-    "description": "Does a whole job in the user's own signed-in browser, step after step: read pages, search, click, fill forms, move between tabs, answer. For anything already open ('this page', 'the tab with my bank', 'what is on my browser', 'go to the next page there', 'fill this form'), pass tab, never open a new one. Pass the whole request as goal. Asks before buying, sending, posting, deleting or passwords."
+    "description": "Does a whole job in the user's own signed-in browser, step after step: read pages, search, click, fill forms, move between tabs, answer. For anything already open ('this page', 'the tab with my bank', 'what is on my browser', 'go to the next page there', 'fill this form'), pass tab, never open a new one. Asks before buying, sending, posting, deleting or passwords."
   },
   "budgets": {
     "params": {
@@ -953,7 +953,7 @@
     ],
     "behavior": null,
     "scheduling": null,
-    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and answers that are easier to read than to hear. When several things fit, it lists them: ask which one is meant."
+    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and 'show me the conversion rate': it answers with the number, say that. Only asked what a figure is, or what something says: read it with browser_task or screen_process instead. When several things fit, it lists them: ask which."
   },
   "shutdown_alfred": {
     "params": {
