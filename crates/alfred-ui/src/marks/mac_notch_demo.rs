@@ -111,7 +111,8 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     };
     check("it takes clicks", takes(body().center()));
     let click = |i: usize| {
-        let Some((body, key)) = get(|n| n.body().map(|b| (b, n.capsule.keys(b)[i].1.center()))).flatten() else {
+        let Some((body, key)) = get(|n| n.body().map(|b| (b, n.capsule.keys(b)[i].1.center()))).flatten()
+        else {
             return;
         };
         let place = NSPoint::new((key.x - body.min.x).into(), (body.max.y - key.y).into());
@@ -229,7 +230,7 @@ mod tests {
                 c.still = true;
                 events.iter().for_each(|e| c.event(e, 0.0));
                 let now = if name == "reply" { 1.0 } else { 6.0 };
-                c.hover(open, now - 1.0);
+                c.hover(open, Pos2::ZERO, now - 1.0);
                 let (body, _) = c.step(now, &on, &text_width);
                 let pointer = c.keys(body)[1].1.center();
                 let look = c.paint(now, (body, notch.is_some()), pointer, &levels, &text_width);

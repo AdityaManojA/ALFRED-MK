@@ -219,8 +219,8 @@ pub fn enabled(ctx: &ToolCtx) -> bool {
 fn drawn(core: &Core) -> bool {
     core.config.flag("screen_marks") && core.bus.has_subscribers(EventKind::Marks)
 }
-/// Call it right before a click of ALFRED's own at a place on the screen: a card may lie over it, and
-/// would take the click.
+/// Call it right before a click or a turn of the wheel of ALFRED's own: a card may lie over that place,
+/// and would take it.
 pub fn let_through(core: &Core) {
     // The capsule at the notch takes clicks too, also without the marks.
     let capsule = core.config.flag("notch_capsule") && core.bus.has_subscribers(EventKind::Marks);

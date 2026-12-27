@@ -171,6 +171,7 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
         "scroll_up" | "scroll_down" => {
             let steps = args.int("value", 5)?.saturating_abs().clamp(1, 50) as i32;
             let up = action == "scroll_up";
+            alfred_core::marks::let_through(&ctx.core); // the wheel turns where the pointer is
             p.scroll(if up { steps } else { -steps }, false)?;
             return Ok(if up { "Scrolled up.".into() } else { "Scrolled down.".into() });
         }

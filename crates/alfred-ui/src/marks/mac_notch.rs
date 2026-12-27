@@ -7,8 +7,8 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use alfred_core::bus::{Event, EventKind, Subscription};
 use alfred_core::Core;
+use alfred_core::bus::{Event, EventKind, Subscription};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
@@ -179,7 +179,7 @@ impl Notch {
         let frames: Vec<Rect> = all.iter().map(|d| d.frame).collect();
         let pointer = self.stand_in.unwrap_or_else(|| pointer(&frames));
         let is_on = |r: Option<Rect>| r.is_some_and(|r| r.contains(pointer));
-        self.capsule.hover(is_on(self.body()) || is_on(on.notch), now);
+        self.capsule.hover(is_on(self.body()) || is_on(on.notch), pointer, now);
         self.capsule.still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         if now >= self.level_at + 0.03 {
             let meter = &self.core.meter;

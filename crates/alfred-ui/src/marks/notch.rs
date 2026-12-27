@@ -1,5 +1,5 @@
 //! The capsule at the notch: where it goes, what it says and what the mouse does to it. Pure.
-use alfred_core::bus::{Event, Role, State};
+use alfred_core::bus::{Event, Link, Role, State};
 use alfred_core::job::JobEnd;
 use alfred_core::marks::{MarkOp, plain_line};
 use alfred_ui_kit::theme;
@@ -26,6 +26,23 @@ const WIDEST: f32 = 420.0;
 const LINE_H: f32 = 26.0;
 const OPEN: Vec2 = vec2(318.0, 116.0);
 const PAD: f32 = 15.0;
+/// The most characters of the line.
+const LINE: usize = 80;
+
+/// One line that ends with "…" where the room ends, also in wide letters.
+fn fit(text: &str, room: f32, measure: Measure) -> String {
+    let text = plain_line(text, 120);
+    if measure(&text, SIZE, false) <= room {
+        return text;
+    }
+    let cut = |i: usize| format!("{}…", text[..i].trim_end());
+    let ends: Vec<usize> = text.char_indices().map(|c| c.0).collect();
+    let fits = ends.partition_point(|i| measure(&cut(*i), SIZE, false) <= room);
+    cut(ends[fits.saturating_sub(1)])
+}
+fn answering(state: State) -> bool {
+    matches!(state, State::Thinking | State::Speaking)
+}
 
 /// A display, in points of the desktop.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +79,8 @@ struct Job {
     title: String,
     /// Only a job of many steps has one, and can be stopped.
     step: Option<String>,
+    /// Stop was confirmed; it ends as soon as the step it is in lets it.
+    stopping: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Sign {
@@ -91,8 +110,14 @@ pub(crate) struct Capsule {
     jobs: Vec<Job>,
     /// (text, until)
     line: Option<(String, f64)>,
-    /// The last reply it showed: the complete text can come twice.
+    /// The reply it showed in this turn: the complete text can come twice.
     told: String,
+    /// A reply came in part; its complete text is still to come.
+    partial: bool,
+    /// The user stopped the reply or talked over it: its complete text is not news.
+    cut: bool,
+    /// Why he is offline, once it was said: every attempt to connect fails with it again.
+    offline: Option<String>,
     /// Reduce Motion.
     pub(crate) still: bool,
     pub(crate) open: bool,
@@ -102,6 +127,9 @@ pub(crate) struct Capsule {
     pressed: Option<(u64, f64)>,
     /// Until then clicks go through: ALFRED himself clicks.
     through: f64,
+    /// That click moves the pointer, and where it leaves it the capsule does not open.
+    own: bool,
+    parked: Option<Pos2>,
     size: Vec2,
     looked: f64,
 }
@@ -112,34 +140,66 @@ impl Capsule {
             jobs: vec![],
             line: None,
             told: String::new(),
+            partial: false,
+            cut: false,
+            offline: None,
             still: false,
             open: false,
             over: (false, f64::NEG_INFINITY),
             pressed: None,
             through: f64::NEG_INFINITY,
+            own: false,
+            parked: None,
             size: Vec2::ZERO,
             looked: 0.0,
         }
     }
     pub(crate) fn event(&mut self, event: &Event, now: f64) {
-        let (muted, offline) = (self.view.is_muted(), self.view.retry);
+        let (muted, was) = (self.view.is_muted(), self.view.state);
         self.view.apply(event);
         match event {
-            Event::Transcript { role: Role::Alfred, text, is_final: true } if *text != self.told => {
-                self.told.clone_from(text);
-                self.say(text, now);
+            Event::Transcript { role: Role::Alfred, is_final: false, .. } => {
+                (self.partial, self.cut) = (true, false);
+            }
+            Event::Transcript { role: Role::Alfred, text, .. } => {
+                self.partial = false;
+                if !self.cut && *text != self.told {
+                    self.told.clone_from(text);
+                    self.say(text, now);
+                }
+            }
+            Event::Transcript { role: Role::User, .. } => {
+                // Typed words cut a reply off too, and its text comes just before them.
+                let old = plain_line(&std::mem::take(&mut self.told), LINE);
+                self.line.take_if(|l| l.0 == old);
+            }
+            Event::StateChanged { state } => match (answering(was), answering(*state)) {
+                (false, true) => {
+                    self.told.clear();
+                    self.cut = false;
+                }
+                // A reply that ends by itself is complete before the state changes.
+                (true, false) if *state != State::Muted => self.cut |= self.partial,
+                _ => {}
+            },
+            Event::ChatCleared => self.told.clear(),
+            Event::LinkStatus { link: Link::Online, .. } => self.offline = None,
+            Event::LinkStatus { link: Link::Offline, detail, .. }
+                if self.offline.as_ref() != Some(detail) =>
+            {
+                self.offline = Some(detail.clone());
+                self.say(&self.view.link.clone(), now);
             }
             Event::Toast { text, .. } => self.say(text, now),
-            Event::Interrupt => self.line = None,
-            Event::Marks { op: MarkOp::Through } => (self.through, self.open) = (now + THROUGH_S, false),
+            Event::Interrupt => (self.line, self.cut) = (None, true),
+            Event::Marks { op: MarkOp::Through } => {
+                (self.through, self.own, self.open) = (now + THROUGH_S, true, false);
+            }
             Event::Job { id, name, title, step, end } => self.job(*id, (name, title), step, *end, now),
             _ => {}
         }
         if self.view.is_muted() != muted {
             self.say(if muted { "Mic on" } else { "Muted" }, now);
-        }
-        if self.view.retry && !offline {
-            self.say(&self.view.link.clone(), now);
         }
     }
     fn job(
@@ -153,6 +213,7 @@ impl Capsule {
         let known = self.jobs.iter().position(|j| j.id == id);
         match (known, end) {
             (Some(i), Some(end)) => {
+                self.pressed.take_if(|p| p.0 == id);
                 if self.jobs.remove(i).step.is_some() {
                     let word = match end {
                         JobEnd::Done => "Done",
@@ -174,14 +235,14 @@ impl Capsule {
                 if step.is_some() {
                     self.say(&title, now);
                 }
-                self.jobs.push(Job { id, title, step: step.clone() });
+                self.jobs.push(Job { id, title, step: step.clone(), stopping: false });
             }
             (None, Some(_)) => {}
         }
     }
     /// It widens for one line, as long as it takes to read what fits.
     fn say(&mut self, text: &str, now: f64) {
-        let text = plain_line(text, 80);
+        let text = plain_line(text, LINE);
         let stays = (text.chars().count() as f64 * 0.06).clamp(2.0, 5.0);
         self.line = (!text.is_empty()).then_some((text, now + stays));
     }
@@ -215,9 +276,15 @@ impl Capsule {
     pub(crate) fn lets_through(&self, now: f64) -> bool {
         now < self.through
     }
-    pub(crate) fn hover(&mut self, on: bool, now: f64) {
-        if self.over.0 != on {
-            self.over = (on, now);
+    /// The pointer is at `at`; `on`: that is on the capsule.
+    pub(crate) fn hover(&mut self, on: bool, at: Pos2, now: f64) {
+        if self.own {
+            // The first look after that second still counts.
+            (self.parked, self.own) = (Some(at), self.lets_through(now));
+        }
+        let rests = on && self.parked == Some(at);
+        if rests || self.over.0 != on {
+            self.over = (on, if rests { f64::INFINITY } else { now });
         }
     }
     fn wants(&self, hangs: bool, measure: Measure) -> Vec2 {
@@ -267,13 +334,18 @@ impl Capsule {
         (place(on, self.size), due.chain(sign).min_by(f64::total_cmp))
     }
 
+    /// The job that Stop is for; None: it is for the reply.
+    fn stoppable(&self) -> Option<&Job> {
+        self.current().filter(|j| j.step.is_some() && !self.speaks())
+    }
+    /// Not twice for one job. While the mic is muted nobody says whether he speaks, so it stays.
     fn stops(&self) -> bool {
-        self.current().is_some_and(|j| j.step.is_some())
-            || matches!(self.view.state, State::Speaking | State::Thinking)
+        self.view.is_muted() || self.stoppable().is_none_or(|j| !j.stopping)
     }
     /// The three keys of the drop-down.
     pub(crate) fn keys(&self, body: Rect) -> [(Key, Rect, &'static str); 3] {
-        let stop = if self.pressed.is_some() { "Sure?" } else { "Stop" };
+        let asks = self.pressed.is_some_and(|p| self.stoppable().is_some_and(|j| j.id == p.0));
+        let stop = if asks { "Sure?" } else { "Stop" };
         let mute = if self.view.is_muted() { "Unmute mic" } else { "Mute mic" };
         let (wide, top) = ((OPEN.x - 2.0 * PAD - 12.0) / 3.0, body.min.y + OPEN.y - 36.0);
         let left = body.center().x - OPEN.x / 2.0 + PAD;
@@ -298,13 +370,18 @@ impl Capsule {
                 Some(Event::ShowWindow)
             }
             Key::Stop => {
-                let job = self.current().filter(|j| j.step.is_some()).map(|j| j.id);
-                let Some(id) = job.filter(|_| !self.speaks()) else {
+                // As in the window: harmless when there is nothing to stop.
+                let Some(id) = self.stoppable().filter(|j| !j.stopping).map(|j| j.id) else {
                     return self.stops().then_some(Event::Interrupt);
                 };
                 match self.pressed {
                     Some((of, at)) if of == id => {
-                        (now >= at + TWICE_S).then(|| self.pressed = None).map(|()| Event::StopJob { id })
+                        if now < at + TWICE_S {
+                            return None;
+                        }
+                        self.pressed = None;
+                        self.jobs.iter_mut().filter(|j| j.id == id).for_each(|j| j.stopping = true);
+                        Some(Event::StopJob { id })
                     }
                     _ => {
                         self.pressed = Some((id, now));
@@ -335,17 +412,17 @@ impl Capsule {
             self.draw_sign(&mut ink, pos2(left + wide - half, top + 17.0), now, levels);
             let fits = (wide / measure("x", SIZE, false)) as usize;
             let (first, second) = match self.current() {
-                Some(j) => (plain_line(&j.title, fits), plain_line(j.step.as_deref().unwrap_or(""), fits)),
+                Some(j) if j.stopping => (j.title.clone(), "Stopping after this step".into()),
+                Some(j) => (j.title.clone(), j.step.clone().unwrap_or_default()),
                 None => {
                     let said = plain_line(&self.view.caption, 2 * fits - 6);
                     let mut lines = wrap(&said, wide, &|t| measure(t, SIZE, false)).into_iter();
                     (lines.next().unwrap_or_default(), lines.collect::<Vec<_>>().join(" "))
                 }
             };
-            ink.text(pos2(left, top + 34.0), first, SIZE, theme::TEXT, false);
-            let second = plain_line(&second, fits);
+            ink.text(pos2(left, top + 34.0), fit(&first, wide, measure), SIZE, theme::TEXT, false);
             let colour = if self.jobs.is_empty() { theme::TEXT } else { theme::TEXT_MED };
-            ink.text(pos2(left, top + 52.0), second, SIZE, colour, false);
+            ink.text(pos2(left, top + 52.0), fit(&second, wide, measure), SIZE, colour, false);
             for (key, r, word) in self.keys(body) {
                 let on = key != Key::Stop || self.stops();
                 let lit = on && r.contains(pointer);
@@ -358,9 +435,8 @@ impl Capsule {
             let left = mid - wide / 2.0;
             let sign = if self.sign() == Sign::Meter { Sign::Dot(theme::WHITE) } else { self.sign() };
             self.draw(&mut ink, sign, pos2(left + 15.0, top + LINE_H / 2.0), now, levels);
-            let fits = ((wide - 2.5 * PAD) / measure("x", SIZE, false)).round() as usize;
             let at = pos2(left + 27.0, top + 5.0);
-            ink.text(at, plain_line(text, fits), SIZE, theme::TEXT_BRIGHT, false);
+            ink.text(at, fit(text, wide - 2.5 * PAD, measure), SIZE, theme::TEXT_BRIGHT, false);
         } else {
             self.draw_sign(&mut ink, body.center(), now, levels);
         }

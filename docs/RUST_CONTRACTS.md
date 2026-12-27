@@ -1224,8 +1224,8 @@ pub fn rank(label: &str, words: &str) -> Option<u8> { /* see the source */ }
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool { /* see the source */ }
-/// Call it right before a click of ALFRED's own at a place on the screen: a card may lie over it, and
-/// would take the click.
+/// Call it right before a click or a turn of the wheel of ALFRED's own: a card may lie over that place,
+/// and would take it.
 pub fn let_through(core: &Core) { /* see the source */ }
 pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) { /* see the source */ }
 pub fn clear(ctx: &ToolCtx, group: &str) { /* see the source */ }
