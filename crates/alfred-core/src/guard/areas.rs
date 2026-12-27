@@ -28,14 +28,6 @@ impl Area {
             Area::Projects => "notes_projects",
         }
     }
-    pub fn purpose(self) -> &'static str {
-        match self {
-            Area::Raw => "things the user dropped in, read only",
-            Area::Context => "facts about the user's work, read only",
-            Area::Research => "your research results, the only part you may write in",
-            Area::Projects => "one folder for each project, read only",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,21 +35,45 @@ pub struct AreaFolder {
     pub area: Area,
     pub path: PathBuf,
     pub found: bool,
+    /// Only the research area, and only once the user created or chose it.
+    pub writable: bool,
+}
+impl AreaFolder {
+    /// What the voice model is told about it.
+    pub fn purpose(&self) -> &'static str {
+        match self.area {
+            Area::Raw => "things the user dropped in, read only",
+            Area::Context => "facts about the user's work, read only",
+            Area::Research if self.writable => "your research results, the only part you may write in",
+            Area::Research => "the user's own research, read only",
+            Area::Projects => "one folder for each project, read only",
+        }
+    }
 }
 
 impl Guard {
     /// Where each area is; empty without a notes folder. A chosen folder that is gone, or is not inside
-    /// the notes (any more), counts as not chosen.
+    /// the notes (any more), counts as not chosen; but a chosen research folder that is gone stays missing,
+    /// because no other folder may become writable without a click.
     pub fn areas(&self) -> Vec<AreaFolder> {
         let config = self.settings();
         let Some(notes) = self.notes_folder(&config.str("notes_folder")) else { return vec![] };
         let folder = |area: Area| {
             let usual = notes.join(area.name());
-            let chosen = self.inside_notes(&notes, Path::new(&config.str(area.setting())));
+            let saved = config.str(area.setting());
+            let chosen = self.inside_notes(&notes, Path::new(&saved));
+            if area == Area::Research && !saved.is_empty() {
+                let (found, gone) = (chosen.is_some(), real(Path::new(&saved)));
+                let gone = Some(gone).filter(|p| inside(p, &notes) && !same(p, &notes));
+                return AreaFolder { area, found, writable: found, path: chosen.or(gone).unwrap_or(usual) };
+            }
             let found = chosen.or_else(|| self.inside_notes(&notes, &usual));
-            AreaFolder { area, found: found.is_some(), path: found.unwrap_or(usual) }
+            AreaFolder { area, found: found.is_some(), writable: false, path: found.unwrap_or(usual) }
         };
-        Area::ALL.map(folder).into()
+        let mut all = Area::ALL.map(folder);
+        let research = all[2].path.clone();
+        all[2].writable &= all.iter().all(|a| a.area == Area::Research || !overlap(&a.path, &research));
+        all.into()
     }
     /// `picked` when it may be this area: a folder inside the notes that shares nothing with the other
     /// three. The one Alfred writes in must never hold what he may only read.
@@ -69,19 +85,19 @@ impl Guard {
         };
         Ok(path)
     }
-    /// Makes the area's usual folder. Only for a click of the user: it writes among the notes.
+    /// Makes the folder that areas() shows for it. Only for a click of the user: it writes among the notes.
+    /// It is the user's choice once it is saved in the setting.
     pub fn create_area(&self, area: Area) -> Res<PathBuf> {
-        let Some(notes) = self.notes() else { bail!("Choose a notes folder first.") };
-        let path = notes.join(area.name());
+        let Some(AreaFolder { path, .. }) = self.areas().into_iter().find(|a| a.area == area) else {
+            bail!("Choose a notes folder first.")
+        };
         std::fs::create_dir_all(&path)?;
         self.check_area(area, &path)
     }
-    /// The one part of the notes that may be written in. None while the folder is not there.
+    /// The one part of the notes that may be written in. None until the user created or chose it, and while
+    /// the folder is not there.
     pub fn research_folder(&self) -> Option<PathBuf> {
-        let areas = self.areas();
-        let research = areas.iter().find(|a| a.area == Area::Research && a.found)?;
-        let apart = areas.iter().all(|a| a.area == Area::Research || !overlap(&a.path, &research.path));
-        apart.then(|| research.path.clone())
+        self.areas().into_iter().find(|a| a.writable).map(|a| a.path)
     }
     /// Keeps a finished piece of research as "<date> <title>.md". None while there is no research area.
     pub fn save_research(&self, title: &str, text: &str, day: chrono::NaiveDate) -> Option<Res<PathBuf>> {
@@ -146,6 +162,12 @@ mod tests {
         let vault = real(&vault);
         (bed, guard, vault)
     }
+    /// As the Create button does it.
+    fn create(bed: &TestBed, area: Area) -> PathBuf {
+        let made = bed.core.guard.create_area(area).unwrap();
+        bed.core.config.set(area.setting(), made.to_string_lossy().into()).unwrap();
+        made
+    }
     fn found(g: &Guard) -> Vec<bool> {
         g.areas().iter().map(|a| a.found).collect()
     }
@@ -190,7 +212,7 @@ mod tests {
         let write = |p: &str| g.check_write(p);
         assert!(write("notes/research/a.md").is_err(), "not before the user made it");
         for area in Area::ALL {
-            g.create_area(area).unwrap();
+            create(&bed, area);
         }
         assert_eq!(write("notes/research/a.md").unwrap(), vault.join("research/a.md"));
         assert_eq!(write("Notes/Research/sub/a.md").unwrap(), vault.join("research/sub/a.md"));
@@ -206,6 +228,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_research_folder_of_the_user_is_read_only_until_it_is_chosen() {
+        let (bed, g, vault) = notes();
+        let choose = |p: &Path| bed.core.config.set("notes_research", p.to_string_lossy().into()).unwrap();
+        for d in ["research", "Papers"] {
+            std::fs::create_dir_all(vault.join(d)).unwrap();
+        }
+        let state = || {
+            let a = g.areas().remove(2);
+            (a.path, a.found, a.writable)
+        };
+        let closed = |p: &str| g.check_write(p).is_err() && g.research_folder().is_none();
+        assert_eq!(state(), (vault.join("research"), true, false), "there, but nobody chose it");
+        assert!(closed("notes/research/a.md") && g.check_read("notes/research/a.md").is_ok());
+        assert!(g.areas()[2].purpose().ends_with("read only"));
+
+        choose(&vault.join("Papers"));
+        assert_eq!(state(), (vault.join("Papers"), true, true));
+        std::fs::remove_dir(vault.join("Papers")).unwrap();
+        assert_eq!(state(), (vault.join("Papers"), false, false), "gone, and no other one instead");
+        let usual = vault.join("research/a.md");
+        assert!(closed("notes/research/a.md") && closed(&usual.to_string_lossy()));
+        assert_eq!(g.create_area(Area::Research).unwrap(), vault.join("Papers"), "the folder that is shown");
+        assert!(g.check_write("notes/research/a.md").is_ok());
+
+        // chosen in another notes folder: Create makes one here, and nothing out there
+        let other = bed.core.paths.user_home().join("Documents/Old/research");
+        choose(&other);
+        assert_eq!(state(), (vault.join("research"), false, false));
+        assert!(closed("notes/research/a.md"));
+        assert_eq!(g.create_area(Area::Research).unwrap(), vault.join("research"));
+        assert!(!other.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_notes_is_no_area() {
@@ -218,10 +274,10 @@ mod tests {
 
     #[test]
     fn research_is_kept_under_a_plain_name() {
-        let (_bed, g, vault) = notes();
+        let (bed, g, vault) = notes();
         let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
         assert!(g.save_research("Tea", "Hot.", day).is_none());
-        g.create_area(Area::Research).unwrap();
+        create(&bed, Area::Research);
         let save = |title: &str| g.save_research(title, "Hot.", day).unwrap().unwrap();
         assert_eq!(save("../Tea: why?"), vault.join("research/2026-03-10 Tea why.md"));
         assert_eq!(save("Tea why"), vault.join("research/2026-03-10 Tea why 2.md"));

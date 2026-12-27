@@ -45,14 +45,17 @@ impl SettingsSheet {
                     }
                 });
             });
-            Self::info(ui, Self::purpose(folder.area));
+            Self::info(ui, Self::purpose(&folder));
             Self::info(ui, &folder.path.to_string_lossy());
         }
     }
-    fn purpose(area: Area) -> &'static str {
-        match area {
+    fn purpose(folder: &AreaFolder) -> &'static str {
+        match folder.area {
             Area::Raw => "Things you drop in. Alfred only reads them.",
             Area::Context => "Facts about your work. Alfred only reads them.",
+            Area::Research if folder.found && !folder.writable => {
+                "Alfred only reads this one. Choose it, and he saves his research here."
+            }
             Area::Research => "Alfred saves his research here. The only one he writes in.",
             Area::Projects => "One folder for each project. Alfred only reads them.",
         }

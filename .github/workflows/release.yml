@@ -73,4 +73,7 @@ jobs:
           cd files
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Alfred ${GITHUB_REF_NAME#v}" --generate-notes *
+          # A version like 1.2.0-beta.1 must not become the "latest" that the installers fetch.
+          pre=""
+          [[ "$GITHUB_REF_NAME" != *-* ]] || pre="--prerelease"
+          gh release create "$GITHUB_REF_NAME" $pre --verify-tag --title "Alfred ${GITHUB_REF_NAME#v}" --generate-notes *

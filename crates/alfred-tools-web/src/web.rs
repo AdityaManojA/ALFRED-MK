@@ -82,7 +82,7 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok(format!("I found nothing on the web for {query}."));
     }
     ctx.show(&format!("Search: {query}"), &text);
-    let kept = if mode == "research" { ctx.keep_research(&query, &text) } else { "" };
+    let kept = if mode == "research" { ctx.keep_research(&query, &text, true) } else { "" };
     Ok(spoken(&text, 1200) + kept)
 }
 
@@ -191,6 +191,7 @@ pub(crate) mod tests {
         let research = |mode: &str| bed.call("web_search", json!({"query": "fusion", "mode": mode}));
         assert_eq!(research("research"), "Paris is the capital of France.", "no research area yet");
         let folder = bed.core.guard.create_area(alfred_core::guard::Area::Research).unwrap();
+        bed.core.config.set("notes_research", folder.to_string_lossy().into()).unwrap();
         research("search");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         assert!(research("research").ends_with("It is saved in your research folder."));

@@ -26,6 +26,7 @@ data. In a checkout `scripts/install.sh --release` does the same as the line abo
 
 **Publishing a release:** set `version` in `Cargo.toml`, then push the tag `v<version>`. The workflow
 `release` builds the four archives with `scripts/package_release.sh` and attaches them with their sums.
+A version with a dash, such as `1.2.0-beta.1`, becomes a pre-release, which the line above never fetches.
 
 ## 1. What you need
 

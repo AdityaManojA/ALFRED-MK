@@ -232,18 +232,23 @@ impl ToolCtx {
         self.core.config.may_act()
     }
     /// Keeps finished research in the notes' research area. What to add to the answer: nothing when there is
-    /// no such area, or for a private question.
-    pub fn keep_research(&self, title: &str, text: &str) -> &'static str {
+    /// no such area, for a private question, or after a stop. `undoable`: "undo that" may mean this.
+    pub fn keep_research(&self, title: &str, text: &str, undoable: bool) -> &'static str {
+        if self.private || self.cancel.is_set() {
+            return "";
+        }
         let day = self.core.clock.now().date();
-        match (!self.private).then(|| self.core.guard.save_research(title, text, day)).flatten() {
+        match self.core.guard.save_research(title, text, day) {
             None => "",
             Some(Ok(path)) => {
-                let platform = self.platform.clone();
-                let undo = move || match platform.trash(&path.to_string_lossy()) {
-                    Ok(()) => "Moved the saved research to the Trash.".to_owned(),
-                    Err(e) => e.say,
-                };
-                self.core.store.push_undo("save research", Box::new(undo));
+                if undoable {
+                    let platform = self.platform.clone();
+                    let undo = move || match platform.trash(&path.to_string_lossy()) {
+                        Ok(()) => "Moved the saved research to the Trash.".to_owned(),
+                        Err(e) => e.say,
+                    };
+                    self.core.store.push_undo("save research", Box::new(undo));
+                }
                 " It is saved in your research folder."
             }
             Some(Err(e)) => {
@@ -622,6 +627,22 @@ mod tests {
         assert_eq!(a.choice("gone", &["set", "status"], "status"), Ok("status".into()));
         let e = a.choice("s", &["set", "status"], "").unwrap_err();
         assert_eq!(e.say, "Unknown s 'hi'. Use one of: set, status.");
+    }
+
+    #[test]
+    fn private_or_stopped_research_is_not_saved() {
+        let bed = TestBed::new();
+        let folder = bed.research_area();
+        let private = ToolCtx { private: true, ..bed.ctx() };
+        let stopped = bed.ctx();
+        stopped.cancel.set();
+        for ctx in [private, stopped] {
+            assert_eq!(ctx.keep_research("Tea", "Hot.", true), "");
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(bed.core.store.undo_labels().is_empty());
+        assert_ne!(bed.ctx().keep_research("Tea", "Hot.", true), "");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     }
 
     #[test]

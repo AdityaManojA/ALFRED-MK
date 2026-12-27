@@ -68,11 +68,14 @@ check_replaceable() {
 }
 
 # An app built from a checkout keeps its data there. A release has no such note, so the place is remembered
-# where Alfred looks first.
+# where Alfred looks first. A place remembered earlier counts only while it exists, as in Alfred (paths.rs).
 keep_data_folder() {
-  local old root
+  local old root now
   old="$1/Contents/Resources/data_root.txt"
-  [[ -f "$old" && ! -e "$HOME/.alfred/root.json" ]] || return 0
+  [[ -f "$old" ]] || return 0
+  now="$(plutil -extract root raw -o - "$HOME/.alfred/root.json" 2>/dev/null || true)"
+  [[ "$now" != "~"* ]] || now="$HOME/${now#\~}"
+  [[ "$now" != /* || ! -d "$now" ]] || return 0
   root="$(head -n 1 "$old")"
   [[ -d "$root" ]] || return 0
   mkdir -p "$HOME/.alfred"
@@ -94,6 +97,8 @@ install_release() {
   fi
   check_replaceable "$dest"
   mkdir -p "$(dirname "$dest")"
+  # The start link on Linux needs the whole path.
+  dest="$(CDPATH='' cd "$(dirname "$dest")" && pwd -P)/$(basename "$dest")"
   # Beside the destination, so that the last step is a rename. Not local: the trap runs outside.
   stage="$(mktemp -d "$(dirname "$dest")/.alfred-install.XXXXXX")"
   trap 'rm -rf "$stage"' EXIT

@@ -31,6 +31,13 @@ fn an_area_of_the_notes_is_created_and_chosen() {
         [(made.clone(), false), (made, true), (path("Papers"), false)]
     );
     assert!(s.sees(&path("Papers")));
+    // a research folder that was there before is not his to write in until it is chosen
+    let own = "Alfred only reads this one. Choose it, and he saves his research here.";
+    assert!(!s.sees(own));
+    core.config.set("notes_research", "".into()).unwrap();
+    s.press("Close");
+    publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
+    assert!(s.sees(&path("research")) && s.sees(own));
 }
 
 #[test]

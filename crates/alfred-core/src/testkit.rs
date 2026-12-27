@@ -1,6 +1,6 @@
 //! Fakes for every seam. Nothing here touches the network, a process, a device or real time.
 //! Files are real, inside a temp directory that goes away with the bed.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -637,6 +637,15 @@ impl TestBed {
             call_tool: None,
             private: false,
         }
+    }
+    /// A notes folder with a research area that the user chose.
+    pub fn research_area(&self) -> PathBuf {
+        let folder = self.core.paths.user_home().join("Documents/Vault/research");
+        std::fs::create_dir_all(&folder).unwrap();
+        let set = |key, path: &Path| self.core.config.set(key, path.to_string_lossy().into()).unwrap();
+        set("notes_folder", folder.parent().unwrap());
+        set("notes_research", &folder);
+        folder
     }
     /// The whole result of one tool call.
     pub fn run(&self, tool: &str, args: Value) -> ToolResult {
