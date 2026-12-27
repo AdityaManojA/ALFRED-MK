@@ -127,14 +127,11 @@ impl App<'_> {
     }
     /// Shows what the step will do and where, before it is done.
     fn announce(&self, verb: &str, step: &Value, element: usize) -> Res<()> {
-        if !self.point.on() {
-            return Ok(());
-        }
         let mut mark = None;
         let words = match verb {
             "press" | "type" => {
                 let doing = if verb == "press" { "Pressing" } else { "Typing in" };
-                match self.ax.spot(element) {
+                match self.point.on().then(|| self.ax.spot(element)).flatten() {
                     Some(spot) => {
                         mark = ring_on(self.ctx, &self.app, &spot, false);
                         format!("{doing} {}", spot.name)

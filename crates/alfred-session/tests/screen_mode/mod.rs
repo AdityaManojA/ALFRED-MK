@@ -164,3 +164,51 @@ async fn a_late_transcript_does_not_make_the_private_reply_public() {
     assert!(kept.contains("tea please") && !kept.contains("hidden"), "{kept}");
     r.finish();
 }
+
+#[tokio::test(start_paused = true)]
+async fn spoken_words_about_the_screen_stay_out_of_the_memory_too() {
+    let r = Rig::new()
+        .tool("save_memory", |t| t, |_, _| Ok("Saved.".into()))
+        .tool("look_up", |t| t, |_, ctx| Ok(format!("private {}", ctx.private).into()))
+        .start()
+        .await;
+    r.push([Ev::InputText("tea please".into())]).await;
+    r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
+    let ask = async |ids: [&str; 2]| {
+        r.mic.feed(0.9, 2);
+        r.settle().await;
+        r.push([Ev::InputText("whose hidden".into())]).await;
+        r.push([Ev::InputText(" balance is this".into())]).await;
+        r.push([calls(&[(ids[0], "save_memory"), (ids[1], "look_up")])]).await;
+        r.reply([Ev::OutputText("A hidden answer.".into()), Ev::Audio(pcm())]).await;
+    };
+    r.publish(crop()).await;
+    ask(["1", "2"]).await;
+    ask(["3", "4"]).await; // screen mode is still open: about the same picture
+    r.publish(Event::ScreenCrop { crop: None }).await;
+    r.push([Ev::InputText("more tea".into()), calls(&[("5", "save_memory"), ("6", "look_up")])]).await;
+    r.reply([Ev::OutputText("At once.".into()), Ev::Audio(pcm())]).await;
+    let replies: Vec<String> = r.replies().into_iter().map(|x| x.1).collect();
+    let no = "Not saved: screen questions are not remembered.";
+    assert_eq!(replies, [no, "private true", no, "private true", "Saved.", "private false"]);
+    r.publish(Event::ShuttingDown).await;
+    let kept = r.memory.0.lock().join("\n");
+    assert!(
+        kept.contains("tea please") && kept.contains("Certainly.") && kept.contains("more tea"),
+        "{kept}"
+    );
+    assert!(!kept.contains("hidden") && !kept.contains("balance"), "{kept}");
+    r.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tag_the_model_copies_is_neither_shown_nor_kept() {
+    let r = Rig::new().start().await;
+    r.push([Ev::InputText("the rate please".into())]).await;
+    let said = ["[WINDOW_", "CONTEXT: Chrome - Shop] One", " moment."].map(|t| Ev::OutputText(t.into()));
+    r.reply(said).await;
+    let his: Vec<String> =
+        r.transcripts().into_iter().filter(|t| t.0 == alfred_core::bus::Role::Alfred).map(|t| t.1).collect();
+    assert_eq!(his, ["One", "One moment.", "One moment."]);
+    r.finish();
+}

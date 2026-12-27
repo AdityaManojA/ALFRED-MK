@@ -15,6 +15,7 @@ use crate::gate::Block;
 use crate::outbox::{LATE, wire_text};
 use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
+use crate::tags::untagged;
 
 const RECONNECT_KEYS: [&str; 10] = [
     "voice_name",
@@ -72,6 +73,9 @@ impl Task {
                         {
                             // Refused when the gate is shut or the link is down: the next words try again.
                             self.shown = self.send(SendKind::MicAudio, [frame]).await;
+                            if self.shown {
+                                self.about_picture();
+                            }
                         }
                     }
                     self.send(SendKind::MicAudio, [ClientMsg::Audio(pcm)]).await;
@@ -127,13 +131,18 @@ impl Task {
                     text == self.last_fragment || (text.chars().count() >= 12 && self.said.contains(&text));
                 if !again {
                     self.said += &text;
-                    self.transcript(Role::Alfred, self.said.trim(), false);
+                    let said = untagged(&self.said).trim();
+                    if !said.is_empty() {
+                        self.transcript(Role::Alfred, said, false);
+                    }
                 }
                 self.last_fragment = text;
             }
             ServerEvent::InputText(text) => {
-                // One that trails the typed question says nothing about the reply to it.
-                if self.private && self.private_over {
+                if self.shown && self.crop.is_some() {
+                    self.about_picture(); // screen mode is still open: one more question about it
+                } else if self.private && self.private_over {
+                    // One that trails the question says nothing about the reply to it.
                     self.finish_lines(); // the rest of a stopped reply is still private
                     self.private = false;
                 }
@@ -205,8 +214,18 @@ impl Task {
     pub fn finish_lines(&mut self) {
         let (heard, said) = (std::mem::take(&mut self.heard), std::mem::take(&mut self.said));
         self.line(Role::User, &heard);
-        self.line(Role::Alfred, &said);
+        self.line(Role::Alfred, untagged(&said));
         self.last_fragment.clear();
+    }
+    /// The model has the picture, and what is said now is about it: as private as a typed question.
+    fn about_picture(&mut self) {
+        if self.private && !self.private_over {
+            return;
+        }
+        let said = std::mem::take(&mut self.said); // of the reply before it
+        self.line(Role::Alfred, untagged(&said));
+        self.last_fragment.clear();
+        (self.private, self.private_over) = (true, false);
     }
     /// Transcripts can trail the end of their turn: this extends the finished line and opens no
     /// turn, because no second TurnDone would close it.
@@ -220,7 +239,7 @@ impl Task {
             self.lines.pop();
         }
         chat(who.trim_end_matches(": "), &format!("... {text}"));
-        self.keep_line(Role::Alfred, &(said + text));
+        self.keep_line(Role::Alfred, untagged(&(said + text)));
     }
     fn line(&mut self, role: Role, text: &str) {
         if !text.trim().is_empty() {

@@ -471,6 +471,27 @@ fn attached_file_long_results_and_refusals() {
 }
 
 #[test]
+fn results_about_a_note_are_saved_on_the_desktop() {
+    let e = env();
+    let src = e.put("Documents/Vault/long.md", "Buy milk.");
+    let shot = e.home.join("Documents/Vault/shot.png");
+    image::RgbImage::new(4, 2).save(&shot).unwrap();
+    let vault = src.parent().unwrap().to_owned();
+    e.bed.core.config.set("notes_folder", vault.to_string_lossy().into()).unwrap();
+    let m = model(&e, &"word ".repeat(300));
+    let out = m.call(&e, json!({"file_path": src, "action": "summarize"}));
+    assert!(out.starts_with("word word"), "{out}");
+    assert!(out.ends_with("The full text is saved as long_summarize.txt on the Desktop."), "{out}");
+    assert_eq!(std::fs::read_to_string(e.desk("long_summarize.txt")).unwrap().trim().len(), 1499);
+    *m.llm.answer.lock() = "fixed".into();
+    let fix = json!({"file_path": src, "action": "fix"});
+    assert_eq!(m.call(&e, fix), "fixed\nSaved as long_fix.md on the Desktop.");
+    let resized = m.call(&e, json!({"file_path": shot, "action": "resize", "scale": 0.5}));
+    assert_eq!(resized, "Saved shot_resized.png on the Desktop, 2 by 1 pixels.");
+    assert_eq!(std::fs::read_dir(vault).unwrap().count(), 2, "nothing is written among the notes");
+}
+
+#[test]
 fn pictures_and_audio_go_to_the_model_as_bytes() {
     let e = env();
     let pic = e.put("Desktop/shot.png", PNG);
@@ -657,12 +678,8 @@ fn ffmpeg_argv_failures_and_missing() {
     let e = env();
     let clip = e.put("Desktop/talk.mp4", "video");
     let out = e.desk("talk_trimmed.mp4");
-    let said = super::process::ffmpeg_run(
-        &Ffmpeg,
-        vec!["ffmpeg".into(), out.display().to_string()],
-        &out,
-        "talk.mp4",
-    );
+    let said =
+        super::process::ffmpeg_run(&Ffmpeg, vec!["ffmpeg".into(), out.display().to_string()], &clip, &out);
     assert_eq!(said.unwrap(), "Saved talk_trimmed.mp4 beside the original.");
     std::fs::remove_file(&out).unwrap();
 

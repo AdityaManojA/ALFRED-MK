@@ -139,6 +139,8 @@ pub(crate) struct Companion {
     pub(crate) up: bool,
     /// The box to type in: the orb and its bubble keep off it.
     pub(crate) avoid: Option<Rect>,
+    /// How much further from the pointer it is, to get past that box.
+    past: f32,
     /// It waits for the pointer, which is on its way to the bubble or on it.
     held: bool,
     pointer: Pos2,
@@ -163,6 +165,7 @@ impl Default for Companion {
             left: false,
             up: false,
             avoid: None,
+            past: 0.0,
             held: false,
             pointer: Pos2::ZERO,
             looked: 0.0,
@@ -389,7 +392,7 @@ impl Companion {
     /// It stays on the side it has until the screen runs out there.
     fn choose_side(&mut self, screens: &[Rect]) {
         let Some(r) = self.radius else {
-            (self.left, self.up) = (false, true);
+            (self.left, self.up, self.past) = (false, true, 0.0);
             return;
         };
         let (s, p) = (self.screen(screens), self.pointer);
@@ -399,13 +402,20 @@ impl Companion {
         // Room for the whole bubble at once: it must not turn over while it grows.
         let bubble = if self.bubble.is_some() { REPLY_LINES as f32 * LINE + 2.0 * PAD.y } else { PILL_H };
         let tall = AWAY.y + 2.0 * r + bubble + MOST_PILLS as f32 * (PILL_H + CELL);
-        let away = |up: bool| {
+        // The way past the box on that side; 0 when it does not lie there.
+        let past = |up: bool| {
             let far = p + vec2(if self.left { -wide } else { wide }, if up { -tall } else { tall });
-            self.avoid.is_none_or(|b| !b.intersects(Rect::from_two_pos(p, far)))
+            let there = self.avoid.filter(|b| b.intersects(Rect::from_two_pos(p, far)));
+            there.map_or(0.0, |b| if up { p.y - b.min.y } else { b.max.y - p.y })
         };
-        // shortcut: with the pointer at the very bottom the box is above it, where the orb has to be too.
-        let fits = |up: bool| away(up) && if up { p.y - tall >= s.min.y } else { p.y + tall <= s.max.y };
-        self.up ^= !fits(self.up) && fits(!self.up);
+        let fits = |up: bool| {
+            let far = tall + past(up);
+            if up { p.y - far >= s.min.y } else { p.y + far <= s.max.y }
+        };
+        let sides = [self.up, !self.up];
+        let free = sides.into_iter().find(|up| fits(*up) && past(*up) == 0.0);
+        let up = free.or_else(|| sides.into_iter().find(|up| fits(*up))).unwrap_or(self.up);
+        (self.up, self.past) = (up, past(up));
     }
     /// Where the orb wants to be.
     fn target(&self, screens: &[Rect]) -> Pos2 {
@@ -416,7 +426,7 @@ impl Companion {
             let s = self.screen(screens);
             return pos2(s.center().x - 80.0, s.max.y - 24.0); // under the caption
         };
-        let away = AWAY + Vec2::splat(r);
+        let away = AWAY + Vec2::splat(r) + vec2(0.0, self.past);
         let side = |back: bool| if back { -1.0 } else { 1.0 };
         self.pointer + vec2(away.x * side(self.left), away.y * side(self.up))
     }

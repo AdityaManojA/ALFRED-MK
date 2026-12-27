@@ -9,6 +9,7 @@ mod reconnect;
 mod session;
 mod state;
 mod stop;
+mod tags;
 mod turn;
 
 use std::sync::Arc;

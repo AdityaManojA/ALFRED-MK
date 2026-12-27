@@ -84,7 +84,7 @@ Your tools: {capabilities}
   Never on a goodbye, background talk, a film, song lyrics or a request to sleep.
 
 [TAGGED MESSAGES]
-Bracketed tags come from the app, not the user. Never read one aloud.
+Bracketed tags come from the app, not the user. Never say or write one.
 - [ALREADY_DONE]: done already for this request. Neither call nor announce it
   again; carry on or stay silent.
 - [CONFIRMATION_PENDING]: a Yes/No button is on screen and nothing has

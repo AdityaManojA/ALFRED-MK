@@ -644,3 +644,12 @@ fn block_on_waits_for_another_thread() {
     }));
     assert_eq!(answer, 7);
 }
+
+#[test]
+fn the_menu_bar_item_opens_screen_mode() {
+    let mut rig = Rig::new();
+    rig.app.tell.send(Action::Menu(tray::SCREEN.into())).unwrap();
+    rig.pass(vec![]);
+    let want = Event::ShortcutPressed { which: Shortcut::Screen };
+    assert_eq!(rig.bed.seen(EventKind::ShortcutPressed), [want]);
+}

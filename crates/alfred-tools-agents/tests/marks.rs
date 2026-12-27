@@ -742,3 +742,35 @@ fn each_kind_of_card_reads_its_lines() {
     assert_eq!(card("checklist", &["[X] a", "[ ] b", "c"]), Ok(Body::Checklist(list)));
     assert!(card("timeline", &[]).unwrap_err().contains("Tell me in lines"));
 }
+
+#[test]
+fn without_the_marks_the_capsule_still_hears_every_step() {
+    let steps = |bed: &TestBed| -> Vec<String> {
+        let step = |e| {
+            if let Event::Job { step, end: None, title, .. } = e {
+                step.filter(|_| !title.is_empty())
+            } else {
+                None
+            }
+        };
+        bed.seen(EventKind::Job).into_iter().filter_map(step).collect()
+    };
+    let (notes, _, ax) = bed("Notes");
+    off(&notes);
+    app(
+        &notes,
+        &[json!({"do": "press", "ref": 1}), json!({"do": "key", "keys": "cmd+s"}), json!({"do": "done"})],
+    );
+    assert_eq!(steps(&notes), ["Starting", "Pressing a control", "Pressing cmd+s"]);
+    assert!(!ax.log.calls().iter().any(|c| c.starts_with("spot")), "nothing is looked up for a ring");
+
+    let (safari, page, _) = bed("Safari");
+    off(&safari);
+    web(
+        &safari,
+        &[json!({"do": "click", "ref": 1}), json!({"do": "scroll", "dir": "down"}), json!({"do": "done"})],
+    );
+    assert_eq!(steps(&safari), ["Starting", "Clicking", "Scrolling down"]);
+    assert!(!page.log.calls().iter().any(|c| c.starts_with("locate")));
+    assert!(sent(&notes).is_empty() && sent(&safari).is_empty());
+}

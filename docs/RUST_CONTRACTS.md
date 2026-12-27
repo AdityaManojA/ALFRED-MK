@@ -411,6 +411,9 @@ pub struct Core {
     pub meter: Arc<Meter>,
     pub guard: Guard,
     pub tunables: Tunables,
+    /// Up while the box to type in or screen mode is: a driver asks `may_send_input()` right before
+    /// every key, click and turn of the wheel it makes.
+    pub ask_box: AskBox,
 }
 
 /// Started after every install() has run, in order; stopped in reverse order.

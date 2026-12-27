@@ -10,7 +10,7 @@
 - Scheduled jobs: "every day at 8 sum up the news". Alfred asks once before he puts a job on the schedule.
 - Quiet sound effects, off until you turn them on in Settings, Voice and sound.
 - Weather for the whole week, one line for each day.
-- The notes folder is read only: Alfred's file tools refuse to change it.
+- The notes folder is read only: Alfred's file tools refuse to change it. Desktop, Documents and Downloads themselves no longer count as one: choose a folder inside them.
 - Memory page: see, change and delete what Alfred remembers.
 - Permissions page: what macOS allows, with a repair button for each.
 - Alfred points at things on your screen and works in tabs that are already open.

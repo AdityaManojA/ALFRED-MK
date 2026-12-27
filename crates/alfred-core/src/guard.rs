@@ -71,19 +71,25 @@ impl Guard {
         if !(inside(&found, home) || on_volume) || closed.iter().any(|d| inside(&found, d)) {
             bail!("I am not allowed to write there.");
         }
-        if self.notes().is_some_and(|d| inside(&found, &d)) {
+        if self.in_notes(&found) {
             bail!("That is in your notes folder, and I only read there.");
         }
         Ok(found)
+    }
+    pub fn in_notes(&self, path: &Path) -> bool {
+        self.notes().is_some_and(|d| inside(path, &d))
     }
     /// The notes folder as the settings have it now.
     fn notes(&self) -> Option<PathBuf> {
         self.notes_folder(&Config::new(self.paths.config_file(), None).str("notes_folder"))
     }
-    /// The folder in Settings when it exists and may be read; None for "", a file, "/" or the whole home.
+    /// The folder in Settings when it exists and may be read; None for "", a file, "/", the whole home, and
+    /// Desktop, Documents and Downloads as a whole: Alfred saves there, and writes nothing among the notes.
     pub fn notes_folder(&self, saved: &str) -> Option<PathBuf> {
         let found = self.check_read(Some(saved.trim()).filter(|s| !s.is_empty())?).ok()?;
-        let whole = found.parent().is_none() || same(&found, &real(self.paths.user_home()));
+        let home = self.paths.user_home();
+        let whole = found.parent().is_none()
+            || ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))));
         (found.is_dir() && !whole).then_some(found)
     }
     /// What Alfred keeps about the user, also in the folder of another Alfred: never a search result.
@@ -267,7 +273,12 @@ mod tests {
         std::fs::write(home.join("Documents/a.md"), "x").unwrap();
         let at = |p: &str| home.join(p).to_string_lossy().into_owned();
         assert_eq!(g.notes_folder(&at("Documents/Vault")), Some(home.join("Documents/Vault")));
-        for bad in ["", "  ", "/", &at(""), &at("Documents/a.md"), &at("Documents/gone"), &at(".ssh")] {
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        let ours = ["Desktop", "Documents", "Downloads"].map(at);
+        for bad in ["", "  ", "/", &at(""), &at("Documents/a.md"), &at("Documents/gone"), &at(".ssh")]
+            .into_iter()
+            .chain(ours.iter().map(String::as_str))
+        {
             assert_eq!(g.notes_folder(bad), None, "{bad}");
         }
         assert!(g.check_write(&at("Documents/Vault/new.md")).is_ok(), "nothing is chosen yet");

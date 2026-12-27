@@ -149,7 +149,7 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
         }
         let out = beside(ctx, &src, "text", ".txt")?;
         store::atomic_write(&out, format!("{text}\n").as_bytes())?;
-        return Ok(format!("Saved the text of {name} as {}.", name_of(&out)));
+        return Ok(format!("Saved the text of {name} as {}.", saved(&src, &out)));
     }
     let known = PROMPTS.iter().any(|p| p.0 == action);
     let allowed = match kind {
@@ -165,17 +165,27 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
     bail!("I cannot do '{said}' with a {kind} file.")
 }
 
-/// A free "<stem>_<suffix><ext>" beside the source, checked against the path policy.
+/// A free "<stem>_<suffix><ext>" beside the source, checked against the path policy. Of a file in the notes
+/// folder, where nothing is written, on the Desktop.
 fn beside(ctx: &ToolCtx, src: &Path, suffix: &str, ext: &str) -> Res<PathBuf> {
+    let guard = &ctx.core.guard;
+    let notes = guard.in_notes(src);
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     for n in 1..100 {
         let tail = if n == 1 { String::new() } else { format!("_{n}") };
-        let p = src.with_file_name(format!("{stem}_{suffix}{tail}{ext}"));
+        let file = format!("{stem}_{suffix}{tail}{ext}");
+        let p = if notes { guard.resolve("desktop").join(file) } else { src.with_file_name(file) };
         if p.symlink_metadata().is_err() {
-            return ctx.core.guard.check_write(&text_of(&p));
+            return guard.check_write(&text_of(&p));
         }
     }
     bail!("There are too many earlier results beside that file.")
+}
+
+/// The name of a result, and where it is when that is not beside the source.
+fn saved(src: &Path, out: &Path) -> String {
+    let there = if out.parent() == src.parent() { "" } else { " on the Desktop" };
+    name_of(out) + there
 }
 
 /// The source's extension with its dot, as written.
@@ -240,7 +250,7 @@ fn ask(ctx: &ToolCtx, src: &Path, kind: &str, action: &str, instruction: &str, s
     let ext = if whole && kind == "text" { suffix(src) } else { ".txt".into() };
     let out = beside(ctx, src, if action.is_empty() { "result" } else { action }, &ext)?;
     store::atomic_write(&out, format!("{answer}\n").as_bytes())?;
-    let saved = name_of(&out);
+    let saved = saved(src, &out);
     if short {
         return Ok(format!("{answer}\nSaved as {saved}."));
     }
@@ -315,7 +325,7 @@ fn picture(ctx: &ToolCtx, src: &Path, action: &str, a: &Args) -> Res<String> {
         bail!("I could not save that picture.");
     }
     store::atomic_write(&out, bytes.get_ref())?;
-    Ok(format!("Saved {}, {} by {} pixels.", name_of(&out), img.width(), img.height()))
+    Ok(format!("Saved {}, {} by {} pixels.", saved(src, &out), img.width(), img.height()))
 }
 
 fn media(ctx: &ToolCtx, src: &Path, kind: &str, action: &str, a: &Args) -> Res<String> {
@@ -353,16 +363,17 @@ fn media(ctx: &ToolCtx, src: &Path, kind: &str, action: &str, a: &Args) -> Res<S
         }
     };
     argv.push(text_of(&out));
-    ffmpeg_run(ctx.core.proc.as_ref(), argv, &out, &name)
+    ffmpeg_run(ctx.core.proc.as_ref(), argv, src, &out)
 }
 
-pub(crate) fn ffmpeg_run(proc: &dyn Proc, argv: Vec<String>, out: &Path, name: &str) -> Res<String> {
+pub(crate) fn ffmpeg_run(proc: &dyn Proc, argv: Vec<String>, src: &Path, out: &Path) -> Res<String> {
     let result = proc.run(&Cmd::new(argv).timeout(600.0));
     if !result.ok() || !out.exists() {
         if result.code == 124 {
             bail!("ffmpeg timed out on that file.");
         }
-        bail!("ffmpeg could not process {name}.");
+        bail!("ffmpeg could not process {}.", name_of(src));
     }
-    Ok(format!("Saved {} beside the original.", name_of(out)))
+    let place = if out.parent() == src.parent() { " beside the original" } else { "" };
+    Ok(format!("Saved {}{place}.", saved(src, out)))
 }

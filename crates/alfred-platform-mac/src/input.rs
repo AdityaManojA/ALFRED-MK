@@ -200,6 +200,7 @@ impl MacPlatform {
 
     pub(crate) fn post(&self, acts: &[Act]) -> Res<()> {
         self.may_control()?;
+        self.core.may_send_input()?;
         for act in acts {
             if !self.os.post(act) {
                 bail!("I could not control the keyboard or mouse.");
@@ -230,6 +231,7 @@ impl MacPlatform {
 
     pub(crate) fn paste_text(&self, text: &str) -> Res<()> {
         self.may_control()?;
+        self.core.may_send_input()?; // before the clipboard changes
         // Taken before the clipboard is read, or the restore could run in between and the first
         // paste would count as the user's text.
         let earlier = self.paste.pending.lock().take();
@@ -314,6 +316,25 @@ mod tests {
         assert_eq!(wheel(23, false), steps);
         assert_eq!(wheel(-4, true), [Act::Wheel { up: 0, left: -4 }]);
         assert!(wheel(0, false).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_sent_while_the_box_to_type_in_has_the_keyboard() {
+        let r = Rig::new();
+        r.bed.core.ask_box.set(true);
+        for e in [
+            r.p().press("enter"),
+            r.p().hotkey(&["mod", "a"]),
+            r.p().paste_text("x"),
+            r.p().click(1, 1, Button::Left, 1),
+            r.p().scroll(3, false),
+        ] {
+            assert!(e.unwrap_err().say.contains("question box"));
+        }
+        assert!(r.os.posted.lock().is_empty());
+        assert_eq!(r.p().clipboard_get().unwrap(), "mine");
+        r.bed.core.ask_box.set(false);
+        r.p().press("enter").unwrap();
     }
 
     #[test]

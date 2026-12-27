@@ -130,3 +130,17 @@ fn in_the_background_the_permissions_are_not_tested_again() {
         assert!(s.sees(good), "guide: {on_guide}");
     }
 }
+
+#[test]
+fn the_try_step_names_the_shortcuts_that_are_set() {
+    let talk = "Or hold Alt + Space, say hello, and let go.";
+    let screen = "Right Cmd + Down: draw around something on the screen, then ask what it is.";
+    for (combo, shown) in [("", false), ("alt+space", true)] {
+        let mut s = Stage::all();
+        s.bed.core.config.set("global_hotkey", combo.into()).unwrap();
+        s.bed.core.config.set(STEP, 2.into()).unwrap();
+        s.settle();
+        assert_eq!((s.sees(talk), s.ever_saw("say hello")), (shown, shown));
+        assert_eq!(s.sees(screen), cfg!(target_os = "macos"));
+    }
+}

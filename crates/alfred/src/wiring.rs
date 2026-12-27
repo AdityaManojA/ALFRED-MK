@@ -70,6 +70,7 @@ pub fn core_at(paths: Paths, key: Option<String>, proc: Arc<dyn Proc>) -> Arc<Co
         workers: Arc::new(RealWorkers),
         meter: Arc::default(),
         tunables: Tunables::default(),
+        ask_box: Default::default(),
         paths,
         config,
         bus,

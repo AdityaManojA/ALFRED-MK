@@ -411,6 +411,23 @@ mod tests {
     }
 
     #[test]
+    fn the_box_to_type_in_gets_no_key_and_no_click() {
+        let bed = TestBed::with(crate::register);
+        bed.core.ask_box.set(true);
+        for action in ["type", "smart_type", "paste", "hotkey", "press", "clear_field", "click", "scroll"] {
+            let args =
+                json!({"action": action, "text": "x", "keys": "cmd+a", "key": "enter", "x": 5, "y": 6});
+            assert!(say(&bed, args).contains("question box"), "{action}");
+        }
+        for args in [json!({"action": "press_key", "value": "enter"}), json!({"action": "scroll_down"})] {
+            assert!(bed.call("computer_settings", args).contains("question box"));
+        }
+        assert!(bed.platform.called().is_empty());
+        bed.core.ask_box.set(false);
+        assert_eq!(say(&bed, json!({"action": "press", "key": "enter"})), "Pressed enter.");
+    }
+
+    #[test]
     fn a_confirmation_opened_during_the_search_blocks_the_click() {
         struct Slow(ToolCtx);
         impl Vision for Slow {

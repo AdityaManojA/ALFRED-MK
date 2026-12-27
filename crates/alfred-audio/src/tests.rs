@@ -135,6 +135,7 @@ fn rig_with(rate: u32, channels: usize, tune: impl FnOnce(&mut Tunables)) -> Rig
         meter: c.meter.clone(),
         guard: alfred_core::guard::Guard::new(c.paths.clone()),
         tunables,
+        ask_box: Default::default(),
     });
     let list = |names: &[&str]| Mutex::new(names.iter().map(|n| n.to_string()).collect());
     let sound = Arc::new(FakeBackend {

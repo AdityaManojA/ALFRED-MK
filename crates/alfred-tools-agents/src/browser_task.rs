@@ -487,9 +487,6 @@ impl Page<'_> {
     }
     /// Shows what the step will do and, when the place on the screen is certain, where.
     fn announce(&self, verb: &str, step: &Value) -> Res<()> {
-        if !self.point.on() {
-            return Ok(());
-        }
         let mut mark = None;
         let words = match verb {
             "click" | "hover" | "type" | "select" => {
@@ -503,7 +500,7 @@ impl Page<'_> {
                 let what =
                     target(step).ok().filter(|t| verb == "click" || verb == "hover" || t.starts_with('['));
                 // when this fails the step fails too, and says why
-                match what.and_then(|t| self.page.locate(&self.app, &t).ok()) {
+                match what.filter(|_| self.point.on()).and_then(|t| self.page.locate(&self.app, &t).ok()) {
                     Some(spot) => {
                         mark = ring_on(self.ctx, &self.app, &spot, verb == "hover");
                         format!("{doing} {}", if spot.name.is_empty() { &spot.kind } else { &spot.name })

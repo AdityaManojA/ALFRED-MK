@@ -520,6 +520,7 @@ impl<N: Native> AxDriver for Ax<N> {
         let (x, y, w, h) = self.frame(&el).ok_or_else(|| user!("That element has no position on screen."))?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.forward(&owner)?;
+        self.core.may_send_input()?;
         alfred_core::marks::let_through(&self.core);
         if !self.native.click(x, y) {
             bail!("I could not click that element.");
@@ -540,6 +541,9 @@ impl<N: Native> AxDriver for Ax<N> {
                 "That is a password field. Please type the password yourself.",
             ));
         }
+        if submit {
+            self.core.may_send_input()?; // else the text is in, without its Return
+        }
         let said = self.put_text(&el, &owner, text)?;
         if submit {
             self.forward(&owner)?;
@@ -551,6 +555,7 @@ impl<N: Native> AxDriver for Ax<N> {
     fn key(&self, combo: &str) -> Res<String> {
         let (code, flags) = parse_combo(combo)?;
         self.need_trust()?; // macOS drops the key in silence without it
+        self.core.may_send_input()?;
         for down in [true, false] {
             if !self.native.post_key(code, flags, down) {
                 bail!("I could not press {combo}.");

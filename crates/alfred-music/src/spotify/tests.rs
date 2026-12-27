@@ -69,6 +69,7 @@ fn stepped(bed: &TestBed, first: Vec<(&'static str, u16, Value)>) -> Spotify {
         meter: old.meter.clone(),
         guard: alfred_core::guard::Guard::new(old.paths.clone()),
         tunables: Default::default(),
+        ask_box: Default::default(),
     };
     Spotify::new(Arc::new(core), bed.platform.clone())
 }

@@ -18,10 +18,12 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSColor, NSControl, NSControlTextEditingDelegate, NSCursor, NSEvent, NSFocusRingType, NSFont,
     NSGraphicsContext, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWindowDelegate,
+    NSWindowDidResignKeyNotification,
 };
 use objc2_core_graphics::{CGContext, CGLineCap, CGLineJoin};
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
+    NSString,
 };
 
 use super::draw::{Prim, inside};
@@ -241,7 +243,12 @@ impl Ask {
     fn forget(&self) {
         self.core.bus.publish(Event::ScreenCrop { crop: None });
     }
+    /// ALFRED's own keys and clicks wait while anything of this is up.
+    fn tell_core(&self) {
+        self.core.ask_box.set(self.entry.is_some() || !self.papers.is_empty());
+    }
     fn open(&mut self, mtm: MainThreadMarker) {
+        self.core.ask_box.set(true); // before it takes the keyboard
         self.flow = Flow::to(Stage::Draw);
         let screens = crate::mac::screens();
         let at = pointer(&screens);
@@ -328,6 +335,7 @@ impl Ask {
         let on = screens.iter().find(|s| s.contains(beside.center())).or(screens.first());
         let Some(screen) = on.copied() else { return };
         let rect = box_at(beside, screen);
+        self.core.ask_box.set(true); // before it takes the keyboard
         let panel = glazing(mtm, unflip(rect, mtm), false, true);
         let grey = |c: Color32| {
             let [r, g, b, a] = parts(c);
@@ -367,6 +375,7 @@ impl Ask {
             // SAFETY: None is allowed.
             unsafe { entry.field.setDelegate(None) };
             entry.panel.close();
+            self.tell_core();
         }
     }
     fn close(&mut self) {
@@ -374,6 +383,7 @@ impl Ask {
         for (_, panel, _) in self.papers.drain(..) {
             panel.close();
         }
+        self.tell_core();
         self.line.clear();
         if std::mem::take(&mut self.flow).stage != Stage::Off {
             self.forget();
@@ -548,6 +558,7 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     core.bus.publish(Event::ShortcutPressed { which: Shortcut::Screen });
     pump(&app, 0.4);
     check("the shortcut opens screen mode", stage().is_some_and(|s| s.0 == Stage::Draw && s.2 > 0));
+    check("no key or click of ALFRED goes out meanwhile", core.ask_box.closed().is_err());
     for (i, p) in line.iter().enumerate() {
         with(|a, _| if i == 0 { a.begin(*p) } else { a.extend(*p) });
         pump(&app, 0.02);
@@ -596,9 +607,25 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
         "the box to type in keeps a draft",
         (empty.as_deref(), closed, text().as_deref()) == (Some(""), None, Some("What")),
     );
+    // What AppKit posts on a click elsewhere: the rehearsal itself never has the keyboard.
+    if let Some(panel) = with(|a, _| a.entry.as_ref().map(|e| e.panel.clone())).flatten() {
+        // SAFETY: a notification about a window, with that window.
+        unsafe {
+            let centre = NSNotificationCenter::defaultCenter();
+            centre.postNotificationName_object(NSWindowDidResignKeyNotification, Some(&panel));
+        }
+    }
+    pump(&app, 0.1);
+    check("a click elsewhere closes the box", text().is_none());
     kind();
     pump(&app, 0.1);
-    check("everything is gone at the end", stage() == Some((Stage::Off, false, 0)));
+    check("and keeps the draft", text().as_deref() == Some("What"));
+    kind();
+    pump(&app, 0.1);
+    check(
+        "everything is gone at the end",
+        stage() == Some((Stage::Off, false, 0)) && core.ask_box.closed().is_ok(),
+    );
     Ok((crop, said))
 }
 

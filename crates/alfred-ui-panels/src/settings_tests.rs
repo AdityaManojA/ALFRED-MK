@@ -415,6 +415,7 @@ fn core_with(
         meter: c.meter.clone(),
         guard: c.guard.clone(),
         tunables: c.tunables.clone(),
+        ask_box: Default::default(),
     })
 }
 
@@ -526,7 +527,10 @@ fn the_notes_folder_is_picked_and_cleared() {
         turn(&mut s, "Choose notes folder");
         s.press("Choose notes folder");
         s.settle();
-        (core.config.str("notes_folder"), s.sees("Alfred cannot use that folder for notes."))
+        (
+            core.config.str("notes_folder"),
+            s.sees("Alfred cannot use that folder for notes. Choose one inside Documents, for example."),
+        )
     };
     let path = vault.to_string_lossy().into_owned();
     assert_eq!(

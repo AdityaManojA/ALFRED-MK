@@ -286,13 +286,13 @@ impl<'a> Pointing<'a> {
     /// Says what comes next and points at it; then waits until the eye is there. Without a mark
     /// nothing waits. An error when the job was cancelled meanwhile: the step must not happen.
     pub fn show(&self, words: &str, mark: Option<Mark>) -> Res<()> {
+        if let Some(job) = &self.job {
+            job.step(&plain_line(words, CAPTION)); // the capsule shows it without the marks too
+        }
         if !self.on() {
             return Ok(());
         }
         self.used.set(true);
-        if let Some(job) = &self.job {
-            job.step(&plain_line(words, CAPTION));
-        }
         put(self.ctx, "task/caption", caption(words), 20.0);
         let Some(mark) = mark else {
             clear(self.ctx, "task/ring");

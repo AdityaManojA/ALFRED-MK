@@ -221,6 +221,8 @@ fn press_sends_a_code_or_one_typed_key() {
     bed.proc.on(OSA, STUCK);
     assert_eq!(page.press("Safari", "Escape").unwrap(), "Pressed Escape");
     assert_eq!(bed.proc.argvs().len(), 11);
+    bed.core.ask_box.set(true);
+    assert!(say(page.press("Safari", "Enter")).contains("question box"));
 }
 
 #[test]

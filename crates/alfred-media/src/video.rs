@@ -341,6 +341,7 @@ mod tests {
             meter: c.meter.clone(),
             guard: alfred_core::guard::Guard::new(c.paths.clone()),
             tunables: Default::default(),
+            ask_box: Default::default(),
         })
     }
 

@@ -494,6 +494,7 @@ mod tests {
             meter: c.meter.clone(),
             guard: c.guard.clone(),
             tunables: alfred_core::Tunables::default(),
+            ask_box: Default::default(),
         };
         ToolCtx { core: Arc::new(core), ..bed.ctx() }
     }

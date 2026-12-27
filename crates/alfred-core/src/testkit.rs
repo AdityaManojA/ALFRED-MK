@@ -204,6 +204,8 @@ pub struct FakePlatform {
     pub ax: Mutex<Option<Arc<dyn AxDriver>>>,
     /// What permissions() answers.
     pub grants: Mutex<Vec<(Perm, Grant)>>,
+    /// The one of the core: no key and no click goes out while it is up.
+    pub ask_box: crate::AskBox,
     front_fns: Arc<Mutex<Vec<FrontFn>>>,
 }
 impl Default for FakePlatform {
@@ -221,6 +223,7 @@ impl Default for FakePlatform {
             page: Mutex::default(),
             ax: Mutex::default(),
             grants: Mutex::default(),
+            ask_box: Default::default(),
             front_fns: Arc::default(),
         }
     }
@@ -229,6 +232,10 @@ impl FakePlatform {
     fn did(&self, what: String) -> Res<()> {
         self.calls.lock().push(what);
         self.fail.lock().clone().map_or(Ok(()), Err)
+    }
+    fn sent(&self, what: String) -> Res<()> {
+        self.ask_box.closed()?;
+        self.did(what)
     }
     pub fn called(&self) -> Vec<String> {
         self.calls.lock().clone()
@@ -323,22 +330,22 @@ impl Platform for FakePlatform {
         self.did("clipboard_set".into())
     }
     fn paste_text(&self, text: &str) -> Res<()> {
-        self.did(format!("paste_text {text}"))
+        self.sent(format!("paste_text {text}"))
     }
     fn hotkey(&self, keys: &[&str]) -> Res<()> {
-        self.did(format!("hotkey {}", keys.join("+")))
+        self.sent(format!("hotkey {}", keys.join("+")))
     }
     fn press(&self, key: &str) -> Res<()> {
-        self.did(format!("press {key}"))
+        self.sent(format!("press {key}"))
     }
     fn click(&self, x: i32, y: i32, b: Button, n: u8) -> Res<()> {
-        self.did(format!("click {x} {y} {b:?} {n}"))
+        self.sent(format!("click {x} {y} {b:?} {n}"))
     }
     fn move_mouse(&self, x: i32, y: i32) -> Res<()> {
         self.did(format!("move_mouse {x} {y}"))
     }
     fn scroll(&self, n: i32, h: bool) -> Res<()> {
-        self.did(format!("scroll {n} {h}"))
+        self.sent(format!("scroll {n} {h}"))
     }
     fn power(&self, a: Power) -> Res<()> {
         self.did(format!("power {a:?}"))
@@ -542,6 +549,7 @@ impl TestBed {
         let (bus, events) = (Bus::new(), Arc::new(Mutex::new(vec![])));
         let log = events.clone();
         bus.subscribe(EventKind::ALL, Arc::new(move |e| log.lock().push(e.clone()))).forever();
+        let ask_box = crate::AskBox::default();
         let core = Arc::new(Core {
             config: Arc::new(Config::new(paths.config_file(), None)),
             store: Arc::new(Store::new(paths.clone())),
@@ -556,6 +564,7 @@ impl TestBed {
             cache: Cache::new(time.clone()),
             meter: Arc::default(),
             tunables: Tunables::default(),
+            ask_box: ask_box.clone(),
         });
         let (session, llm) = (Arc::new(FakeSession::default()), Arc::new(FakeLlm::default()));
         let services = Arc::new(Services::default());
@@ -577,7 +586,7 @@ impl TestBed {
             time,
             net,
             proc,
-            platform: Arc::default(),
+            platform: Arc::new(FakePlatform { ask_box, ..FakePlatform::default() }),
             session,
             llm,
             events,

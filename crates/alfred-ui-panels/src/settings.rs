@@ -552,7 +552,10 @@ impl SettingsSheet {
         let (guard, tx, ctx) = (self.core.guard.clone(), self.done.0.clone(), self.ctx.clone());
         let picked = move |folder: Option<PathBuf>| {
             let answer = folder.map(|f| {
-                guard.notes_folder(&f.to_string_lossy()).ok_or("Alfred cannot use that folder for notes.")
+                let folder = guard.notes_folder(&f.to_string_lossy());
+                folder.ok_or(
+                    "Alfred cannot use that folder for notes. Choose one inside Documents, for example.",
+                )
             });
             let _ = tx.send(Done::Notes(answer));
             ctx.request_repaint();

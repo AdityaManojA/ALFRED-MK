@@ -275,6 +275,23 @@ fn press_falls_back_to_a_click() {
 }
 
 #[test]
+fn no_key_and_no_click_while_the_box_to_type_in_is_open() {
+    let place = vec![("AXPosition", Val::Point(10.0, 20.0)), ("AXSize", Val::Size(30.0, 11.0))];
+    let (bed, ax, did) = plain(node(vec![]));
+    *ax.refs.lock() = vec![refusing(place, &["AXPress"]), node(vec![]), refusing(vec![], &["AXValue"])];
+    bed.core.ask_box.set(true);
+    let refused = [ax.key("return"), ax.press(1), ax.set_text(2, "x", true), ax.set_text(3, "x", false)];
+    for e in refused {
+        assert!(say(e).contains("question box"));
+    }
+    assert!(
+        bed.proc.argvs().is_empty()
+            && !did.lock().iter().any(|d| d.starts_with("key") || d.starts_with("click"))
+    );
+    assert_eq!(ax.set_text(2, "x", false).unwrap(), UNREAD, "that needs no keyboard");
+}
+
+#[test]
 fn text_is_set_directly_or_typed() {
     const HOSTILE: &str = r#"x"; do shell script "rm -rf ~"; ""#;
     let (bed, ax, did) = plain(node(vec![]));

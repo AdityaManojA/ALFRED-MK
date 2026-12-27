@@ -31,7 +31,7 @@ pub mod tool;
 pub mod tunables;
 pub mod ui;
 
-pub use boot::{Boot, Core, Lifecycle};
+pub use boot::{AskBox, Boot, Core, Lifecycle};
 pub use bus::{Bus, Event, EventKind, Meter, State};
 pub use error::{AlfredError, ErrorKind, Res};
 pub use serde_json::{Map, Value, json};

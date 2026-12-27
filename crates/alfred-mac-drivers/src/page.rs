@@ -278,6 +278,7 @@ impl Page {
         tell(&*self.core.proc, app, body, argv, timeout)
     }
     fn stroke(&self, app: &str, keys: &str, argv: &[&str]) -> Res<()> {
+        self.core.may_send_input()?;
         stroke(&*self.core.proc, app, keys, argv)
     }
     /// Runs `code` in the front tab of `app`; what it returns, as text. Opens nothing: without a
@@ -413,6 +414,7 @@ impl Page {
             count("has")
         );
         let argv: Vec<&str> = url.into_iter().collect();
+        self.core.may_send_input()?;
         match self.tell(app, &body, &argv, 15.0)?.as_str() {
             "none" => bail!("No window is open in {app}."),
             "moved" => bail!("Something else came to the front, so I closed nothing."),

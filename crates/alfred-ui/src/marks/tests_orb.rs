@@ -1,7 +1,7 @@
 use alfred_core::bus::{Event, Role, State};
 use alfred_core::job::JobEnd;
 use alfred_core::marks::{Body, Mark, MarkOp};
-use egui::{Pos2, Rect, pos2, vec2};
+use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::cards::Button;
 use super::draw::Prim;
@@ -420,16 +420,36 @@ fn nothing_new_opens_the_other_bubble() {
 
 #[test]
 fn the_orb_keeps_off_the_box_to_type_in() {
-    let mut c = Companion::default();
-    c.event(&Event::StateChanged { state: State::Listening }, 0.0, &measure);
-    let pointer = pos2(800.0, 500.0);
-    let below = Rect::from_min_size(pos2(800.0, 512.0), vec2(360.0, 36.0));
-    c.step(0.0, pointer, &[SCREEN], true);
-    assert!(below.contains(c.at), "without a box it is below the pointer");
-    c.avoid = Some(below);
-    c.event(&said(Role::User, "what is this", false), 0.1, &measure);
-    for i in 0..60 {
-        c.step(0.1 + f64::from(i) / 60.0, pointer, &[SCREEN], true);
+    // Beside the pointer as box_at() puts it: below, and at the very bottom above.
+    for (y, top) in [
+        (20.0, 32.0),
+        (60.0, 72.0),
+        (100.0, 112.0),
+        (200.0, 212.0),
+        (500.0, 512.0),
+        (1000.0, 1012.0),
+        (1100.0, 1052.0),
+    ] {
+        for x in [100.0, 800.0, 1690.0] {
+            let mut c = Companion::default();
+            c.event(&state(State::Listening), 0.0, &measure);
+            let (pointer, size) = (pos2(x, y), vec2(360.0, 36.0));
+            let typing = Rect::from_min_size(pos2(x.min(SCREEN.max.x - size.x), top), size);
+            c.step(0.0, pointer, &[SCREEN], true);
+            c.avoid = Some(typing);
+            c.event(&said(Role::User, "what is this", false), 0.1, &measure);
+            for i in 0..90 {
+                c.step(0.1 + f64::from(i) / 60.0, pointer, &[SCREEN], true);
+            }
+            let orb = Rect::from_center_size(c.at, Vec2::splat(2.0 * c.radius.unwrap()));
+            let bubble = c.bubble_box().unwrap();
+            assert!(!orb.intersects(typing) && !bubble.intersects(typing), "{x} {y}: {orb:?} {bubble:?}");
+            assert!(SCREEN.expand(12.0).contains_rect(orb.union(bubble)), "{x} {y}: {orb:?} {bubble:?}");
+            c.avoid = None; // the box is closed
+            for i in 0..90 {
+                c.step(2.0 + f64::from(i) / 60.0, pointer, &[SCREEN], true);
+            }
+            assert!(c.at.distance(pointer) < 45.0, "{x} {y}: it comes back");
+        }
     }
-    assert!(c.up && !c.bubble_box().unwrap().intersects(below) && c.at.y < pointer.y, "{:?}", c.at);
 }

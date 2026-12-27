@@ -177,6 +177,7 @@ impl<N: Native> Ax<N> {
                 bail!("I could not put the cursor in that field."); // keys would land somewhere else
             }
             self.forward(owner)?;
+            self.core.may_send_input()?;
             // the field refuses it: type it (argv, never part of the script)
             let script =
                 "on run argv\ntell application \"System Events\" to keystroke (item 1 of argv)\nend run";

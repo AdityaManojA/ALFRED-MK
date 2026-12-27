@@ -156,7 +156,7 @@ pub(crate) struct Task {
     pub talk_held: bool,
     /// This conversation, for the summary, and whether a line stays out of it.
     pub lines: Vec<(String, bool)>,
-    /// The user's typed words about the screen and the reply to them are not for the memory.
+    /// The user's question about the screen, typed or spoken, and the reply to it are not for the memory.
     pub private: bool,
     /// That reply is over: what the user says next is not private.
     pub private_over: bool,
