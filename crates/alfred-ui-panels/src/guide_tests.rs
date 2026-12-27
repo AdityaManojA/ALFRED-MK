@@ -90,6 +90,59 @@ fn what_is_set_already_can_be_passed_and_a_pasted_key_is_not_lost() {
 }
 
 #[test]
+fn a_refused_key_never_replaces_the_one_that_works() {
+    let mut s = Stage::all();
+    let core = s.bed.core.clone();
+    core.config.set("gemini_api_key", crate::stage::OLD_KEY.into()).unwrap();
+    core.config.set(STEP, KEY.into()).unwrap();
+    s.settle();
+    *s.bed.llm.key.lock() = Some(alfred_core::services::KeyCheck::Wrong);
+    s.press_focus("Gemini API key");
+    s.frame(vec![Input::Paste(NEW_KEY.into())]);
+    press(&mut s, "Check");
+    press(&mut s, "Continue");
+    assert!(s.sees("What Alfred may do") && core.config.api_key() == crate::stage::OLD_KEY);
+    assert!(s.bed.seen(EventKind::ApiKeySaved).is_empty());
+
+    // Another text is another key.
+    press(&mut s, "Back");
+    s.press_focus("Gemini API key");
+    s.frame(vec![Input::Paste("a-mistyped-key".into())]);
+    press(&mut s, "Check");
+    s.press_focus("Gemini API key");
+    s.erase();
+    s.frame(vec![Input::Paste(NEW_KEY.into())]);
+    press(&mut s, "Continue");
+    assert!(core.config.api_key() == NEW_KEY && s.sees("Key saved."));
+}
+
+#[test]
+fn a_folder_set_in_settings_counts_when_the_guide_comes_back() {
+    let mut s = Stage::all();
+    let core = s.bed.core.clone();
+    core.config.set(STEP, FOLDERS.into()).unwrap();
+    s.settle();
+    assert!(s.disabled("Continue"));
+    publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
+    assert!(!s.overlays[GUIDE].visible());
+    core.config.update(core.guard.create_notes(core.paths.user_home()).unwrap()).unwrap();
+    s.escape();
+    s.settle();
+    assert!(s.overlays[GUIDE].visible() && !s.disabled("Continue") && !s.sees("Not chosen yet."));
+
+    // A chosen folder that is gone is named, although another one stands in for it.
+    let work = core.guard.areas()[0].path.with_file_name("Work");
+    std::fs::create_dir(&work).unwrap();
+    core.config.set("notes_projects", work.to_string_lossy().into()).unwrap();
+    std::fs::remove_dir(&work).unwrap();
+    publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
+    assert!(s.sees(crate::folders::REPLACED));
+    s.escape();
+    s.settle();
+    assert!(s.disabled("Continue") && s.sees(crate::folders::REPLACED));
+}
+
+#[test]
 fn the_permissions_step_has_a_row_for_every_permission() {
     let mut s = Stage::all();
     *s.bed.platform.grants.lock() = Perm::ALL.map(|p| (p, Grant::Denied)).into();

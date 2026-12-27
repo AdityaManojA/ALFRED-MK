@@ -4647,12 +4647,14 @@ ignored; an array without `items` in the spec file must be `strings(..)`.
 each permission of `Platform::permissions`, each `Done`, `Skipped`, `ToDo` or `Unknown` (automation of a closed
 app). `setup::left` counts `Skipped` and `ToDo`. It looks on the disk, so it runs on a worker.
 
-- Folders are done when the notes folder is there and no area that was created or chosen is gone. An area that
-  nobody chose may be missing.
+- Folders are done when the notes folder is there and no area that was created or chosen is gone, even
+  when `Guard::areas` shows the folder with the usual name instead (`setup::area_ready`). An area that nobody
+  chose may be missing.
 - `setup::skip` keeps the names of skipped steps in the setting `setup_skipped`; a step that is done later
   counts as done.
 - Every test of the permissions by a panel publishes `PermissionsTested`; the window counts again then, and
   when the key or a folder setting changes. It shows "Setup: 2 things left" in the footer.
+- The guide never saves a key that Google refused over the saved one, and saves nothing while a check runs.
 - While the guide is under way or about to start, `NeedsSetup{missing_key}` does not open the key panel.
 
 ### 10.5 Third-party crates

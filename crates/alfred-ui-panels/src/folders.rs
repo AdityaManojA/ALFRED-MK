@@ -12,6 +12,9 @@ use egui::{Align, Button, Context, Label, Layout, RichText, Ui};
 use crate::guide_art::{FOUND, pixels};
 use crate::{dim, wait_for};
 
+pub(crate) const REPLACED: &str =
+    "The folder you chose is gone. Alfred reads this one until you choose again.";
+
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 /// Shows a folder dialog with a title, starting at a path, and hands over the answer later, on any thread.
 pub(crate) type PickFolder = Rc<dyn Fn(&Core, &str, PathBuf, Picked)>;
@@ -31,6 +34,8 @@ struct Seen {
     found: bool,
     ready: bool,
     areas: Vec<AreaFolder>,
+    /// The areas whose chosen folder is gone, so that the one with the usual name stands in.
+    replaced: Vec<Area>,
     skills: PathBuf,
     skills_found: bool,
 }
@@ -81,8 +86,11 @@ impl Folders {
                 let (root, skills) = (core.config.str("notes_folder"), skills::folder(&core.paths));
                 let found = core.guard.notes_folder(&root).is_some();
                 let (areas, ready) = (core.guard.areas(), setup::folders_ready(&core));
+                let lost = areas.iter().filter(|a| a.found && !setup::area_ready(&core, a));
+                let replaced = lost.map(|a| a.area).collect();
                 let skills_found = skills.is_dir();
-                let _ = tx.send(Done::Seen(Seen { root, found, ready, areas, skills, skills_found }));
+                let _ =
+                    tx.send(Done::Seen(Seen { root, found, ready, areas, replaced, skills, skills_found }));
                 ctx.request_repaint();
             };
             self.core.workers.spawn("notes-areas", Box::new(read));
@@ -204,6 +212,9 @@ impl Folders {
             let buttons = [Some(!self.busy), Some(!self.busy && !folder.found)];
             let [choose, create] = row(ui, folder.area.name(), folder.found, buttons);
             line(ui, purpose(&folder));
+            if self.seen.replaced.contains(&folder.area) {
+                line(ui, REPLACED);
+            }
             line(ui, &folder.path.to_string_lossy());
             if choose {
                 self.choose_area(folder.area);

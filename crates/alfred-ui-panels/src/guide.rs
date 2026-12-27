@@ -240,8 +240,8 @@ impl Guide {
     }
     /// The button on the right.
     fn next_step(&mut self, ctx: &Context) {
-        if self.step == KEY && self.met() && !self.key.is_empty() {
-            // Pasted and not saved yet: it is not thrown away.
+        if self.step == KEY && self.met() && !self.key.is_empty() && !self.key.is_refused() {
+            // Pasted and not saved yet: it is not thrown away. One that Google refused never replaces the old one.
             self.note = self.key.save(ctx);
             return;
         }
@@ -444,7 +444,10 @@ impl Overlay for Guide {
             }
         }
         let others = ["settings", "setup", "permissions", "memory"];
-        self.aside = others.iter().any(|name| is_open(ctx, Order::Middle, name));
+        let aside = others.iter().any(|name| is_open(ctx, Order::Middle, name));
+        if std::mem::replace(&mut self.aside, aside) && !aside {
+            self.folders.refresh(); // Settings can change them too
+        }
         self.covered = question_open(ctx);
         self.allow.logic(ctx, self.visible() && self.step == ALLOW && !self.leaving);
         let said = [self.folders.logic(ctx), self.key.logic(ctx).map(|done| done.1)];

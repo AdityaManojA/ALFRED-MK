@@ -17,6 +17,7 @@ const FREE_KEY: &str = "https://aistudio.google.com/apikey";
 const PRIVACY: &str = "The key stays in a file on this Mac. While Alfred is awake, what you say and type goes to Google \
                        Gemini, and so do pictures of your screen or camera when a request needs them. The wake word is \
                        heard on this Mac only.";
+const ASKING: &str = "Asking Google.";
 const NOT_SAVED: &str = "I could not save the key. Check that the config folder can be written.";
 
 /// A password field that always starts empty: a stored key is never put on screen or logged.
@@ -26,10 +27,16 @@ pub(crate) struct KeyField {
     text: String,
     saving: bool,
     checking: bool,
+    /// Google does not accept what is in the field.
+    refused: bool,
     /// The widget's undo history still holds the key.
     wiped: bool,
-    /// Whether the key was saved, and what to say.
-    done: (mpsc::Sender<(bool, &'static str)>, mpsc::Receiver<(bool, &'static str)>),
+    done: (mpsc::Sender<KeyDone>, mpsc::Receiver<KeyDone>),
+}
+struct KeyDone {
+    saved: bool,
+    refused: bool,
+    note: &'static str,
 }
 impl KeyField {
     pub fn new(core: &Arc<Core>, id: &str) -> Self {
@@ -40,6 +47,7 @@ impl KeyField {
             text: String::new(),
             saving: false,
             checking: false,
+            refused: false,
             wiped: false,
             done: mpsc::channel(),
         }
@@ -47,20 +55,20 @@ impl KeyField {
     /// Some((saved, what to say)) once, when a save or a check has finished.
     pub fn logic(&mut self, ctx: &Context) -> Option<(bool, &'static str)> {
         let done = self.done.1.try_iter().last();
-        if let Some((saved, _)) = done {
-            (self.saving, self.checking) = (false, false);
-            if saved {
+        if let Some(done) = &done {
+            (self.saving, self.checking, self.refused) = (false, false, done.refused);
+            if done.saved {
                 self.wipe();
             }
         }
         if std::mem::take(&mut self.wiped) {
             TextEditState::default().store(ctx, self.id);
         }
-        done
+        done.map(|d| (d.saved, d.note))
     }
     pub fn wipe(&mut self) {
         self.text.clear();
-        self.wiped = true;
+        (self.wiped, self.refused) = (true, false);
     }
     pub fn focus(&self, ctx: &Context) {
         ctx.memory_mut(|m| m.request_focus(self.id));
@@ -74,10 +82,14 @@ impl KeyField {
             .desired_width(f32::INFINITY)
             .align(egui::Align2::LEFT_CENTER);
         let response = ui.add_enabled(!self.saving && !self.checking, field);
+        self.refused &= !response.changed();
         response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
     }
     /// Saves on a worker and tells the backend. Returns what to say now.
     pub fn save(&mut self, ctx: &Context) -> &'static str {
+        if self.checking {
+            return ASKING; // a key that is right is saved after it
+        }
         let Some(key) = self.typed() else {
             self.focus(ctx);
             return BAD_KEY;
@@ -87,7 +99,8 @@ impl KeyField {
             let (core, tx, ctx) = (self.core.clone(), self.done.0.clone(), ctx.clone());
             let job = move || {
                 let saved = store(&core, key);
-                let _ = tx.send((saved, if saved { "Key saved." } else { NOT_SAVED }));
+                let note = if saved { "Key saved." } else { NOT_SAVED };
+                let _ = tx.send(KeyDone { saved, refused: false, note });
                 ctx.request_repaint();
             };
             self.core.workers.spawn("save-key", Box::new(job));
@@ -101,6 +114,9 @@ impl KeyField {
     }
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
+    }
+    pub fn is_refused(&self) -> bool {
+        self.refused
     }
     /// Asks Google once about the key in the field, else about the saved one. One in the field that is
     /// right is saved. Returns what to say now.
@@ -135,11 +151,11 @@ impl KeyField {
                 }
                 (KeyCheck::NoAnswer, _) => "Google gave no answer about this key. Try again in a minute.",
             };
-            let _ = tx.send((saved == Some(true), note));
+            let _ = tx.send(KeyDone { saved: saved == Some(true), refused: found == KeyCheck::Wrong, note });
             ctx.request_repaint();
         };
         self.core.workers.spawn("check-key", Box::new(job));
-        "Asking Google."
+        ASKING
     }
     /// The field with all that belongs to it: a step of the guide and the page Gemini key. Returns what to
     /// say now.
@@ -332,6 +348,15 @@ mod tests {
         needed(&mut s, "missing_key");
         assert_eq!(s.value("Gemini API key"), "");
         assert!(!s.ever_saw(OLD_KEY) && !s.ever_saw(NEW_KEY));
+    }
+
+    #[test]
+    fn nothing_is_saved_while_google_is_asked() {
+        let bed = alfred_core::testkit::TestBed::new();
+        let mut field = KeyField::new(&bed.core, "test key");
+        (field.text, field.checking) = (NEW_KEY.into(), true);
+        assert_eq!(field.save(&Context::default()), ASKING);
+        assert!(bed.core.config.api_key().is_empty() && !field.saving);
     }
 
     #[test]

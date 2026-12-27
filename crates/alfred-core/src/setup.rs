@@ -1,5 +1,6 @@
 //! What is set up and what is not: the one answer for the guide, the Setup page and the line in the window.
 use crate::config::Config;
+use crate::guard::AreaFolder;
 use crate::platform::{Grant, Perm};
 use crate::{Core, Res, Value};
 
@@ -72,7 +73,13 @@ pub fn left(steps: &[(Step, Progress)]) -> usize {
 /// missing: a folder that was there before need not have all four.
 pub fn folders_ready(core: &Core) -> bool {
     let areas = core.guard.areas();
-    !areas.is_empty() && areas.iter().all(|a| a.found || core.config.str(a.area.setting()).is_empty())
+    !areas.is_empty() && areas.iter().all(|a| area_ready(core, a))
+}
+/// Nobody chose a folder for it, or the chosen one is there. `Guard::areas` shows the folder with the usual
+/// name for one that is gone, so `found` does not tell.
+pub fn area_ready(core: &Core, area: &AreaFolder) -> bool {
+    let saved = core.config.str(area.area.setting());
+    saved.is_empty() || core.guard.notes_folder(&saved).as_ref() == Some(&area.path)
 }
 
 /// There is a key. Whether Google takes it, only a call can tell.
@@ -143,7 +150,19 @@ mod tests {
         assert_eq!(states(&bed, &[]), [ToDo, Done], "the user had made it");
         bed.core.config.set("notes_projects", "".into()).unwrap();
         assert_eq!(states(&bed, &[]), [Done, Done], "nobody asked for it");
-        std::fs::remove_dir_all(areas[0].path.parent().unwrap()).unwrap();
+
+        // another one is chosen, and the one with the usual name would stand in for it
+        let root = areas[0].path.parent().unwrap();
+        for name in ["projects", "Work"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let work = root.join("Work");
+        bed.core.config.set("notes_projects", work.to_string_lossy().into()).unwrap();
+        assert_eq!(states(&bed, &[]), [Done, Done]);
+        std::fs::remove_dir(&work).unwrap();
+        assert!(bed.core.guard.areas()[Area::Projects as usize].found);
+        assert_eq!(states(&bed, &[]), [ToDo, Done]);
+        std::fs::remove_dir_all(root).unwrap();
         assert_eq!(states(&bed, &[]), [ToDo, Done]);
     }
 
