@@ -46,6 +46,8 @@ const GLOW: f64 = 7.5;
 thread_local! {
     /// Main thread only. Never borrowed while AppKit may call back into it.
     static GLASS: RefCell<Option<Glass>> = const { RefCell::new(None) };
+    /// This process was the active app during `pump`.
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Listens until dropped.
@@ -502,8 +504,8 @@ define_class!(
             let (at, r) = (event.locationInWindow(), self.ivars().0.get());
             let at = pos2(r.min.x + at.x as f32, r.max.y - at.y as f32);
             // Told after the borrow: whoever hears it may publish.
-            if let Some((bus, stop)) = with(|g, _| Some((g.core.bus.clone(), g.stop_job(at)?))).flatten() {
-                bus.publish(stop);
+            if let Some((bus, event)) = with(|g, _| (g.core.bus.clone(), g.press_job(at))) {
+                event.into_iter().for_each(|e| bus.publish(e));
                 DispatchQueue::main().exec_async(tick);
             }
         }
@@ -563,7 +565,9 @@ pub(super) fn pump(app: &NSApplication, secs: f64) {
         app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&end), mode, true)
     {
         app.sendEvent(&e);
+        ACTIVE.set(ACTIVE.get() || app.isActive());
     }
+    ACTIVE.set(ACTIVE.get() || app.isActive());
 }
 
 /// Shows the marks that `job` makes on a worker thread; they stay for `hold` seconds after it, or as long
@@ -590,8 +594,6 @@ pub(crate) fn during(core: &Arc<Core>, hold: f64, job: Box<dyn FnOnce() + Send>)
 pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
     let app = bare_app(mtm);
-    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
-    let before = front();
     let _host = Host::start(core, true).ok_or_else(unavailable)?;
 
     let screen = crate::mac::screens().first().copied().unwrap_or(Rect::ZERO);
@@ -608,7 +610,7 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let mut check = |name: &str, ok: bool| said += &format!("{} {name}\n", if ok { "PASS" } else { "FAIL" });
     if std::env::var_os("ALFRED_DEMO").is_some_and(|v| v == "orb") {
         demo_orb(core, &app, &under, &mut check); // 20 s of the user's screen, not 50
-        check("the app in front did not change", front() == before);
+        check("ALFRED never became the app in front", !ACTIVE.get());
         return Ok(said);
     }
     let actor = core.clone();
@@ -642,7 +644,7 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     );
     demo_cards(core, &app, &under, &mut check);
     demo_orb(core, &app, &under, &mut check);
-    check("the app in front did not change", front() == before);
+    check("ALFRED never became the app in front", !ACTIVE.get());
     Ok(said)
 }
 

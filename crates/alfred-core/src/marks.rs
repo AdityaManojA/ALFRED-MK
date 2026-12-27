@@ -245,11 +245,14 @@ impl<'a> Pointing<'a> {
         Self { ctx, used: Cell::new(false), job: None }
     }
     /// Of a job of many steps: its panel shows the same words.
-    pub fn job(ctx: &'a ToolCtx, name: &'a str) -> Self {
-        Self { ctx, used: Cell::new(false), job: Some(Working::steps(ctx, name)) }
+    pub fn job(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self {
+        Self { ctx, used: Cell::new(false), job: Some(Working::steps(ctx, name, goal)) }
     }
     pub fn ends(&self, end: JobEnd) {
         self.job.iter().for_each(|j| j.ends(end));
+    }
+    pub fn told(&self, answer: &Res<String>) {
+        self.job.iter().for_each(|j| j.told(answer));
     }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool {

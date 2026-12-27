@@ -79,9 +79,12 @@ impl Glass {
         let next = self.jobs.next(now);
         let screen = self.screens.first().copied().unwrap_or(Rect::ZERO);
         // Not over the buttons of a question.
-        let place = self.jobs.place(screen, &self.scene.pointed(now)).filter(|_| self.on && !self.asking);
-        self.scene.panel = place;
-        let Some(at) = place else {
+        if !self.on || self.asking {
+            self.scene.panel = None;
+        } else {
+            self.jobs.settle(&mut self.scene, screen, now);
+        }
+        let Some(at) = self.scene.panel else {
             close(&mut self.jobs_panel);
             return next.filter(|_| self.on && !self.asking);
         };
@@ -93,9 +96,8 @@ impl Glass {
         next.into_iter().chain(shut).min_by(f64::total_cmp)
     }
     /// A click on the job panel, in points of the desktop.
-    pub(super) fn stop_job(&mut self, at: Pos2) -> Option<Event> {
-        let id = self.jobs.press(self.scene.panel?, at)?;
-        Some(Event::StopJob { id })
+    pub(super) fn press_job(&mut self, at: Pos2) -> Option<Event> {
+        self.jobs.press(self.scene.panel?, at, self.core.clock.mono())
     }
     pub(super) fn close_small(&mut self) {
         close(&mut self.orb_panel);

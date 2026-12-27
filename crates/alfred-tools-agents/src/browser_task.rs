@@ -268,7 +268,7 @@ fn yes(step: &Value, key: &str) -> bool {
 
 struct Page<'a> {
     ctx: &'a ToolCtx,
-    point: Pointing<'a>,
+    point: &'a Pointing<'a>,
     page: &'a dyn PageDriver,
     app: String,
     /// The parts of the page text that were read, from the first.
@@ -404,9 +404,23 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let Some(page) = ctx.platform.page() else {
         return Ok("Multi-step browser tasks work on the Mac only so far.".into());
     };
+    let goal = args.str("goal");
+    // From here on it shows: opening a browser can be slow, or fail.
+    let point = Pointing::job(ctx, "browser_task", &goal);
+    let said = in_browser(args, ctx, page.as_ref(), &goal, &point);
+    point.told(&said);
+    said
+}
+fn in_browser(
+    args: &Args,
+    ctx: &ToolCtx,
+    page: &dyn PageDriver,
+    goal: &str,
+    point: &Pointing,
+) -> Res<String> {
     ctx.services.llm.need()?; // before a tab is opened for nothing
     let (named, tab) = (args.str("browser"), args.str("tab"));
-    let app = if tab.is_empty() { page.pick_browser(&named)? } else { pick(page.as_ref(), ctx, &named)? };
+    let app = if tab.is_empty() { page.pick_browser(&named)? } else { pick(page, ctx, &named)? };
     let mut done = vec![];
     match tab.to_lowercase().as_str() {
         // the job gets its own tab; the user's tabs stay as they were
@@ -419,8 +433,7 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         _ => done.push(format!("0. {}", page.focus_tab(&app, &tab)?)),
     }
     let start = web_url(&args.str("start_url"))?;
-    let point = Pointing::job(ctx, "browser_task");
-    if !start.is_empty() {
+    if !start.is_empty() && !ctx.cancel.is_set() {
         point.show(&format!("Opening {}", site(&start)), None)?;
         // saves the first model call when the start is obvious
         done.push(match page.goto(&app, &start) {
@@ -435,10 +448,8 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     log::info!("task.tab app={app:?} tab={tab:?}");
     let place = if tab.is_empty() { "" } else { " Work in the tab in front: the user already had it open." };
     let intro = format!("You are driving the user's web browser ({app}) to reach a goal.{place}");
-    let goal = args.str("goal");
-    let brief =
-        Brief { goal: &goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
-    run_loop(ctx, &brief, &mut Page { ctx, point, page: page.as_ref(), app, read: vec![], tabs: false }, done)
+    let brief = Brief { goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
+    run_loop(ctx, &brief, &mut Page { ctx, point, page, app, read: vec![], tabs: false }, done)
 }
 
 pub(crate) fn register(reg: &mut Registry) {

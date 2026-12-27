@@ -222,7 +222,7 @@ impl Scene {
             return;
         }
         if let Some(at) = place_of(&mark) {
-            self.make_room(rect(at), now);
+            self.make_room(rect(at), now, true);
         }
         let most = if card { 600.0 } else { 60.0 };
         let secs = if secs.is_finite() { f64::from(secs.clamp(0.5, most)) } else { 60.0 };

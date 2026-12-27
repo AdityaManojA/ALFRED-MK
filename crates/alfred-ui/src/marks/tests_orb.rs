@@ -1,12 +1,13 @@
 use alfred_core::bus::{Event, Role, State};
 use alfred_core::job::JobEnd;
-use alfred_core::marks::MarkOp;
+use alfred_core::marks::{Body, Mark, MarkOp};
 use egui::{Pos2, Rect, pos2, vec2};
 
+use super::cards::Button;
 use super::draw::Prim;
 use super::jobs::Jobs;
 use super::orb::{Companion, Look, radius};
-use super::scene::from_event;
+use super::scene::{Scene, from_event};
 
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1710.0, 1112.0));
 const LEVELS: [f32; 24] = [0.5; 24];
@@ -21,7 +22,7 @@ fn state(state: State) -> Event {
     Event::StateChanged { state }
 }
 fn job(id: u64, name: &str, step: Option<&str>, end: Option<JobEnd>) -> Event {
-    Event::Job { id, name: name.into(), step: step.map(Into::into), end }
+    Event::Job { id, name: name.into(), title: String::new(), step: step.map(Into::into), end }
 }
 fn texts(prims: &[Prim]) -> String {
     let text = |p: &Prim| match p {
@@ -217,6 +218,59 @@ fn a_long_reply_grows_line_by_line_and_then_scrolls() {
 }
 
 #[test]
+fn stop_ends_the_reply_and_nothing_brings_it_back() {
+    let mut r = Rig::new();
+    r.tell(state(State::Speaking));
+    let reply = "a long reply ".repeat(20);
+    r.tell(said(Role::Alfred, reply.trim(), false));
+    r.run(1.0);
+    r.pointer = r.c.bubble_box().unwrap().center();
+    r.run(0.05); // not even the pointer on it
+    assert!(r.c.bubble_box().unwrap().expand(9.0).contains(r.pointer));
+    r.tell(Event::Interrupt);
+    r.run(0.02);
+    r.tell(state(State::Idle));
+    r.tell(said(Role::Alfred, reply.trim(), true));
+    r.run(0.3);
+    assert!(r.c.bubble_box().is_none(), "{}", r.text());
+}
+
+#[test]
+fn words_never_stay_for_good() {
+    let mut r = Rig::new();
+    for off in [State::Muted, State::Sleeping, State::Offline] {
+        r.tell(state(State::Listening));
+        r.tell(said(Role::User, "send it to", false));
+        r.tell(state(off));
+        r.run(0.5);
+        r.tell(said(Role::User, "send it to my", false)); // it was on its way
+        assert!(r.c.bubble_box().is_none(), "{off:?}");
+    }
+    r.tell(state(State::Listening));
+    for words in ["send", "send it", "send it"] {
+        r.tell(said(Role::User, words, false));
+        r.run(15.0);
+        assert!(r.c.bubble_box().is_some(), "each one renews it");
+    }
+    r.run(6.0);
+    assert!(r.c.bubble_box().is_none());
+}
+
+#[test]
+fn a_job_that_fails_at_once_shows_a_cross() {
+    let mut r = Rig::new();
+    r.tell(job(1, "browser_task", None, None));
+    r.tell(job(2, "browser_task", Some("Starting"), None));
+    r.run(0.05);
+    r.tell(job(2, "browser_task", Some("No tab is open."), Some(JobEnd::Failed)));
+    r.tell(job(1, "browser_task", None, Some(JobEnd::Done)));
+    r.run(0.5);
+    assert_eq!(r.text(), "Working in|the browser");
+    r.run(4.0);
+    assert!(!r.up());
+}
+
+#[test]
 fn a_pill_spins_and_then_shows_how_it_ended() {
     let mut r = Rig::new();
     r.tell(job(1, "calculate", None, None));
@@ -277,18 +331,83 @@ fn the_panel_shows_step_and_time_and_stop_names_the_job() {
     let at = jobs.place(SCREEN, &[]).unwrap();
     assert!(SCREEN.contains_rect(at) && at.min.x > SCREEN.center().x && at.min.y < 60.0);
     let shown = |jobs: &Jobs, now| texts(&jobs.paint(now, at, &measure));
-    assert_eq!(shown(&jobs, 65.0), "Browser job|1:05|Clicking Sign in|Stop|App job|1:05|Starting|Stop");
+    let all = "2 working|1:05|Browser job|Clicking Sign in|Stop|1:05|App job|Starting|Stop";
+    assert_eq!(shown(&jobs, 65.0), all);
     // Beside what is pointed at, not over it.
     assert!(jobs.place(SCREEN, &[at]).unwrap().max.x < SCREEN.center().x);
-    assert_eq!(jobs.press(at, at.min + vec2(40.0, 15.0)), None);
-    let button = jobs.button(at).unwrap();
-    assert_eq!((jobs.press(at, button), jobs.press(at, button)), (Some(7), None));
-    assert!(shown(&jobs, 66.0).starts_with("Browser job|1:06|Stopping after this step|App job"));
-    jobs.event(&job(7, "browser_task", None, Some(JobEnd::Stopped)), 70.0);
-    assert!(shown(&jobs, 72.0).starts_with("Browser job|1:10|Stopped|App job"), "the clock stands");
+    assert_eq!(jobs.press(at, at.min + vec2(40.0, 40.0), 65.0), None);
+    let button = jobs.button(at, 60.0).unwrap();
+    // Once is a slip, and so is a double click; the question goes away by itself.
+    assert_eq!((jobs.press(at, button, 60.0), jobs.press(at, button, 60.1)), (None, None));
+    assert!(shown(&jobs, 61.0).contains("Clicking Sign in|Sure?") && shown(&jobs, 64.5).contains("in|Stop"));
+    assert_eq!(jobs.press(at, button, 65.0), None);
+    assert_eq!(jobs.press(at, button, 65.5), Some(Event::StopJob { id: 7 }));
+    assert_eq!(jobs.press(at, button, 65.9), None);
+    assert!(shown(&jobs, 66.0).starts_with("2 working|1:06|Browser job|Stopping after this step|1:06|App"));
+    jobs.event(&job(7, "browser_task", Some("Stopped after 2 steps."), Some(JobEnd::Stopped)), 70.0);
+    assert!(shown(&jobs, 72.0).starts_with("1 working|1:10|Browser job|Stopped|1:12"), "the clock stands");
     jobs.event(&job(8, "app_task", None, Some(JobEnd::Done)), 70.0);
     assert!(jobs.next(71.0).is_some_and(|s| s > 1.5), "nothing turns any more");
     assert_eq!((jobs.next(74.0), jobs.place(SCREEN, &[]).is_none()), (None, true));
+}
+
+#[test]
+fn what_a_job_answered_can_be_opened_for_a_while() {
+    let mut jobs = Jobs::default();
+    let event = |step: &str, end| Event::Job {
+        id: 7,
+        name: "browser_task".into(),
+        title: "Find the invoice".into(),
+        step: Some(step.into()),
+        end,
+    };
+    jobs.event(&event("Starting", None), 0.0);
+    let text = "It is under Billing.\nThe total is 12.";
+    jobs.event(&event(text, Some(JobEnd::Done)), 10.0);
+    jobs.next(20.0);
+    let at = jobs.place(SCREEN, &[]).unwrap();
+    let shown = texts(&jobs.paint(20.0, at, &measure));
+    assert!(shown.starts_with("0:10|Find the invoice|It is under Billing. The") && shown.ends_with("Open"));
+    let button = jobs.button(at, 20.0).unwrap();
+    let open = Event::ShowContent { title: "Find the invoice".into(), text: text.into() };
+    assert_eq!((jobs.press(at, button, 20.0), jobs.next(20.5)), (Some(open), None));
+}
+
+/// The place of the one card, and of the panel once a job runs.
+fn card_and_panel(large: bool) -> (Scene, Rect, Rect) {
+    let mut s = Scene::default();
+    s.screens = vec![SCREEN];
+    let mark = Mark::Board { title: "T".into(), body: Body::Points(vec!["one".into()]), beside: None };
+    s.apply(MarkOp::Put { id: "card/a".into(), mark, secs: 100.0 }, 0.0, Pos2::ZERO);
+    s.arrange(0.0, Pos2::ZERO, &measure);
+    if large {
+        let was = s.frames(1.0, &measure)[0].rect;
+        s.press("card/a", was.min + vec2(20.0, 9.0), 1.0, &measure); // its bar
+        s.drag(pos2(32.0, 51.0), 1.0);
+        s.release();
+        let now = s.frames(1.0, &measure)[0].rect;
+        s.press("card/a", now.max - vec2(3.0, 3.0), 1.0, &measure); // its grip
+        s.drag(pos2(1690.0, 1080.0), 1.0);
+        s.release();
+    }
+    let mut jobs = Jobs::default();
+    jobs.event(&job(7, "browser_task", Some("Starting"), None), 2.0);
+    let was = s.frames(2.0, &measure)[0].rect;
+    let panel = jobs.settle(&mut s, SCREEN, 2.0).unwrap();
+    assert_eq!(jobs.settle(&mut s, SCREEN, 3.0), Some(panel), "it stays there");
+    (s, was, panel)
+}
+
+#[test]
+fn a_card_that_is_up_makes_room_for_the_panel() {
+    let (s, was, panel) = card_and_panel(false);
+    let card = s.frames(3.0, &measure)[0].rect;
+    assert!(was.intersects(panel) && !card.intersects(panel), "{was:?} {card:?} {panel:?}");
+    // One as large as the screen has nowhere to go: it stays, and its buttons are free.
+    let (s, was, panel) = card_and_panel(true);
+    assert_eq!(s.frames(3.0, &measure)[0].rect, was);
+    let close = s.button("card/a", Button::Close, 3.0, &measure).unwrap();
+    assert!(was.intersects(panel) && !panel.contains(close) && panel.max.x < SCREEN.center().x);
 }
 
 /// With the orb on, the words show beside it and not at the bottom too.

@@ -180,9 +180,9 @@ impl Scene {
         others.filter_map(place).chain(self.panel).collect()
     }
     /// Something at `at` is about to be pointed at: a card that hides it moves, or ends when there is no
-    /// other place and it is not pinned.
-    pub(crate) fn make_room(&mut self, at: Rect, now: f64) {
-        let around = at.expand(9.0);
+    /// other place and it is not pinned. The panel of the jobs `ends` none. False: one is still there.
+    pub(crate) fn make_room(&mut self, at: Rect, now: f64, ends: bool) -> bool {
+        let (around, mut free) = (at.expand(9.0), true);
         for i in 0..self.shown.len() {
             let s = &self.shown[i];
             let Some(r) = s.desk.rect.filter(|_| s.is_card() && s.until > now) else { continue };
@@ -201,10 +201,13 @@ impl Scene {
             s.desk.full = false;
             if !place.intersects(around) {
                 s.desk.rect = Some(place);
-            } else if !s.desk.pinned {
+            } else if ends && !s.desk.pinned {
                 s.until = now;
+            } else {
+                free = false;
             }
         }
+        free
     }
     fn screen_of(&self, r: Rect) -> Rect {
         let on = self.screens.iter().find(|s| s.contains(r.center()));

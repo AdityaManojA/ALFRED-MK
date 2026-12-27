@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use alfred_core::bus::{Event, EventKind};
+use alfred_core::job::JobEnd;
 use alfred_core::marks::{Area, Bit, Body, Mark, MarkOp, Spot};
 use alfred_core::testkit::TestBed;
 use alfred_core::{AlfredError, Value, json};
@@ -140,6 +141,42 @@ fn stop_on_the_panel_ends_the_job_before_its_next_step() {
     });
     // The tool as a whole, its job, and both their ends.
     assert_eq!(told.collect::<Vec<_>>(), ["", "Starting", "Pressing a control", "Stopped", "Done"]);
+}
+
+/// How the panel of the last job ended, with what it says.
+fn job_end(bed: &TestBed) -> (Option<JobEnd>, String) {
+    let end = |e| match e {
+        Event::Job { step: Some(said), end: Some(end), .. } => Some((Some(end), said)),
+        _ => None,
+    };
+    bed.seen(EventKind::Job).into_iter().filter_map(end).last().unwrap_or_default()
+}
+
+#[test]
+fn a_job_that_fails_before_its_first_step_shows_it() {
+    let (bed, page, ax) = bed("Notes");
+    bed.call("browser_task", json!({"goal": "x", "tab": "current"}));
+    assert_eq!(job_end(&bed), (Some(JobEnd::Failed), "No tab is open in Safari.".into()));
+    page.log.fail.lock().insert("new_tab", AlfredError::needs_user("Allow Automation."));
+    web(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Asks), "Allow Automation.".into()));
+    ax.log.fail.lock().insert("open_app", AlfredError::user("No such app."));
+    app(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Failed), "No such app.".into()));
+    *ax.untrusted.lock() = true;
+    app(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Asks), "Allow Accessibility.".into()));
+    assert_eq!(sent(&bed), Vec::<String>::new());
+}
+
+#[test]
+fn stop_while_the_browser_opens_opens_no_page() {
+    let (bed, page, _) = bed("Safari");
+    let ctx = bed.ctx();
+    *page.log.cancel_on.lock() = Some(("new_tab", ctx.cancel.clone()));
+    let args = json!({"goal": "x", "start_url": "a.test"});
+    assert_eq!(bed.registry.call("browser_task", args, &ctx, 4_000).text, "Stopped.");
+    assert_eq!(page.log.calls(), ["pick_browser", "new_tab"]);
 }
 
 #[test]

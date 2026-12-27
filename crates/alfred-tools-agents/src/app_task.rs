@@ -35,7 +35,7 @@ struct App<'a> {
     ctx: &'a ToolCtx,
     ax: &'a dyn AxDriver,
     app: String,
-    point: Pointing<'a>,
+    point: &'a Pointing<'a>,
 }
 impl App<'_> {
     /// A sent click or key could press Yes. Asked at every step: a question can open mid-job.
@@ -140,24 +140,27 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let Some(ax) = ctx.platform.ax() else {
         return Ok("Multi-step app tasks work on the Mac only so far.".into());
     };
+    let goal = args.str("goal");
+    // From here on it shows: opening an app can be slow, or fail.
+    let point = Pointing::job(ctx, "app_task", &goal);
+    let said = in_app(args, ctx, ax.as_ref(), &goal, &point);
+    point.told(&said);
+    said
+}
+fn in_app(args: &Args, ctx: &ToolCtx, ax: &dyn AxDriver, goal: &str, point: &Pointing) -> Res<String> {
     if !ax.trusted() {
+        point.ends(JobEnd::Asks);
         return Ok(ax.permission_hint().into());
     }
     let app = ax.open_app(&args.str("app"))?; // reuses and brings forward a running app
-    let goal = args.str("goal");
     let brief = Brief {
-        goal: &goal,
+        goal,
         intro: "You are operating a Mac app for the user to reach a goal.",
         source: "app window",
         steps: APP_STEPS,
         rules: "",
     };
-    run_loop(
-        ctx,
-        &brief,
-        &mut App { ctx, ax: ax.as_ref(), app, point: Pointing::job(ctx, "app_task") },
-        vec![],
-    )
+    run_loop(ctx, &brief, &mut App { ctx, ax, app, point }, vec![])
 }
 
 pub(crate) fn register(reg: &mut Registry) {

@@ -1,10 +1,15 @@
 //! What the screen is told about a tool at work (`Event::Job`), and the Stop button's way back to it.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ToolCtx;
 use crate::bus::{Event, EventKind, Subscription};
+use crate::logging::hide_passwords;
+use crate::marks::plain_line;
+use crate::{ErrorKind, Res, ToolCtx};
+
+/// The longest title of a job.
+const TITLE: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobEnd {
@@ -20,31 +25,35 @@ pub struct Working<'a> {
     ctx: &'a ToolCtx,
     id: u64,
     name: &'a str,
+    title: String,
     end: Cell<JobEnd>,
+    /// What it answered.
+    said: RefCell<Option<String>>,
     _stop: Option<Subscription>,
 }
 impl<'a> Working<'a> {
     /// A tool without steps.
     pub fn tool(ctx: &'a ToolCtx, name: &'a str) -> Self {
-        Self::new(ctx, name, None)
+        Self::new(ctx, name, String::new(), None)
     }
-    /// A job of many steps; Event::StopJob cancels it.
-    pub fn steps(ctx: &'a ToolCtx, name: &'a str) -> Self {
-        Self::new(ctx, name, Some("Starting"))
+    /// A job of many steps for `goal`; Event::StopJob cancels it.
+    pub fn steps(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self {
+        Self::new(ctx, name, plain_line(&hide_passwords(goal), TITLE), Some("Starting"))
     }
-    fn new(ctx: &'a ToolCtx, name: &'a str, step: Option<&str>) -> Self {
+    fn new(ctx: &'a ToolCtx, name: &'a str, title: String, step: Option<&str>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let stop = step.map(|_| {
             let cancel = ctx.cancel.clone();
             let handler = move |e: &Event| {
                 if *e == (Event::StopJob { id }) {
-                    cancel.set();
+                    cancel.stop();
                 }
             };
             ctx.core.bus.subscribe(&[EventKind::StopJob], Arc::new(handler))
         });
-        let job = Self { ctx, id, name, end: Cell::new(JobEnd::Failed), _stop: stop };
+        let (end, said) = (Cell::new(JobEnd::Failed), RefCell::default());
+        let job = Self { ctx, id, name, title, end, said, _stop: stop };
         job.tell(step, None);
         job
     }
@@ -55,9 +64,17 @@ impl<'a> Working<'a> {
     pub fn ends(&self, end: JobEnd) {
         self.end.set(end);
     }
+    /// What the tool answers; the panel keeps it for a moment.
+    pub fn told(&self, answer: &Res<String>) {
+        let say = answer.as_ref().unwrap_or_else(|e| &e.say);
+        self.said.replace(Some(hide_passwords(say)));
+        if answer.as_ref().is_err_and(|e| e.kind == ErrorKind::NeedsUser) {
+            self.ends(JobEnd::Asks);
+        }
+    }
     fn tell(&self, step: Option<&str>, end: Option<JobEnd>) {
-        let (name, step) = (self.name.into(), step.map(Into::into));
-        self.ctx.core.bus.publish(Event::Job { id: self.id, name, step, end });
+        let (name, title, step) = (self.name.into(), self.title.clone(), step.map(Into::into));
+        self.ctx.core.bus.publish(Event::Job { id: self.id, name, title, step, end });
     }
 }
 impl Drop for Working<'_> {
@@ -66,7 +83,7 @@ impl Drop for Working<'_> {
             JobEnd::Failed if self.ctx.cancel.is_set() => JobEnd::Stopped,
             end => end,
         };
-        self.tell(None, Some(end));
+        self.tell(self.said.take().as_deref(), Some(end));
     }
 }
 
@@ -84,15 +101,29 @@ mod tests {
     fn stop_reaches_the_one_job_it_names_and_only_while_it_runs() {
         let bed = TestBed::new();
         let (one, two) = (bed.ctx(), bed.ctx());
-        let (a, b) = (Working::steps(&one, "browser_task"), Working::steps(&two, "app_task"));
+        let (a, b) = (Working::steps(&one, "browser_task", "x"), Working::steps(&two, "app_task", ""));
         bed.core.bus.publish(Event::StopJob { id: a.id });
         assert_eq!((one.cancel.is_set(), two.cancel.is_set()), (true, false));
+        assert!(!one.cancel.is_unwanted(), "what it did is still told");
         b.ends(JobEnd::Done);
         let id = b.id;
         drop((a, b));
         assert_eq!(ends(&bed), [JobEnd::Stopped, JobEnd::Done]);
         bed.core.bus.publish(Event::StopJob { id });
         assert!(!two.cancel.is_set());
+    }
+
+    #[test]
+    fn the_title_is_short_and_the_answer_comes_with_the_end() {
+        let bed = TestBed::new();
+        let ctx = bed.ctx();
+        let job =
+            Working::steps(&ctx, "app_task", &format!("log in,\nmy password is hunter2 {}", "x".repeat(90)));
+        job.told(&Err(crate::AlfredError::needs_user("Allow Accessibility.")));
+        drop(job);
+        let Some(Event::Job { title, step, end, .. }) = bed.seen(EventKind::Job).pop() else { panic!() };
+        assert!(title.starts_with("log in, my password is ***") && title.chars().count() == TITLE, "{title}");
+        assert_eq!((step.as_deref(), end), (Some("Allow Accessibility."), Some(JobEnd::Asks)));
     }
 
     #[test]

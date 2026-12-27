@@ -912,9 +912,9 @@ events! {
     ShuttingDown,
     /// Something to draw on the screen, over all apps.
     Marks { op: crate::marks::MarkOp },
-    /// A tool is at work. step: what it does now, only for a job of many steps, which StopJob can
-    /// cancel. end: it is over, and how.
-    Job { id: u64, name: String, step: Option<String>, end: Option<crate::job::JobEnd> },
+    /// A tool is at work. title and step: what it is for and what it does now, only for a job of many
+    /// steps, which StopJob can cancel. end: it is over, and how; step is then what it answered.
+    Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"
@@ -1010,6 +1010,8 @@ impl Meter {
 
 `Registry::call` tells of every tool; `browser_task` and `app_task` also tell their steps, through
 `Pointing::job`. A tick means that the tool gave no error, not that its answer is a good one.
+Stop is `Cancel::stop`: unlike a call the server takes back, a job that ends after its timeout is still
+reported.
 
 ```rust
 //! What the screen is told about a tool at work (`Event::Job`), and the Stop button's way back to it.
@@ -1020,9 +1022,11 @@ pub struct Working<'a> { /* see the source */ }
 impl<'a> Working<'a> {
     /// A tool without steps.
     pub fn tool(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
-    /// A job of many steps; Event::StopJob cancels it.
-    pub fn steps(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    /// A job of many steps for `goal`; Event::StopJob cancels it.
+    pub fn steps(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self { /* see the source */ }
     pub fn step(&self, words: &str) { /* see the source */ }
+    /// What the tool answers; the panel keeps it for a moment.
+    pub fn told(&self, answer: &Res<String>) { /* see the source */ }
     /// How it will have ended. Without this it failed, or was stopped.
     pub fn ends(&self, end: JobEnd) { /* see the source */ }
 }
@@ -1234,8 +1238,9 @@ pub struct Pointing<'a> {
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self { /* see the source */ }
     /// Of a job of many steps: its panel shows the same words.
-    pub fn job(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    pub fn job(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self { /* see the source */ }
     pub fn ends(&self, end: JobEnd) { /* see the source */ }
+    pub fn told(&self, answer: &Res<String>) { /* see the source */ }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool { /* see the source */ }
     /// Says what comes next and points at it; then waits until the eye is there. Without a mark
@@ -2102,15 +2107,17 @@ pub type ToolOut = Res<ToolResult>;
 // ---- context ----
 /// A one-way flag a tool can wait on.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<(Mutex<bool>, Condvar)>);
+pub struct Cancel(Arc<(Mutex<bool>, Condvar, AtomicBool)>);
 impl Cancel {
-    pub fn set(&self) {
-        *self.0.0.lock() = true;
-        self.0.1.notify_all();
-    }
+    /// Nobody waits for the result any more.
+    pub fn set(&self) { /* see the source */ }
+    /// The user pressed Stop: what was done until then is still told.
+    pub fn stop(&self) { /* see the source */ }
     pub fn is_set(&self) -> bool {
         *self.0.0.lock()
     }
+    /// By `set`, not only by `stop`.
+    pub fn is_unwanted(&self) -> bool { /* see the source */ }
     /// Real time. True when cancelled. Tools use ToolCtx::wait instead.
     pub fn wait(&self, secs: f64) -> bool { /* see the source */ }
 }

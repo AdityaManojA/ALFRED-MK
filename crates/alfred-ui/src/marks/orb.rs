@@ -14,6 +14,8 @@ const FRAME_S: f64 = 1.0 / 60.0;
 const LOOK_S: f64 = 1.0 / 30.0;
 /// How far behind the pointer it is.
 const LAG_S: f64 = 0.07;
+/// The user's words go so long after the last of them: the end of a sentence may never come.
+const WORDS_S: f64 = 20.0;
 /// It stays this long after the last sign of life.
 const IDLE_S: f64 = 1.5;
 const PREVIEW_S: f64 = 2.0;
@@ -176,17 +178,20 @@ impl Companion {
     pub(crate) fn event(&mut self, event: &Event, now: f64, measure: Measure) {
         match event {
             Event::StateChanged { state } => self.state_is(*state, now),
+            // What was still on its way when he stopped listening opens nothing.
             Event::Transcript { role: Role::User, text, is_final: false } => {
-                self.say(Kind::Words, text, now, measure);
+                if !matches!(self.state, State::Muted | State::Sleeping | State::Offline) {
+                    self.say(Kind::Words, text, now, measure);
+                }
             }
             // Of a typed line there is no bubble yet, and it opens none.
-            Event::Transcript { role: Role::User, text, .. } if self.kind() == Some(Kind::Words) => {
+            Event::Transcript { role: Role::User, text, .. } if self.kind(now) == Some(Kind::Words) => {
                 self.say(Kind::Words, text, now, measure);
                 self.ends(now + 0.8);
             }
             // The complete text comes once more after the end; that must not open it again.
             Event::Transcript { role: Role::Alfred, text, is_final }
-                if !is_final || self.kind() == Some(Kind::Reply) =>
+                if !is_final || self.kind(now) == Some(Kind::Reply) =>
             {
                 self.say(Kind::Reply, text, now, measure);
                 if !self.answering() {
@@ -194,7 +199,7 @@ impl Companion {
                 }
             }
             Event::Interrupt => self.ends(now),
-            Event::Job { id, name, step, end } => self.job(*id, name, step.is_some(), *end, now),
+            Event::Job { id, name, step, end, .. } => self.job(*id, name, step.is_some(), *end, now),
             _ => {}
         }
     }
@@ -206,8 +211,9 @@ impl Companion {
         (self.bubble, self.stays) = (None, f64::NEG_INFINITY);
         self.pills.clear();
     }
-    fn kind(&self) -> Option<Kind> {
-        self.bubble.as_ref().map(|b| b.kind)
+    /// None also for a bubble that has ended and only fades: nothing brings it back.
+    fn kind(&self, now: f64) -> Option<Kind> {
+        self.bubble.as_ref().filter(|b| b.until > now).map(|b| b.kind)
     }
     fn answering(&self) -> bool {
         matches!(self.state, State::Speaking | State::Thinking)
@@ -219,14 +225,15 @@ impl Companion {
     }
     fn state_is(&mut self, state: State, now: f64) {
         self.state = state;
-        match (state, self.kind()) {
+        match (state, self.kind(now)) {
             (State::Thinking, None | Some(Kind::Words)) => self.open(Kind::Dots, now),
-            (State::Thinking | State::Speaking, _) => {
-                if let Some(b) = self.bubble.as_mut().filter(|b| b.kind == Kind::Reply) {
+            (State::Thinking | State::Speaking, Some(Kind::Reply)) => {
+                if let Some(b) = &mut self.bubble {
                     b.until = f64::INFINITY; // it goes on
                 }
             }
-            (State::Listening, _) => {} // the next words replace what is there
+            (State::Thinking | State::Speaking, _) => {} // the reply takes the place of what is there
+            (State::Listening, _) => {}                  // the next words replace what is there
             (_, Some(Kind::Reply)) => self.linger(now),
             _ => self.ends(now),
         }
@@ -256,6 +263,9 @@ impl Companion {
             self.open(kind, now);
         }
         let Some(b) = &mut self.bubble else { return };
+        if kind == Kind::Words {
+            b.until = now + WORDS_S;
+        }
         if b.text == text {
             return;
         }
@@ -273,12 +283,13 @@ impl Companion {
     }
     fn job(&mut self, id: u64, name: &str, steps: bool, end: Option<JobEnd>, now: f64) {
         if let Some(end) = end {
-            // One that nobody saw yet needs no tick.
-            self.pills.retain(|p| p.id != id || now >= p.born + PILL_WAIT_S);
+            // One that nobody saw yet needs no tick, but that it failed must be seen.
+            self.pills.retain(|p| p.id != id || end != JobEnd::Done || now >= p.born + PILL_WAIT_S);
             if let Some(p) = self.pills.iter_mut().find(|p| p.id == id) {
+                p.born = p.born.min(now - PILL_WAIT_S);
                 p.end = Some((end, now));
             }
-            if self.state == State::Thinking && self.bubble.is_none() {
+            if self.state == State::Thinking && self.kind(now).is_none() {
                 self.open(Kind::Dots, now);
             }
             return;
@@ -306,7 +317,7 @@ impl Companion {
             };
             b.typed = if self.still { f64::MAX } else { b.typed + (now - b.at) * rate };
             (b.typed, b.at) = (b.typed.min(b.count as f64), now);
-            if on_it && b.until > now - FADE_S {
+            if on_it && b.until > now {
                 b.until = b.until.max(now + 1.0);
             }
         }
@@ -315,7 +326,7 @@ impl Companion {
 
         // The session thinks for as long as a job runs; its panel tells more than three dots.
         let works = self.pills.iter().any(|p| p.steps && p.end.is_none());
-        if works && self.kind() == Some(Kind::Dots) {
+        if works && self.kind(now) == Some(Kind::Dots) {
             self.ends(now);
         }
         let pills = self.pills.iter().any(|p| p.seen(now));
@@ -530,6 +541,10 @@ impl Companion {
             let thumb = (tall * seen.len() as f32 / seen.end as f32).max(2.0 * CELL);
             let low = Rect::from_min_size(pos2(r.max.x - 2.0 * CELL, top + tall - thumb), vec2(CELL, thumb));
             ink.cells(draw::cells_in(low).collect(), LIT, theme::PRI_DIM, false);
+            if b.typed < b.count as f64 {
+                let (x, y) = draw::cell(pos2(r.max.x - 2.5 * CELL, top + tall + 0.1)); // more is coming
+                ink.cells(vec![(x - 1, y), (x + 1, y), (x, y + 1)], LIT, theme::WHITE, false);
+            }
         }
         if b.kind == Kind::Words {
             at.y = r.max.y - PAD.y - ROW + 4.0;

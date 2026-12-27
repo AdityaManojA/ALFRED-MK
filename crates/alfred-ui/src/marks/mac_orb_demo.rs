@@ -36,7 +36,8 @@ pub(super) fn demo_orb(
     let state = |s: State| tell(Event::StateChanged { state: s });
     let said = |role, text: &str, is_final| tell(Event::Transcript { role, text: text.into(), is_final });
     let job = |id, name: &str, step: Option<&str>, end| {
-        tell(Event::Job { id, name: name.into(), step: step.map(Into::into), end });
+        let title = "Find the invoice".into();
+        tell(Event::Job { id, name: name.into(), title, step: step.map(Into::into), end });
     };
     let screen = crate::mac::screens().first().copied().unwrap_or(Rect::ZERO);
     get(|g| {
@@ -93,7 +94,13 @@ pub(super) fn demo_orb(
     state(State::Idle);
     pump(app, 1.2);
     check("the reply is typed", half > 5 && half < shown().len() && shown().contains("Download"));
+    state(State::Speaking);
+    said(Role::Alfred, &reply.repeat(4), false);
+    pump(app, 0.5);
     tell(Event::Interrupt);
+    state(State::Idle);
+    pump(app, 0.5);
+    check("Stop ends the reply", get(|g| g.orb.bubble_box()) == Some(None));
 
     job(1, "web_search", None, None);
     pump(app, 1.0);
@@ -128,7 +135,8 @@ pub(super) fn demo_orb(
         pump(app, 0.12);
         check("a click of ALFRED's own goes through it", !under(at.center()).contains(&n));
         pump(app, 1.2);
-        if let Some(p) = get(|g| g.jobs.button(*at)).flatten() {
+        for _ in 0..2 {
+            let Some(p) = get(|g| g.jobs.button(*at, g.core.clock.mono())).flatten() else { break };
             let place = NSPoint::new((p.x - at.min.x).into(), (at.max.y - p.y).into());
             let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 NSEventType::LeftMouseDown, place, NSEventModifierFlags::empty(), 0.0, n, None, 0, 1, 1.0,
@@ -136,11 +144,11 @@ pub(super) fn demo_orb(
             if let Some(event) = event {
                 panel.sendEvent(&event);
             }
+            pump(app, 0.5);
         }
-        pump(app, 0.3);
     }
     let asked: Vec<Event> = heard.try_iter().collect();
-    check("Stop asks for the end of that job", asked == [Event::StopJob { id: 2 }]);
+    check("Stop, pressed twice, asks for the end of that job", asked == [Event::StopJob { id: 2 }]);
     job(2, "browser_task", None, Some(JobEnd::Stopped));
     pump(app, 0.4);
     check("and the panel says so", words().contains("Stopped"));
@@ -189,6 +197,7 @@ mod tests {
         let work = |step: Option<&str>, end| Event::Job {
             id: 1,
             name: if step.is_some() { "browser_task" } else { "web_search" }.into(),
+            title: "Download last month's invoice from the billing page".into(),
             step: step.map(Into::into),
             end,
         };
@@ -234,9 +243,15 @@ mod tests {
         }
         let mut jobs = Jobs::default();
         jobs.event(&work(Some("Clicking Download the invoice for the last month"), None), 0.0);
-        let second = Event::Job { id: 2, name: "app_task".into(), step: Some(String::new()), end: None };
-        jobs.event(&second, 0.0);
-        jobs.event(&Event::Job { id: 2, name: String::new(), step: None, end: Some(JobEnd::Done) }, 60.0);
+        let second = |step: &str, end| Event::Job {
+            id: 2,
+            name: "app_task".into(),
+            title: "Make a note of the total".into(),
+            step: Some(step.into()),
+            end,
+        };
+        jobs.event(&second("Starting", None), 0.0);
+        jobs.event(&second("The note Invoice is in Notes.", Some(JobEnd::Done)), 60.0);
         let at = jobs.place(screen, &[]).unwrap();
         keep("jobs", &jobs.paint(61.0, at, &text_width), at);
     }

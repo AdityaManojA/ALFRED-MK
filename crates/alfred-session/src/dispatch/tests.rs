@@ -1,4 +1,5 @@
 use super::*;
+use alfred_core::bus::{Event, EventKind};
 use alfred_core::testkit::{InlineWorkers, TestBed};
 use alfred_core::time::RealWorkers;
 use alfred_core::tool::{Scheduling, string};
@@ -219,6 +220,27 @@ fn a_cancelled_call_stops_and_nobody_is_told() {
     ticket.cancel();
     r.until(|r| r.d.guard.lock().alive == 0);
     assert!(r.late.lock().is_empty());
+}
+
+#[test]
+fn a_job_the_user_stops_after_its_timeout_is_still_reported() {
+    let job: Run = |_, c| {
+        let _job = alfred_core::job::Working::steps(c, "slow", "x");
+        c.cancel.wait(5.0);
+        Ok("Stopped after 3 steps.".into())
+    };
+    let r = rig(true, vec![(tool("slow").timeout(0.01), job)]);
+    assert!(r.call("slow", json!({}), 1).text.starts_with("Still working on slow"));
+    let id = || {
+        r.bed.seen(EventKind::Job).into_iter().find_map(|e| match e {
+            Event::Job { id, step: Some(_), .. } => Some(id),
+            _ => None,
+        })
+    };
+    r.until(|_| id().is_some());
+    r.bed.core.bus.publish(Event::StopJob { id: id().unwrap() });
+    r.until(|r| r.d.guard.lock().alive == 0);
+    assert_eq!(*r.late.lock(), [("slow".to_owned(), "Stopped after 3 steps.".to_owned())]);
 }
 
 #[test]

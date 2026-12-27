@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
@@ -160,14 +161,24 @@ pub type ToolOut = Res<ToolResult>;
 // ---- context ----
 /// A one-way flag a tool can wait on.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<(Mutex<bool>, Condvar)>);
+pub struct Cancel(Arc<(Mutex<bool>, Condvar, AtomicBool)>);
 impl Cancel {
+    /// Nobody waits for the result any more.
     pub fn set(&self) {
+        self.0.2.store(true, Ordering::Relaxed);
+        self.stop();
+    }
+    /// The user pressed Stop: what was done until then is still told.
+    pub fn stop(&self) {
         *self.0.0.lock() = true;
         self.0.1.notify_all();
     }
     pub fn is_set(&self) -> bool {
         *self.0.0.lock()
+    }
+    /// By `set`, not only by `stop`.
+    pub fn is_unwanted(&self) -> bool {
+        self.0.2.load(Ordering::Relaxed)
     }
     /// Real time. True when cancelled. Tools use ToolCtx::wait instead.
     pub fn wait(&self, secs: f64) -> bool {
