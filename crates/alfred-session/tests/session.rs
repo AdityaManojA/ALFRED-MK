@@ -676,6 +676,39 @@ async fn shutdown_says_goodbye_keeps_the_talk_and_asks_no_model() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_second_goodbye_is_the_kept_sound_of_the_first() {
+    let kept = |r: &Rig| {
+        let files = std::fs::read_dir(r.core.paths.home_root().join("goodbye"));
+        files.map(|f| f.map(|f| f.unwrap().path()).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    let r = Rig::new().start().await;
+    r.publish(Event::ShuttingDown).await;
+    r.push([Ev::Audio(pcm()), Ev::InputText("wait".into()), Ev::Audio(pcm()), Ev::TurnDone]).await;
+    assert!(kept(&r).is_empty(), "the user spoke: that was no goodbye");
+    r.finish();
+
+    let r = Rig::new().start().await;
+    r.publish(Event::ShuttingDown).await;
+    r.push([Ev::Audio(pcm()), Ev::Audio(pcm()), Ev::TurnDone]).await;
+    let file = kept(&r).pop().unwrap();
+    let sound = std::fs::read(&file).unwrap();
+    assert_eq!(sound.len(), 2 * 2 * pcm().len());
+    r.finish();
+
+    let r = Rig::new().start().await;
+    let here = r.core.paths.home_root().join("goodbye").join(file.file_name().unwrap());
+    std::fs::create_dir_all(here.parent().unwrap()).unwrap();
+    std::fs::write(&here, sound).unwrap();
+    r.publish(Event::ShuttingDown).await;
+    assert!(r.texts().is_empty() && !r.ended());
+    assert_eq!(r.speaker.count("play"), 1);
+    r.speaker.drain();
+    r.settle().await;
+    assert!(r.ended());
+    r.finish();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_goodbye_the_model_never_says_has_a_limit() {
     let r = Rig::new().start().await;
     r.publish(Event::ShuttingDown).await;

@@ -164,6 +164,7 @@ otherwise the checkout. It is never the current working directory.
 | Everyday stores (expenses, habits, lists, journal, ...) | `~/.alfred/*.json` |
 | Finished conversations Alfred has not learned from yet (at most 5) | `~/.alfred/pending_talks.json` |
 | Voice profiles | `~/.alfred/voice_profiles/` |
+| Alfred's spoken goodbye, kept once for each voice | `~/.alfred/goodbye/` |
 | Optional service secrets, such as Spotify (read only) | `~/.alfred/secrets.env` |
 | Logs | `~/.alfred/logs/alfred.log` |
 | Conversation log: what you and Alfred said, and each tool call | `~/.alfred/logs/chat.log` |

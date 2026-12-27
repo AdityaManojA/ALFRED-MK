@@ -1,11 +1,14 @@
 //! The conversation: mic blocks, server events, tool replies, app prompts, commands, goodbye.
-use std::path::Path;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use alfred_core::bus::{Level, Role};
 use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
 use alfred_core::logging::chat;
 use alfred_core::services::Prompt;
+use alfred_core::store::atomic_write;
+use alfred_core::text::{pcm_bytes, pcm_from_bytes};
 use alfred_core::tool::Then;
 use alfred_core::{Event, ToolResult};
 
@@ -115,6 +118,9 @@ impl Task {
             // The tail of a reply the user stopped.
             ServerEvent::Audio(_) | ServerEvent::OutputText(_) if self.discard => self.discard_at = now,
             ServerEvent::Audio(pcm) => {
+                if let Some(clip) = self.bye.as_mut().and_then(|b| b.clip.as_mut()) {
+                    clip.extend(&pcm);
+                }
                 self.model_output();
                 let silent = self.core.config.flag("text_only");
                 match self.services.audio_out.get().filter(|_| !silent) {
@@ -143,6 +149,7 @@ impl Task {
                 self.last_fragment = text;
             }
             ServerEvent::InputText(text) => {
+                self.drop_goodbye(); // it may be a reply to this
                 if self.shown && self.crop.is_some() {
                     self.about_picture(); // screen mode is still open: one more question about it
                 } else if self.private && self.private_over {
@@ -187,10 +194,12 @@ impl Task {
                 self.answer_calls().await;
             }
             ServerEvent::Interrupted => {
+                self.drop_goodbye();
                 self.interrupt();
                 self.discard = false; // what follows belongs to the next turn
             }
             ServerEvent::TurnDone => {
+                self.keep_goodbye();
                 self.server_turn = false;
                 self.discard = false;
                 self.quota_told = false;
@@ -675,6 +684,13 @@ impl Task {
         if self.bye.is_some() {
             return;
         }
+        if self.ts.awake()
+            && self.ts.may_send(SendKind::AppPrompt, self.now())
+            && let Some(clip) = self.kept_goodbye()
+        {
+            self.play(&clip);
+            return self.begin_shutdown(own, ByeStage::Finish);
+        }
         let msg = ClientMsg::Text(wire_text(&Prompt::announce(GOODBYE)));
         let said = self.ts.awake() && self.send(SendKind::AppPrompt, [msg]).await;
         if said {
@@ -683,13 +699,45 @@ impl Task {
         self.begin_shutdown(own, if said { ByeStage::Start } else { ByeStage::Finish });
     }
 
+    /// A model turn for one word costs as much as any other, so its sound is kept: one file for each voice,
+    /// language and form of address.
+    fn goodbye_file(&self) -> PathBuf {
+        let (config, mut mark) = (&self.core.config, DefaultHasher::new());
+        (config.language(), config.user_name()).hash(&mut mark);
+        let name = format!("goodbye/{}-{:016x}.pcm", config.voice_name(), mark.finish());
+        self.core.paths.home_root().join(name)
+    }
+    /// None when it could not be heard.
+    fn kept_goodbye(&self) -> Option<Vec<i16>> {
+        let heard = self.services.audio_out.get().is_some() && !self.core.config.flag("text_only");
+        let bytes = std::fs::read(self.goodbye_file()).ok().filter(|b| heard && !b.is_empty())?;
+        Some(pcm_from_bytes(&bytes))
+    }
+    fn drop_goodbye(&mut self) {
+        if let Some(bye) = &mut self.bye {
+            bye.clip = None;
+        }
+    }
+    fn keep_goodbye(&mut self) {
+        let clip = self.bye.as_mut().and_then(|b| b.clip.take()).unwrap_or_default();
+        let secs = clip.len() as f64 / 24_000.0;
+        // a longer one would be cut off each time
+        if clip.is_empty() || secs >= self.core.tunables.goodbye_finish_s {
+            return;
+        }
+        if let Err(e) = atomic_write(&self.goodbye_file(), &pcm_bytes(&clip)) {
+            log::warn!("the goodbye was not kept: {e}");
+        }
+    }
+
     fn begin_shutdown(&mut self, own: bool, stage: ByeStage) {
         self.from_bus |= !own;
         if self.bye.is_none() {
             self.summarise(false);
             let t = &self.core.tunables;
             let wait = if stage == ByeStage::Start { t.goodbye_start_s } else { t.goodbye_finish_s };
-            self.bye = Some(Bye { stage, until: self.now() + wait });
+            let clip = (stage == ByeStage::Start).then(Vec::new);
+            self.bye = Some(Bye { stage, until: self.now() + wait, clip });
         }
     }
 
@@ -707,7 +755,7 @@ impl Task {
             }
             _ => return false,
         };
-        *bye = Bye { stage: next, until: now + self.core.tunables.goodbye_finish_s };
+        (bye.stage, bye.until) = (next, now + self.core.tunables.goodbye_finish_s);
         true
     }
 

@@ -61,6 +61,8 @@ pub(crate) enum ByeStage {
 pub(crate) struct Bye {
     pub stage: ByeStage,
     pub until: f64,
+    /// The model's goodbye so far, to keep for the next time.
+    pub clip: Option<Vec<i16>>,
 }
 
 enum Woke {
