@@ -45,6 +45,15 @@ fn publish(s: &mut Stage, event: Event) {
     s.bed.core.bus.publish(event);
     s.settle();
 }
+/// Opens the page that has this control.
+fn turn(s: &mut Stage, label: &str) {
+    for (page, _) in PAGES {
+        if !s.nodes.iter().any(|n| n.label == label && n.focusable) {
+            s.press(page);
+            s.settle();
+        }
+    }
+}
 /// Opens a list and picks one of its lines.
 fn choose(s: &mut Stage, label: &str, option: &str) {
     s.press(label);
@@ -60,14 +69,20 @@ fn opens_with_every_control_and_closes() {
     assert!(!s.overlays[0].visible());
     open(&mut s);
     assert!(s.overlays[0].wants_escape());
-    let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
-    assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
-    assert_eq!(count(&s, Role::TextInput), TEXTS.len());
-    assert_eq!(count(&s, Role::ComboBox), 3);
-    assert_eq!(count(&s, Role::PasswordInput), 1);
-    assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
-    assert!(s.sees(&root));
+    let (mut found, mut root_seen) = ([0; 4], false);
+    for (page, _) in PAGES {
+        s.press(page);
+        s.settle();
+        for (n, role) in
+            found.iter_mut().zip([Role::CheckBox, Role::TextInput, Role::ComboBox, Role::PasswordInput])
+        {
+            *n += s.nodes.iter().filter(|node| node.role == role).count();
+        }
+        assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
+        root_seen |= s.sees(&root);
+    }
+    assert_eq!((found, root_seen), ([TOGGLES.len(), TEXTS.len(), 3, 1], true));
     s.escape();
     assert!(!s.overlays[0].visible());
     open(&mut s);
@@ -90,6 +105,7 @@ fn each_toggle_round_trips() {
         ("Frosted background", "ui_frosted"),
         ("Show what Alfred is doing on screen", "screen_marks"),
         ("Start at login", "start_at_login"),
+        ("Quiet sound effects", "sound_effects"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -101,6 +117,7 @@ fn each_toggle_round_trips() {
     open(&mut s);
     let config = s.bed.core.config.clone();
     for (label, key) in labels {
+        turn(&mut s, label);
         let on = |s: &Stage| s.nodes.iter().find(|n| n.label == label && n.on.is_some()).unwrap().on;
         assert_eq!(on(&s), Some(!usual(key)), "{key} is loaded from the file");
         s.press(label);
@@ -121,6 +138,7 @@ fn text_fields_save_when_left() {
         let mut s = sheet(|bed| bed.core.config.set(key, "before".into()).unwrap());
         open(&mut s);
         let config = s.bed.core.config.clone();
+        turn(&mut s, label);
         assert_eq!(s.value(label), "before");
         s.press_focus(label);
         s.erase();
@@ -158,6 +176,7 @@ fn voice_and_device_choices_round_trip() {
     });
     open(&mut s);
     let config = s.bed.core.config.clone();
+    turn(&mut s, "Voice");
     assert_eq!(s.value("Voice"), "Kore");
     assert_eq!(s.value("Microphone"), "System default");
     assert_eq!(s.value("Speaker"), "Old headset (not connected)");
@@ -183,6 +202,7 @@ fn voice_and_device_choices_round_trip() {
     assert_eq!(config.get("input_device"), "");
     s.escape();
     open(&mut s);
+    turn(&mut s, "Speaker");
     assert_eq!(s.value("Speaker"), "output one");
 }
 
@@ -193,7 +213,9 @@ fn a_broken_audio_stack_leaves_the_sheet_usable() {
         bed.core.config.set("input_device", "USB mic".into()).unwrap();
     });
     open(&mut s);
+    turn(&mut s, "Microphone");
     assert_eq!(s.value("Microphone"), "USB mic (not connected)");
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     assert_eq!(s.bed.core.config.get("system_alerts"), true);
 }
@@ -202,6 +224,8 @@ fn a_broken_audio_stack_leaves_the_sheet_usable() {
 fn scrolling_changes_no_value() {
     let mut s = sheet(|_| {});
     open(&mut s);
+    s.size.y = 260.0; // the page is longer than that
+    turn(&mut s, "Voice");
     let (from, voice) = (s.rect("Voice"), s.value("Voice"));
     let turn = Input::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -223,6 +247,7 @@ fn scrolling_changes_no_value() {
 fn a_setting_that_cannot_be_written_is_reported() {
     let mut s = sheet(|bed| std::fs::create_dir_all(bed.core.config.path()).unwrap());
     open(&mut s);
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     s.settle();
     assert!(s.sees("I could not save that setting."));
@@ -248,13 +273,16 @@ fn a_finished_save_leaves_a_newer_note_alone() {
     let core = core_with(&bed, bed.core.bus.clone(), later.clone());
     let mut s = sheet_on(bed, &core, vec![]);
     open(&mut s);
+    turn(&mut s, "System alerts");
     s.press("System alerts");
+    turn(&mut s, "Save key");
     s.press("Save key"); // empty: refused at once
     let jobs = std::mem::take(&mut *later.0.lock());
     jobs.into_iter().for_each(|job| job());
     s.settle();
     assert_eq!(core.config.get("system_alerts"), true);
     assert!(s.sees("That does not look like an API key."));
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     assert!(!s.sees("That does not look like an API key."), "the next change clears it");
 }
@@ -277,6 +305,7 @@ fn quick_changes_reach_the_file_in_order() {
     open(&mut s);
     later.0.lock().clear(); // the device list
     for _ in 0..3 {
+        turn(&mut s, "System alerts");
         s.press("System alerts");
     }
     let jobs = std::mem::take(&mut *later.0.lock());
@@ -313,10 +342,12 @@ fn wake_status_and_voice_enrolment() {
     let mut s = sheet(|_| {});
     publish(&mut s, Event::WakeStatus { status: WakeState::Ready }); // before it is open
     open(&mut s);
+    turn(&mut s, "Enrol voice");
     assert!(s.sees("Listening for the wake word."));
     publish(&mut s, Event::WakeStatus { status: WakeState::Unavailable });
     assert!(s.sees("Not available on this computer."));
 
+    turn(&mut s, "Enrol voice");
     s.press("Enrol voice");
     s.settle();
     assert_eq!(s.bed.seen(EventKind::EnrolVoiceRequested).len(), 1);
@@ -343,9 +374,11 @@ fn a_request_nobody_hears_says_so() {
     let mut s = sheet_on(bed, &core, vec![]);
     core.bus.publish(Event::OpenSettings);
     s.settle();
+    turn(&mut s, "Enrol voice");
     s.press("Enrol voice");
     s.settle();
     assert!(s.sees("Voice enrolment is not available right now.") && !s.disabled("Enrol voice"));
+    turn(&mut s, "Pair phone");
     s.press("Pair phone");
     s.settle();
     assert!(s.sees("The phone remote is not available right now."));
@@ -355,6 +388,7 @@ fn a_request_nobody_hears_says_so() {
 fn phone_pairing_shows_the_code_and_the_picture() {
     let mut s = sheet(|_| {});
     open(&mut s);
+    turn(&mut s, "Pair phone");
     s.press("Pair phone");
     s.settle();
     assert_eq!(s.bed.seen(EventKind::PairPhoneRequested).len(), 1);
@@ -385,6 +419,7 @@ fn a_new_data_folder_is_remembered() {
     open(&mut s);
     let before = core.paths.data_root();
     let mut change = || {
+        turn(&mut s, "Change folder");
         s.press("Change folder");
         s.settle();
         (s.sees("That folder does not exist."), s.sees("Restart to use the new data folder."))
@@ -407,6 +442,7 @@ fn the_notes_folder_is_picked_and_cleared() {
     let mut s = sheet_on(bed, &core, vec![None, Some(home), Some(vault.clone())]);
     open(&mut s);
     let mut choose = || {
+        turn(&mut s, "Choose notes folder");
         s.press("Choose notes folder");
         s.settle();
         (core.config.str("notes_folder"), s.sees("Alfred cannot use that folder for notes."))
@@ -428,6 +464,7 @@ fn the_notes_folder_is_picked_and_cleared() {
 fn replacing_the_key_never_shows_one() {
     let mut s = sheet(|bed| bed.core.config.set("gemini_api_key", OLD_KEY.into()).unwrap());
     open(&mut s);
+    turn(&mut s, "Save key");
     assert_eq!(s.value("Gemini API key"), "");
     s.press("Save key");
     s.settle();
@@ -439,6 +476,29 @@ fn replacing_the_key_never_shows_one() {
     assert_eq!(s.bed.seen(EventKind::ApiKeySaved).len(), 1);
     assert!(s.sees("Key saved.") && s.value("Gemini API key").is_empty());
     assert!(!s.ever_saw(OLD_KEY) && !s.ever_saw(NEW_KEY));
+}
+
+#[test]
+fn a_page_keeps_what_was_typed_when_it_goes() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    s.press_focus("Your name");
+    s.frame(vec![Input::Text("Bruce".into())]);
+    s.press("Keys");
+    assert_eq!(s.bed.core.config.user_name(), "Bruce");
+    publish(&mut s, Event::OpenSettingsPage { page: "What's new".into() });
+    assert!(s.sees(&format!("This is version {}.", env!("CARGO_PKG_VERSION"))));
+}
+
+#[test]
+fn skills_are_listed_and_shown() {
+    let mut s = sheet(|bed| skills::save(&bed.core.paths, "Tea", "Making tea", "1. Boil.").unwrap());
+    publish(&mut s, Event::OpenSettingsPage { page: "Skills".into() });
+    assert!(s.sees("Making tea"));
+    s.press("View: Tea");
+    let shown = Event::ShowContent { title: "Tea".into(), text: "Making tea\n\n1. Boil.".into() };
+    assert_eq!(s.bed.seen(EventKind::ShowContent), [shown]);
+    assert!(!s.overlays[0].visible());
 }
 
 #[test]

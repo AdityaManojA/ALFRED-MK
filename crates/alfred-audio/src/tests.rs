@@ -501,6 +501,21 @@ fn ring_keeps_order_and_prebuffers() {
 }
 
 #[test]
+fn a_sound_effect_is_no_speech_and_gives_way_to_it() {
+    let rig = speaker_rig(1);
+    let stream = rig.sound.stream(0);
+    rig.speaker.tick(vec![0.25; 3]);
+    assert_eq!(stream.pull_f32(2), [0.25; 2]);
+    assert_eq!(stream.pull_f32(2), [0.25, 0.0]);
+    assert!(rig.speaker.idle_since().is_some() && rig.speaker.pending_s() == 0.0 && rig.drained() == 0);
+    rig.speaker.tick(vec![0.25; 3]);
+    rig.speaker.play(&[1, 2]);
+    rig.speaker.tick(vec![0.25; 3]);
+    assert_eq!(stream.pull(4), [1, 2, 0, 0]);
+    assert_eq!(rig.drained(), 1);
+}
+
+#[test]
 fn a_short_reply_starts_after_the_prebuffer_wait() {
     let rig = speaker_rig(3600);
     rig.speaker.play(&[7]);

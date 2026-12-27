@@ -189,10 +189,21 @@ impl Stage {
             "Setup",
             "Permissions",
             "Memory",
+            "Guide",
         ];
-        let ids =
-            ["toasts", "pills", "content", "image", "confirm", "settings", "setup", "permissions", "memory"];
-        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8, 9]);
+        let ids = [
+            "toasts",
+            "pills",
+            "content",
+            "image",
+            "confirm",
+            "settings",
+            "setup",
+            "permissions",
+            "memory",
+            "guide",
+        ];
+        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8, 9, 10]);
         shown
             .filter(|(_, i)| self.overlays[*i].visible())
             .map(|((id, name), _)| {

@@ -8,12 +8,12 @@ use alfred_core::{Core, Res, Services};
 use alfred_ui_kit::{Overlay, primary_button, theme};
 use egui::{Align, Align2, Button, Context, Label, Layout, Order, Rect, RichText, ScrollArea, TextEdit, Ui};
 
-use crate::{area, dim, heading, keep_order, layer, panel, question_open};
+use crate::{area, dim, guide, heading, keep_order, layer, panel, question_open};
 
 /// category, key, value
 type Fact = (String, String, String);
 
-const OFFER: &str = "Alfred can ask you four short questions to get to know you. Answer aloud or by typing, and \
+pub(crate) const OFFER: &str = "Alfred can ask you four short questions to get to know you. Answer aloud or by typing, and \
                      say stop at any time.";
 const WARNING: &str = "Forget every fact, promise and past conversation? This also clears the chat and cannot be \
                        undone. The log files stay.";
@@ -52,6 +52,15 @@ struct Done {
     facts: Vec<Fact>,
     note: String,
     offer: bool,
+}
+
+/// Alfred starts to ask. Err: what to say instead.
+pub(crate) fn first_conversation(services: &Services) -> Result<(), &'static str> {
+    let session = services.session.get().filter(|s| s.state() != State::Offline);
+    let session = session.ok_or("Alfred is offline right now. Try again when he is connected.")?;
+    session.wake("first conversation");
+    session.say(Prompt::tagged("FIRST_CONVERSATION", QUESTIONS).key("first conversation").ttl(3600.0));
+    Ok(())
 }
 
 impl MemoryPanel {
@@ -100,15 +109,9 @@ impl MemoryPanel {
     }
 
     fn first_conversation(&mut self) {
-        match self.services.session.get().filter(|s| s.state() != State::Offline) {
-            Some(session) => {
-                session.wake("first conversation");
-                session.say(
-                    Prompt::tagged("FIRST_CONVERSATION", QUESTIONS).key("first conversation").ttl(3600.0),
-                );
-                self.open = false; // so that the conversation is in view
-            }
-            None => self.note = "Alfred is offline right now. Try again when he is connected.".into(),
+        match first_conversation(&self.services) {
+            Ok(()) => self.open = false, // so that the conversation is in view
+            Err(note) => self.note = note.into(),
         }
     }
 
@@ -224,6 +227,9 @@ impl Overlay for MemoryPanel {
         self.ctx = ctx.clone();
         for event in self.rx.try_iter().collect::<Vec<_>>() {
             let asked = event == Event::OpenMemory;
+            if !asked && guide::step(&self.core).is_some() {
+                continue; // the guide ends with the same offer
+            }
             if asked {
                 self.show_up();
             }

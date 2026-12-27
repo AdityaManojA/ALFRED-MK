@@ -161,6 +161,12 @@ events! {
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
     OpenMemory,
+    /// page: a name in the settings sheet's list of pages.
+    OpenSettingsPage { page: String },
+    /// The first-start guide, from its first step.
+    OpenGuide,
+    /// A fresh conversation; what is remembered stays.
+    NewChat,
     QuitRequested,
 }
 

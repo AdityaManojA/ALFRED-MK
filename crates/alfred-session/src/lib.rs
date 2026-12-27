@@ -100,6 +100,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
         EventKind::ConfigChanged,
         EventKind::ShuttingDown,
         EventKind::QuitRequested,
+        EventKind::NewChat,
     ];
     bus.subscribe(
         &kinds,
@@ -116,6 +117,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
                 Event::ConfigChanged { keys } => Cmd::Config(keys.clone()),
                 Event::ShuttingDown => Cmd::Shutdown { own: false },
                 Event::QuitRequested => Cmd::QuitSeen,
+                Event::NewChat => Cmd::ClearChat,
                 _ => return,
             };
             let _ = tx.send(cmd); // fails only after the session ended

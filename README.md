@@ -40,7 +40,7 @@ window; it keeps the tools and the files of the Python versions.
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
   it to the menu bar icon.
-- **Tools.** 85 tools, grouped as in the architecture document:
+- **Tools.** 86 tools, grouped as in the architecture document:
 
 | Group | Tools |
 |---|---|
@@ -57,7 +57,7 @@ window; it keeps the tools and the files of the Python versions.
 | Communication | `gmail_manager`, `send_message`, `meeting_notes` |
 | Files | `file_controller`, `search_documents`, `storage_report`, `desktop_control`, `file_processor` |
 | Computer | `computer_settings`, `computer_control`, `window_manager`, `open_app` |
-| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen` |
+| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen`, `skills` |
 | System and clipboard | `system_status`, `system_monitor`, `process_manager`, `update_app_icon`, `game_updater`, `clipboard_manager`, `clipboard_history`, `protocol_engine` |
 
 Ask in your own words; the names above are what the model calls. Some tools exist only where
@@ -67,6 +67,13 @@ native-app driver are macOS only.
 - **Marks on the screen** (macOS). While Alfred works in an app or a page he rings what he is about
   to use and says it in a caption. Ask "where is the export button" and he points at it. The marks
   let every click through. Settings > "Show what Alfred is doing on screen" turns them off.
+- **Skills.** How-to notes in `~/.alfred/skills/<name>/SKILL.md`. Alfred reads one when it fits a job.
+  Say "learn this" after a job and he writes one, after your Yes. A skill is text: it runs nothing
+  and changes nothing about what needs a Yes.
+- **Scheduled jobs.** "Every day at 8 sum up the news." One Yes puts it on the schedule; anything in
+  it that sends or deletes asks again. Alfred has to be running and online at that time.
+- **First start.** A short guide (name, permissions, a first try, four questions). It goes on after a
+  restart, and Settings > You opens it again. Quiet sound effects are in Settings, off by default.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash) wait for a click on Yes or No. The model cannot answer for you.
 

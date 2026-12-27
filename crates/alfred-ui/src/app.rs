@@ -24,9 +24,9 @@ use crate::tray::{self, Tray};
 use crate::video::{self, Transport};
 use crate::window::{Areas, FOOTER_HINT, Place, View, elide, title};
 
-/// ConfirmBanner, SettingsSheet, SetupPanel and PermissionsPanel: the last ones alfred_ui_panels::overlays() gives.
+/// ConfirmBanner, SettingsSheet, SetupPanel, PermissionsPanel, MemoryPanel and Guide: the last ones alfred_ui_panels::overlays() gives.
 /// They lie above the video, whose native picture would cover them.
-const ABOVE_VIDEO: usize = 4;
+const ABOVE_VIDEO: usize = 6;
 
 /// From the tray, the file dialog and the image worker.
 enum Action {
@@ -218,6 +218,8 @@ impl App {
             | Event::OpenSettings
             | Event::OpenPermissions { .. }
             | Event::OpenMemory
+            | Event::OpenSettingsPage { .. }
+            | Event::OpenGuide
             | Event::ConfirmRequested { .. }
             | Event::NeedsSetup { .. }
             | Event::ShowContent { .. }
@@ -304,7 +306,7 @@ impl App {
         self.core.workers.spawn("file-dialog", Box::new(wait));
     }
     /// The topmost overlay that wants it, else the video, else Interrupt. The video lies below
-    /// the last four overlays.
+    /// the last ABOVE_VIDEO overlays.
     fn escape(&mut self) {
         let video = self.media.video().is_some();
         for i in (0..self.layers.len()).rev() {
@@ -398,6 +400,34 @@ impl App {
         ui.put(areas.you, line(&self.view.you, theme::BODY, theme::TEXT_DIM));
         ui.put(areas.file, line(&self.view.file, theme::SMALL, theme::TEXT_DIM));
         self.input_bar(ui, areas.input);
+        self.quick(ui, areas.quick);
+    }
+
+    /// Common things, one click away.
+    fn quick(&mut self, ui: &mut Ui, area: Rect) {
+        let ask = |text: &str| Event::UserText { text: text.into(), source: "ui".into() };
+        let page = |page: &str| Event::OpenSettingsPage { page: page.into() };
+        let buttons = [
+            ("New chat", "Start afresh. What Alfred remembers stays", Event::NewChat),
+            ("My day", "Weather, calendar and reminders for today", ask("Give me my daily brief.")),
+            ("Reminders", "What is coming up", ask("What reminders do I have?")),
+            ("Memory", "What Alfred remembers about you", Event::OpenMemory),
+            ("Skills", "Your how-to notes for Alfred", page("Skills")),
+            ("What's new", "What changed in Alfred", page("What's new")),
+        ];
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(area));
+        ui.columns(buttons.len(), |columns| {
+            for (ui, (name, help, event)) in columns.iter_mut().zip(buttons) {
+                let button = Button::new(RichText::new(name).size(theme::SMALL)).truncate();
+                if ui
+                    .add_sized(vec2(ui.available_width(), area.height()), button)
+                    .on_hover_text(help)
+                    .clicked()
+                {
+                    self.publish(event);
+                }
+            }
+        });
     }
 
     fn input_bar(&mut self, ui: &mut Ui, area: Rect) {

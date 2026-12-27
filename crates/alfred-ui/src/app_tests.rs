@@ -74,14 +74,14 @@ struct Rig {
     out: egui::FullOutput,
 }
 impl Rig {
-    /// Nine overlays, as alfred_ui_panels gives them.
+    /// Eleven overlays, as alfred_ui_panels gives them.
     fn new() -> Self {
         Self::with(|_| {})
     }
     fn with(setup: impl FnOnce(&TestBed)) -> Self {
         let bed = TestBed::new();
         setup(&bed);
-        let probes: Vec<Rc<RefCell<Probe>>> = (0..9).map(|_| Rc::default()).collect();
+        let probes: Vec<Rc<RefCell<Probe>>> = (0..11).map(|_| Rc::default()).collect();
         let player: Rc<RefCell<Player>> = Rc::default();
         let deps = UiDeps {
             core: bed.core.clone(),
@@ -312,13 +312,13 @@ fn a_broken_overlay_is_removed_and_the_window_goes_on() {
     }
     rig.probes[8].borrow_mut().visible = true;
     rig.pass(vec![]);
-    assert_eq!(rig.app.layers.len(), 8);
+    assert_eq!(rig.app.layers.len(), 10);
     let passes = rig.probes[8].borrow().passes;
     rig.pass(vec![]);
     assert_eq!(rig.probes[8].borrow().passes, passes + 1);
     let areas = Areas::new(Rect::from_min_size(Pos2::ZERO, SIZE));
     assert_eq!(rig.probes[8].borrow().area, Some(areas.middle));
-    assert!(rig.app.layers.iter().filter(|l| l.above_video).count() == 4);
+    assert!(rig.app.layers.iter().filter(|l| l.above_video).count() == 6);
 }
 
 #[test]
@@ -401,6 +401,8 @@ fn a_hidden_window_still_shows_and_quits() {
         Event::OpenSettings,
         Event::OpenPermissions { row: None },
         Event::OpenMemory,
+        Event::OpenSettingsPage { page: text() },
+        Event::OpenGuide,
         Event::ConfirmRequested { key: text(), title: text(), detail: text(), timeout_s: 90.0 },
         Event::NeedsSetup { reason: "invalid_key".into() },
         Event::ShowContent { title: text(), text: text() },
@@ -459,6 +461,25 @@ fn retry_and_settings_buttons() {
     rig.click("Retry");
     rig.click("Settings");
     assert_eq!((rig.count(EventKind::RetryRequested), rig.count(EventKind::OpenSettings)), (1, 1));
+}
+
+#[test]
+fn the_quick_buttons_fit_and_ask() {
+    let mut rig = Rig::new();
+    rig.size = MIN_SIZE;
+    (0..2).for_each(|_| rig.pass(vec![]));
+    let row = Areas::new(Rect::from_min_size(Pos2::ZERO, MIN_SIZE)).quick;
+    for (name, kind) in [
+        ("New chat", EventKind::NewChat),
+        ("My day", EventKind::UserText),
+        ("Memory", EventKind::OpenMemory),
+        ("Skills", EventKind::OpenSettingsPage),
+    ] {
+        let at = rig.find(name).unwrap();
+        assert!(row.expand(1.0).contains_rect(at), "{name} {at:?} in {row:?}");
+        rig.click(name);
+        assert_eq!(rig.count(kind), 1, "{name}");
+    }
 }
 
 #[test]

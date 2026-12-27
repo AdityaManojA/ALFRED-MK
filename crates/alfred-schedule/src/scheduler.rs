@@ -183,8 +183,12 @@ impl TaskScheduler {
     }
 
     fn say(&self, text: &str, key: &str) {
+        self.send(Prompt::announce(text), key);
+    }
+    fn send(&self, prompt: Prompt, key: &str) {
+        let text = prompt.text.clone();
         match self.services.session.get() {
-            Some(s) => s.say(Prompt::announce(text).key(key).ttl(600.0)),
+            Some(s) => s.say(prompt.key(key).ttl(600.0)),
             None => self.core.bus.toast(text, Level::Info),
         }
     }
@@ -197,17 +201,24 @@ impl TaskScheduler {
         if text.is_empty() {
             text = task.s("name").to_owned();
         }
+        let job = task.s("action_type") == "job";
+        let title = if job { "Scheduled job" } else { "Reminder" };
         let said = if now - at > Duration::seconds(120) {
-            format!("Missed reminder from {}: {text}", at.format("%H:%M"))
+            format!("Missed {} from {}: {text}", title.to_lowercase(), at.format("%H:%M"))
         } else {
-            format!("Reminder: {text}")
+            format!("{title}: {text}")
         };
-        self.say(&said, task.s("id"));
+        if job {
+            // The model does the work with its tools; what is risky still waits for Yes on screen.
+            self.send(Prompt::tagged("SCHEDULED_JOB", said).tools_allowed(), task.s("id"));
+        } else {
+            self.say(&said, task.s("id"));
+        }
         let platform = self.platform.clone();
         self.core.workers.spawn(
             "notify",
             Box::new(move || {
-                if let Err(e) = platform.notify("Reminder", &text) {
+                if let Err(e) = platform.notify(title, &text) {
                     log::debug!("notify failed: {e}");
                 }
             }),
@@ -285,7 +296,7 @@ impl Scheduler for TaskScheduler {
         if !["once", "daily"].contains(&recurrence) {
             bail!("A task repeats once or daily.");
         }
-        if !["speak", "reminder", "macro"].contains(&action_type) {
+        if !["speak", "reminder", "macro", "job"].contains(&action_type) {
             bail!("Unknown task type '{action_type}'.");
         }
         let payload = match payload {

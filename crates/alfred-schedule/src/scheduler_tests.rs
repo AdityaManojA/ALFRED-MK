@@ -239,3 +239,15 @@ fn without_start_nothing_is_armed_and_stop_disarms() {
     bed.time.advance(600.0);
     assert!(bed.session.texts().is_empty());
 }
+
+#[test]
+fn a_job_is_given_to_the_model_with_its_tools() {
+    let (bed, s) = started();
+    add(&s, "scheduled job", 1, "daily", "job", "sum up the news".into());
+    bed.time.advance(60.0);
+    let said = bed.session.said.lock();
+    let [prompt] = said.as_slice() else { panic!("{} prompts", said.len()) };
+    assert_eq!((&*prompt.tag, &*prompt.text), ("SCHEDULED_JOB", "Scheduled job: sum up the news"));
+    assert!(prompt.tools_allowed);
+    assert_eq!(s.tasks(true).len(), 1, "again tomorrow");
+}

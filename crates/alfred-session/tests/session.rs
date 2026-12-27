@@ -420,6 +420,21 @@ async fn a_routine_runs_its_steps_through_one_loop_guard() {
     r.finish();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_scheduled_job_may_repeat_the_calls_of_the_last_one() {
+    let r = Rig::new().tool("echo", |t| t, |_, _| Ok("hi".into())).start().await;
+    for id in ["1", "2"] {
+        r.session.say(Prompt::tagged("SCHEDULED_JOB", "Scheduled job: news").tools_allowed());
+        r.settle().await;
+        r.push([calls(&[(id, "echo")])]).await;
+        r.reply([Ev::Audio(pcm())]).await;
+        r.advance(5.0).await;
+    }
+    let texts: Vec<String> = r.replies().into_iter().map(|x| x.1).collect();
+    assert_eq!(texts, ["hi", "hi"]);
+    r.finish();
+}
+
 // ---- connection ----
 #[tokio::test(start_paused = true)]
 async fn rule6_a_network_loss_keeps_the_handle_and_the_devices() {

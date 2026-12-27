@@ -283,6 +283,9 @@ impl Task {
         {
             if self.send(SendKind::AppPrompt, [ClientMsg::Text(wire_text(&p))]).await {
                 self.ts.on_prompt_sent(now, p.tools_allowed);
+                if p.tag == "SCHEDULED_JOB" {
+                    self.ts.epoch += 1; // the user's own request, made earlier: yesterday's calls do not count
+                }
             } else {
                 self.outbox.put(p, now); // refused: it stays
             }

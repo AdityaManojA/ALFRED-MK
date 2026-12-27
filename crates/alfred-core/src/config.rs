@@ -29,7 +29,7 @@ pub fn defaults() -> Map<String, Value> {
         "ui_frosted": true, "debug_timestamps": false, "screen_marks": true,
         "suppress_other_media": true, "video_play_destination": "app",
         "city": "", "global_hotkey": "", "start_at_login": false,
-        "notes_folder": "",
+        "notes_folder": "", "sound_effects": false,
     });
     match table {
         Value::Object(m) => m,

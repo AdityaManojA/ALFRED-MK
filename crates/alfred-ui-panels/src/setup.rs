@@ -5,11 +5,15 @@ use alfred_core::Core;
 use alfred_core::bus::{Event, EventKind, Subscription};
 use alfred_ui_kit::{Overlay, primary_button};
 use egui::text_edit::TextEditState;
-use egui::{Align, Align2, Context, Id, Key, Label, Layout, Order, Rect, TextEdit, Ui};
+use egui::{Align, Align2, Context, Id, Key, Label, Layout, Order, Rect, RichText, TextEdit, Ui};
 
 use crate::{area, dim, heading, keep_order, layer, panel, question_open};
 
 const BAD_KEY: &str = "That does not look like an API key.";
+const FREE_KEY: &str = "https://aistudio.google.com/apikey";
+const PRIVACY: &str = "The key stays in a file on this Mac. While Alfred is awake, what you say and type goes to Google \
+                       Gemini, and so do pictures of your screen or camera when a request needs them. The wake word is \
+                       heard on this Mac only.";
 const NOT_SAVED: &str = "I could not save the key. Check that the config folder can be written.";
 
 /// A password field that always starts empty: a stored key is never put on screen or logged.
@@ -151,6 +155,7 @@ impl Overlay for SetupPanel {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     ui.label(heading("Connect to Gemini"));
                     ui.add(Label::new(self.reason).wrap());
+                    ui.hyperlink_to(RichText::new("Get a free key from Google").underline(), FREE_KEY);
                     let mut save = self.key.show(ui);
                     if self.fresh && !ui.is_sizing_pass() {
                         self.key.focus(ui.ctx());
@@ -164,6 +169,7 @@ impl Overlay for SetupPanel {
                             });
                         });
                     });
+                    ui.add(Label::new(dim(PRIVACY)).wrap());
                     if save {
                         self.note = self.key.save(ui.ctx());
                     }

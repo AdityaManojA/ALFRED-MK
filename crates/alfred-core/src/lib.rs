@@ -16,6 +16,7 @@ pub mod paths;
 pub mod platform;
 pub mod proc;
 pub mod services;
+pub mod skills;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;

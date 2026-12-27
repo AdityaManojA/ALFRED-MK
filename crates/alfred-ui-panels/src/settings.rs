@@ -1,5 +1,7 @@
 //! SettingsSheet: the one settings surface. Read from Config when it opens; every control writes
 //! at once, on a worker. Nothing here calls the backend.
+mod pages;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -7,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
 use alfred_core::config::VOICES;
+use alfred_core::skills::{self, Skill};
 use alfred_core::text::elide;
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, theme};
@@ -20,7 +23,7 @@ use serde_json::{Map, Value};
 use crate::setup::KeyField;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 11] = [
+const TOGGLES: [&str; 12] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -32,8 +35,25 @@ const TOGGLES: [&str; 11] = [
     "ui_frosted",
     "screen_marks",
     "start_at_login",
+    "sound_effects",
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
+
+/// Name and rows of each page, in the order of the list on the left. New pages go at the end.
+const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 10] = [
+    ("You", SettingsSheet::page_you),
+    ("Voice and sound", SettingsSheet::page_voice),
+    ("Keys", SettingsSheet::page_keys),
+    ("Proactive", SettingsSheet::page_proactive),
+    ("Window", SettingsSheet::page_window),
+    ("Data", SettingsSheet::page_data),
+    ("Phone", SettingsSheet::page_phone),
+    ("Gemini key", SettingsSheet::page_key),
+    ("Skills", SettingsSheet::page_skills),
+    ("What's new", SettingsSheet::page_news),
+];
+/// Width of the list of pages.
+const SIDE: f32 = 132.0;
 
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 /// Shows a folder dialog with a title, starting at a path, and hands over the answer later, on any thread.
@@ -73,6 +93,7 @@ enum Done {
     Folder(Option<Result<PathBuf, &'static str>>),
     /// The same for the notes folder.
     Notes(Option<Result<PathBuf, &'static str>>),
+    Skills(Vec<Skill>),
 }
 
 /// Changes waiting to be written, and whether a worker is writing. One writer at a time, so two
@@ -109,12 +130,17 @@ pub struct SettingsSheet {
     linked: bool,
     pairing: Option<(String, String)>,
     qr: Option<TextureHandle>,
+    /// The number of the page on show.
+    page: usize,
+    /// None until the worker has read them.
+    skills: Option<Vec<Skill>>,
 }
 
 impl SettingsSheet {
     pub fn new(core: &Arc<Core>, services: &Arc<Services>, pick: PickFolder) -> Self {
         let (rx, _sub) = core.bus.channel(&[
             EventKind::OpenSettings,
+            EventKind::OpenSettingsPage,
             EventKind::WakeStatus,
             EventKind::EnrolVoiceProgress,
             EventKind::PhonePairing,
@@ -147,6 +173,8 @@ impl SettingsSheet {
             linked: false,
             pairing: None,
             qr: None,
+            page: 0,
+            skills: None,
         }
     }
 
@@ -174,6 +202,8 @@ impl SettingsSheet {
                 names.inspect_err(|e| log::warn!("settings.devices kind={kind:?} {e}")).unwrap_or_default()
             }))
         });
+        let paths = self.core.paths.clone();
+        self.work("list-skills", move || Done::Skills(skills::list(&paths)));
     }
 
     /// Runs `job` on a worker; its result comes back in logic().
@@ -226,17 +256,28 @@ impl SettingsSheet {
         }
     }
 
-    fn close(&mut self) {
+    /// What was typed on the page that goes away is kept; a key is not.
+    fn turn_to(&mut self, page: usize) {
         for key in TEXTS {
             self.commit(key);
         }
         self.key.wipe();
+        self.page = page;
+    }
+    fn close(&mut self) {
+        self.turn_to(0);
         self.open = false;
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
             Event::OpenSettings if !self.open => self.load(),
+            Event::OpenSettingsPage { page } => {
+                if !self.open {
+                    self.load();
+                }
+                self.turn_to(PAGES.iter().position(|p| p.0 == page).unwrap_or(0));
+            }
             Event::WakeStatus { status } => {
                 self.wake = match status {
                     WakeState::Ready => "Listening for the wake word.",
@@ -278,6 +319,7 @@ impl SettingsSheet {
                 }
             }
             Done::Devices(names) => self.devices = Some(names),
+            Done::Skills(all) => self.skills = Some(all),
             Done::Qr(picture) => {
                 let look = TextureOptions::NEAREST;
                 self.qr = picture.map(|p| self.ctx.load_texture("pairing", p, look));
@@ -441,9 +483,18 @@ impl SettingsSheet {
     // ---- the sheet ----
     fn body(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
+        PAGES[self.page].1(self, ui);
+    }
+    fn page_you(&mut self, ui: &mut Ui) {
         Self::section(ui, "Identity");
         self.text(ui, "Assistant name", "assistant_name", "");
         self.text(ui, "Your name", "user_name", "How to address you");
+        if Self::button(ui, "The guide from the first start", "Open guide", true) {
+            self.close();
+            self.core.bus.publish(Event::OpenGuide);
+        }
+    }
+    fn page_voice(&mut self, ui: &mut Ui) {
         Self::section(ui, "Voice");
         self.choice(ui, "Voice", "voice_name", &VOICES.map(|v| (v.to_owned(), v.to_owned())));
         self.toggle(ui, "Think before answering", "thinking_enabled");
@@ -451,6 +502,7 @@ impl SettingsSheet {
         Self::section(ui, "Audio");
         self.device(ui, "Microphone", "input_device", 0);
         self.device(ui, "Speaker", "output_device", 1);
+        self.toggle(ui, "Quiet sound effects", "sound_effects");
         Self::section(ui, "Wake word");
         self.toggle(ui, "Wake word", "wake_word_enabled");
         Self::info(ui, self.wake);
@@ -463,14 +515,20 @@ impl SettingsSheet {
             }
         }
         Self::info(ui, &self.enrol);
+    }
+    fn page_keys(&mut self, ui: &mut Ui) {
         Self::section(ui, "Keys");
         self.toggle(ui, "Push to talk", "push_to_talk_enabled");
         self.text(ui, "Global hotkey", "global_hotkey", "for example ctrl+shift+space");
+    }
+    fn page_proactive(&mut self, ui: &mut Ui) {
         Self::section(ui, "Proactive");
         self.toggle(ui, "Morning brief", "morning_brief_enabled");
         self.toggle(ui, "Check-ins", "proactive_checkins");
         self.toggle(ui, "System alerts", "system_alerts");
         self.toggle(ui, "Wellbeing remarks", "wellbeing_remarks");
+    }
+    fn page_window(&mut self, ui: &mut Ui) {
         Self::section(ui, "Window");
         self.toggle(ui, "Frosted background", "ui_frosted");
         self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
@@ -478,6 +536,8 @@ impl SettingsSheet {
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });
         }
+    }
+    fn page_data(&mut self, ui: &mut Ui) {
         Self::section(ui, "Data");
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
@@ -497,6 +557,8 @@ impl SettingsSheet {
         if Self::button(ui, "What Alfred remembers", "Memory", true) {
             self.core.bus.publish(Event::OpenMemory);
         }
+    }
+    fn page_phone(&mut self, ui: &mut Ui) {
         Self::section(ui, "Phone");
         if Self::button(ui, "Phone remote", "Pair phone", true) {
             let missing = "The phone remote is not available right now.";
@@ -513,6 +575,8 @@ impl SettingsSheet {
                 ui.vertical_centered(|ui| ui.add(picture.alt_text("Pairing code to scan with the phone")));
             }
         }
+    }
+    fn page_key(&mut self, ui: &mut Ui) {
         Self::section(ui, "API key");
         let entered = self.key.show(ui);
         if Self::button(ui, "Replace the Gemini key", "Save key", true) || entered {
@@ -541,7 +605,7 @@ impl Overlay for SettingsSheet {
     }
     fn show(&mut self, ui: &mut Ui, within: Rect) {
         self.popup_open = Popup::is_any_open(ui.ctx());
-        let width = (within.width() - 40.0).min(560.0);
+        let width = (within.width() - 40.0).min(680.0);
         let height = (within.height() - 40.0).min(680.0);
         let frosted = self.flags.get("ui_frosted").copied().unwrap_or(true);
         area(self.layer, "Settings", within)
@@ -561,7 +625,13 @@ impl Overlay for SettingsSheet {
                     });
                     // Always there, so that the rows do not jump when it changes.
                     ui.add(Label::new(RichText::new(self.note).color(theme::TEXT)).truncate());
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.body(ui));
+                    ui.horizontal_top(|ui| {
+                        self.side(ui);
+                        ui.vertical(|ui| {
+                            let page = ScrollArea::vertical().id_salt(self.page).auto_shrink(false);
+                            page.show(ui, |ui| self.body(ui));
+                        });
+                    });
                 });
             });
     }

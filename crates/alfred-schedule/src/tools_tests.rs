@@ -258,3 +258,15 @@ fn schedule_task_takes_the_day_from_either_argument() {
     assert_eq!(out, "Reminder set. Today at 9:00 PM: pack for tomorrow.");
     assert_eq!(tasks(&bed).len(), 2);
 }
+
+#[test]
+fn a_job_is_scheduled_only_after_yes() {
+    let bed = bed();
+    let args = json!({"text": "every day at 8 am sum up the news", "action_type": "job"});
+    assert!(bed.call("schedule_task", args).starts_with("[CONFIRMATION_PENDING]"));
+    assert!(tasks(&bed).is_empty());
+    assert_eq!(bed.answer(true), "Job scheduled. Every day at 8:00 AM: sum up the news.");
+    assert_eq!(tasks(&bed)[0].s("action_type"), "job");
+    let list = bed.call("reminder", json!({"action": "list"}));
+    assert_eq!(list, "job: sum up the news, every day at 8:00 AM.");
+}

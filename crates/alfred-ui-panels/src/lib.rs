@@ -1,6 +1,7 @@
 //! Everything that floats over the window.
 mod confirm;
 mod content;
+mod guide;
 mod image_view;
 mod memory;
 mod permissions;
@@ -19,7 +20,7 @@ use alfred_ui_kit::{Overlay, panel_frame, theme};
 use egui::{AreaState, Color32, Context, Id, LayerId, Order, Rect, RichText, Stroke, Ui};
 
 /// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
-/// SetupPanel, PermissionsPanel, MemoryPanel, in this z-order.
+/// SetupPanel, PermissionsPanel, MemoryPanel, Guide, in this z-order.
 pub fn overlays(
     core: &Arc<Core>,
     services: &Arc<Services>,
@@ -36,6 +37,7 @@ pub fn overlays(
         Box::new(setup::SetupPanel::new(core)),
         Box::new(permissions::PermissionsPanel::new(core, platform)),
         Box::new(memory::MemoryPanel::new(core, services)),
+        Box::new(guide::Guide::new(core, services, platform)),
     ]
 }
 
@@ -61,7 +63,10 @@ fn keep_order(ctx: &Context, layer: LayerId, visible: bool) {
 
 /// A question lies above the sheet, the setup panel and the permissions, so Esc is for it first. For logic().
 fn question_open(ctx: &Context) -> bool {
-    let layer = layer(Order::Foreground, "confirm");
+    is_open(ctx, Order::Foreground, "confirm")
+}
+fn is_open(ctx: &Context, order: Order, name: &str) -> bool {
+    let layer = layer(order, name);
     // Visible alone is not enough: keep_order() asks for the top for closed panels too.
     ctx.memory(|m| m.areas().is_visible(&layer))
         && AreaState::load(ctx, layer.id).is_some_and(|a| a.interactable)
@@ -154,9 +159,19 @@ mod tests {
         s.settle();
         let order: Vec<_> = s.ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         let at = |n: &str| order.iter().position(|id| *id == Id::unique(n)).unwrap();
-        let names =
-            ["toasts", "pills", "content", "image", "settings", "setup", "permissions", "memory", "confirm"]
-                .map(|n| (at(n), n));
+        let names = [
+            "toasts",
+            "pills",
+            "content",
+            "image",
+            "settings",
+            "setup",
+            "permissions",
+            "memory",
+            "guide",
+            "confirm",
+        ]
+        .map(|n| (at(n), n));
         assert!(names.is_sorted(), "{names:?}");
     }
 
@@ -167,13 +182,13 @@ mod tests {
         let wants: Vec<bool> = s.overlays.iter().map(|o| o.wants_escape()).collect();
         assert_eq!(
             wants,
-            [false, false, true, false, false, true, false, false, false, false],
+            [false, false, true, false, false, true, false, false, false, false, false],
             "the question is on top"
         );
         s.escape();
         let answers = s.bed.seen(alfred_core::bus::EventKind::ConfirmAnswered);
         assert_eq!(answers, [Event::ConfirmAnswered { key: "k".into(), accepted: false }]);
-        for i in [9, 8, 7, 6, 2] {
+        for i in [9, 8, 7, 6, 10, 2] {
             assert!(s.overlays[i].wants_escape(), "{i}");
             s.escape();
             assert!(!s.overlays[i].visible(), "{i}");

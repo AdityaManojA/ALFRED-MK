@@ -11,10 +11,10 @@ use egui::{Align, Align2, Button, Context, Label, Layout, Order, Rect, RichText,
 use crate::{area, dim, heading, keep_order, layer, panel, question_open, toasts};
 
 /// While the panel is open.
-const EVERY_S: f64 = 2.0;
+pub(crate) const EVERY_S: f64 = 2.0;
 const SCROLLS: u8 = 3;
 /// Worth a word at the start: common requests need them. Camera and other apps can wait.
-const IMPORTANT: [Perm; 4] = [Perm::Accessibility, Perm::Screen, Perm::Microphone, Perm::Browser];
+pub(crate) const IMPORTANT: [Perm; 4] = [Perm::Accessibility, Perm::Screen, Perm::Microphone, Perm::Browser];
 /// Config: the missing permissions the user has seen and waved away, as `state()` writes them.
 const DISMISSED: &str = "permission_notice_dismissed";
 const REPAIR: &str = "Repair removes the entry macOS holds for Alfred. The switch goes off, and you turn it on \
@@ -61,7 +61,9 @@ fn offers(which: Perm, grant: Grant) -> (bool, bool) {
 
 fn repaired(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing).",
+        Perm::Accessibility => {
+            "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing)."
+        }
         Perm::Screen => {
             "The old entry is gone and System Settings is open. Turn Alfred on in the top list (press + and \
              choose Alfred if it is missing), then quit Alfred and open it again."
@@ -74,24 +76,24 @@ fn repaired(which: Perm) -> &'static str {
     }
 }
 
-type Rows = Vec<(Perm, Grant)>;
+pub(crate) type Rows = Vec<(Perm, Grant)>;
 
 /// The last test of every permission.
-struct Health {
+pub(crate) struct Health {
     core: Arc<Core>,
     platform: Arc<dyn Platform>,
     /// None until the first test is done.
-    rows: Option<Rows>,
+    pub rows: Option<Rows>,
     done: (mpsc::Sender<Rows>, mpsc::Receiver<Rows>),
     testing: bool,
     focused: bool,
 }
 impl Health {
-    fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
+    pub fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
         let (core, platform) = (core.clone(), platform.clone());
         Self { core, platform, rows: None, done: mpsc::channel(), testing: false, focused: false }
     }
-    fn test(&mut self, ctx: &Context) {
+    pub fn test(&mut self, ctx: &Context) {
         if std::mem::replace(&mut self.testing, true) {
             return;
         }
@@ -103,7 +105,7 @@ impl Health {
         self.core.workers.spawn("permissions", Box::new(job));
     }
     /// True when there are new results. `shown`: test again each time the window becomes active.
-    fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
+    pub fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
         let focused = ctx.input(|i| i.focused);
         let came = !std::mem::replace(&mut self.focused, focused) && focused;
         if came && shown {

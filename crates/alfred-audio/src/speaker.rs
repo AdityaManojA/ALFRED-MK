@@ -35,6 +35,9 @@ struct Ring {
     idle_since: Option<f64>,
     /// Something has reached the device.
     played: bool,
+    /// A sound effect and how much of it is out. Only heard while there is no voice.
+    tick: Vec<f32>,
+    tick_at: usize,
 }
 struct Shared {
     core: Arc<Core>,
@@ -58,6 +61,8 @@ impl Speaker {
             first_at: 0.0,
             idle_since: Some(core.clock.mono()),
             played: false,
+            tick: vec![],
+            tick_at: 0,
         };
         let shared = Shared {
             core,
@@ -69,6 +74,17 @@ impl Speaker {
             taps: Arc::default(),
         };
         Self { engine, shared: Arc::new(shared) }
+    }
+    /// A sound effect at the ring's rate. It is not speech: the turn does not wait for it, and a voice
+    /// that plays or starts drops it.
+    pub fn tick(&self, samples: Vec<f32>) {
+        if self.engine.is_live(KIND) {
+            let mut ring = self.shared.ring.lock();
+            let old = std::mem::replace(&mut ring.tick, samples);
+            ring.tick_at = if ring.idle_since.is_none() { ring.tick.len() } else { 0 };
+            drop(ring); // frees the old one outside the lock
+            drop(old);
+        }
     }
 }
 impl SpeakerSink for Speaker {
@@ -140,6 +156,7 @@ impl Shared {
             ring.first_at = now;
         }
         ring.buf.extend(pcm);
+        ring.tick_at = ring.tick.len();
         let over = ring.buf.len().saturating_sub(cap);
         ring.buf.drain(..over); // the oldest audio goes
         ring.idle_since = None;
@@ -149,6 +166,7 @@ impl Shared {
         let was_playing = {
             let mut ring = self.ring.lock();
             ring.buf.clear();
+            ring.tick_at = ring.tick.len();
             ring.started = false;
             self.flushes.fetch_add(1, Ordering::Release);
             let was_playing = ring.idle_since.is_none();
@@ -170,7 +188,7 @@ impl Shared {
     /// `out` becomes silence.
     fn take(&self, out: &mut [f32], engine: &Thread) -> usize {
         let now = self.core.clock.mono();
-        let (mut n, mut squares, mut drained) = (0, 0.0, false);
+        let (mut n, mut squares, mut drained, mut ticked) = (0, 0.0, false, 0);
         // Others hold the lock for microseconds; after a bounded try this block is silence.
         let ring = (0..64).find_map(|_| {
             self.ring.try_lock().or_else(|| {
@@ -179,6 +197,12 @@ impl Shared {
             })
         });
         if let Some(mut ring) = ring {
+            if ring.tick_at < ring.tick.len() {
+                let left = &ring.tick[ring.tick_at..];
+                ticked = out.len().min(left.len());
+                out[..ticked].copy_from_slice(&left[..ticked]);
+                ring.tick_at += ticked;
+            }
             if !ring.started && !ring.buf.is_empty() {
                 ring.started = ring.buf.len() >= self.core.tunables.out_prebuffer_samples
                     || now - ring.first_at >= PREBUFFER_WAIT_S;
@@ -197,13 +221,13 @@ impl Shared {
                 }
             }
         }
-        out[n..].fill(0.0);
+        out[n.max(ticked)..].fill(0.0);
         self.core.meter.set_out(loudness(squares, n));
         if drained {
             self.drains.fetch_add(1, Ordering::Release);
             engine.unpark();
         }
-        n
+        n.max(ticked)
     }
 }
 

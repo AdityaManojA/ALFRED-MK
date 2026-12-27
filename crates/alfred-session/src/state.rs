@@ -65,7 +65,7 @@ impl GateView {
 
 pub struct TurnState {
     t: Tunables,
-    /// Bumped only by real user input.
+    /// Bumped only by real user input, and by a job the user put on the schedule.
     pub epoch: u64,
     pub turn: Turn,
     net: Net,

@@ -933,6 +933,12 @@ events! {
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
     OpenMemory,
+    /// page: a name in the settings sheet's list of pages.
+    OpenSettingsPage { page: String },
+    /// The first-start guide, from its first step.
+    OpenGuide,
+    /// A fresh conversation; what is remembered stays.
+    NewChat,
     QuitRequested,
 }
 
@@ -2332,7 +2338,7 @@ pub trait PromptBuilder: Send + Sync {
 /// Stored tasks keep the on-disk JSON shape (id, name, trigger_time, recurrence, action_type,
 /// payload, status, warned, acknowledged).
 pub trait Scheduler: Send + Sync {
-    /// recurrence "once" | "daily"; action_type "speak" | "reminder" | "macro"; payload is an
+    /// recurrence "once" | "daily"; action_type "speak" | "reminder" | "macro" | "job"; payload is an
     /// object, or text that becomes {"message": text}. Returns the stored task.
     fn add(
         &self,
@@ -3833,7 +3839,7 @@ pub mod alfred_session {
 pub mod alfred_ui_panels {
     use super::*;
     /// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
-    /// SetupPanel, PermissionsPanel, MemoryPanel, in this z-order.
+    /// SetupPanel, PermissionsPanel, MemoryPanel, Guide, in this z-order.
     pub fn overlays(
         _core: &Arc<Core>,
         _services: &Arc<Services>,
