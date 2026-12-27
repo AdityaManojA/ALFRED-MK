@@ -47,9 +47,11 @@ pub(crate) struct Host {
     watch: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 impl Host {
-    /// Main thread only. `photographed`: screenshots show the marks (the demo).
+    /// Main thread only. `photographed`: screenshots show the marks (the demo); ALFRED_MARKS_PHOTO=1
+    /// in the environment does the same, for tests.
     pub(crate) fn start(core: &Arc<Core>, photographed: bool) -> Option<Self> {
         MainThreadMarker::new()?;
+        let photographed = photographed || std::env::var_os("ALFRED_MARKS_PHOTO").is_some_and(|v| v == "1");
         let (tell, events) = std::sync::mpsc::channel();
         let kinds = [
             EventKind::Marks,
@@ -477,14 +479,52 @@ define_class!(
     }
 );
 
+fn unavailable() -> alfred_core::AlfredError {
+    alfred_core::AlfredError::internal("The overlay needs the main thread.")
+}
+/// This process as an app without a Dock icon, for a run without Alfred's window.
+fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    app
+}
+/// Handles events for `secs`: by hand, so the card's x works without a window too.
+fn pump(app: &NSApplication, secs: f64) {
+    let end = NSDate::dateWithTimeIntervalSinceNow(secs);
+    // SAFETY: Foundation's constant.
+    let mode = unsafe { NSDefaultRunLoopMode };
+    while let Some(e) =
+        app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&end), mode, true)
+    {
+        app.sendEvent(&e);
+    }
+}
+
+/// Shows the marks that `job` makes on a worker thread; they stay for `hold` seconds after it, or as long
+/// as they live.
+pub(crate) fn during(core: &Arc<Core>, hold: f64, job: Box<dyn FnOnce() + Send>) -> Res<()> {
+    let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
+    let app = bare_app(mtm);
+    let _host = Host::start(core, false).ok_or_else(unavailable)?;
+    let (tell, done) = std::sync::mpsc::channel::<()>();
+    let work = move || {
+        let _tell = tell; // dropped at the end of the job, also when it panics
+        job();
+    };
+    core.workers.spawn("marks-job", Box::new(work));
+    while matches!(done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+        pump(&app, 0.05);
+    }
+    pump(&app, hold);
+    Ok(())
+}
+
 /// Shows every mark once, about 13 s, through the real channel. Says what it found out about focus and
 /// clicks.
 pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
-    let unavailable = || alfred_core::AlfredError::internal("The overlay needs the main thread.");
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory); // no Dock icon
-    app.finishLaunching();
+    let app = bare_app(mtm);
     let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
     let before = front();
     let _host = Host::start(core, true).ok_or_else(unavailable)?;
@@ -493,17 +533,6 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let actor = core.clone();
     core.workers.spawn("overlay-demo", Box::new(move || play(&actor, screen)));
 
-    // Events are pumped by hand, so the card's x works here too.
-    let pump = |secs: f64| {
-        let end = NSDate::dateWithTimeIntervalSinceNow(secs);
-        // SAFETY: Foundation's constant.
-        let mode = unsafe { NSDefaultRunLoopMode };
-        while let Some(e) =
-            app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&end), mode, true)
-        {
-            app.sendEvent(&e);
-        }
-    };
     // Every window a click at `p` could go to, from the top; the lock screen may lie over all.
     let under = |p: Pos2| {
         let p = unflip(Rect::from_min_size(p, vec2(0.0, 0.0)), mtm).origin;
@@ -515,7 +544,7 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     };
     let mut said = String::new();
     let mut check = |name: &str, ok: bool| said += &format!("{} {name}\n", if ok { "PASS" } else { "FAIL" });
-    pump(1.5);
+    pump(&app, 1.5);
     let seen = with(|g, _| {
         let panels: Vec<_> = g.panes.iter().map(|p| p.panel.clone()).collect();
         let painted = g.panes.first().and_then(|p| p.canvas.ivars().1.borrow().first().map(reach));
@@ -528,14 +557,14 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
         "a click on a mark reaches the window below",
         painted.is_some_and(|p| panels.iter().all(|w| !under(p).contains(&w.windowNumber()))),
     );
-    pump(9.5);
+    pump(&app, 9.5);
     panels
         .extend(with(|g, _| g.panes.iter().map(|p| p.panel.clone()).collect::<Vec<_>>()).unwrap_or_default());
     let close =
         with(|g, _| g.close.as_ref().map(|(at, panel)| (at.center(), panel.windowNumber()))).flatten();
     check("the card's x takes the click", close.is_some_and(|(at, number)| under(at).contains(&number)));
     check("no panel has the keyboard", panels.iter().all(|p| !p.isKeyWindow()) && !app.isActive());
-    pump(2.2);
+    pump(&app, 2.2);
     check(
         "everything is gone at the end",
         with(|g, _| g.panes.is_empty() && g.close.is_none()) == Some(true),

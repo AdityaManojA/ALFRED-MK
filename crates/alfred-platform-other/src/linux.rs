@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alfred_core::platform::{Button, Permissions, Platform, Power, Toggle, WinState, WindowInfo};
+use alfred_core::platform::{Button, Platform, Power, Toggle, WinState, WindowInfo};
 use alfred_core::proc::Cmd;
 use alfred_core::store::atomic_write;
 use alfred_core::{AlfredError, Core, Res};
@@ -423,9 +423,5 @@ impl Platform for Linux {
     }
     fn autostart_enabled(&self) -> bool {
         self.autostart_file().exists()
-    }
-    fn permissions(&self) -> Permissions {
-        // No per-app permission prompts on a Linux desktop session.
-        Permissions { accessibility: true, automation: true, microphone: true, camera: true, screen: true }
     }
 }

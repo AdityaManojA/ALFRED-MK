@@ -40,6 +40,28 @@ pub struct Spot {
     pub at: Area,
     /// "File > Export…" when only the menu it is in can be seen; `at` is then that menu's title.
     pub via: String,
+    /// Who found it: "accessibility" or "page".
+    pub from: &'static str,
+    /// Of several things that are one place: how many of them can be seen.
+    pub parts: usize,
+}
+
+/// One piece of text or one control of a window or a page, with what tells its meaning. Lengths are in
+/// the space of whoever read it: only the driver turns them into places on the screen.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Bit {
+    /// Never what the user typed.
+    pub text: String,
+    /// In words: "button", "column header", "text".
+    pub kind: String,
+    /// Where it is when that is not the main content: "side panel", "navigation", "toolbar".
+    pub part: String,
+    pub control: bool,
+    /// Not scrolled out of view, and as far as is known not covered.
+    pub seen: bool,
+    pub at: Area,
+    /// The table cell around it; empty outside tables.
+    pub cell: Area,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,12 +138,12 @@ pub fn caption(text: &str) -> Mark {
 }
 
 /// How well a label fits the words someone said: 0 the whole label, 1 whole words in it. Case, "…"
-/// and punctuation around a word do not count; part of a word never fits.
+/// and punctuation around a word do not count, nor the # of "#1042"; part of a word never fits.
 pub fn rank(label: &str, words: &str) -> Option<u8> {
     let bare = |s: &str| -> Vec<String> {
         let around = |c: char| c.is_whitespace() || ",.;:()[]\"'…!?“”‘’".contains(c);
         s.split_whitespace()
-            .map(|w| w.trim_matches(around).to_lowercase())
+            .map(|w| w.trim_matches(around).trim_start_matches('#').to_lowercase())
             .filter(|w| !w.is_empty())
             .collect()
     };
@@ -196,6 +218,9 @@ mod tests {
             ("Name:", "Name", Some(0)),
             ("Save changes", "save", Some(1)),
             ("Don't Save, please", "save", Some(1)),
+            ("Order #1042", "1042", Some(1)),
+            ("#1042", "#1042", Some(0)),
+            ("#", "#", None),
             ("Saved", "save", None),
             ("clip:speed.mp4", "speed", None),
             ("New Note", "note new", None),

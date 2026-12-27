@@ -74,6 +74,18 @@ pub fn overlay_demo(core: &Arc<alfred_core::Core>) -> Res<String> {
     }
 }
 
+/// Shows the marks that `job` makes, without Alfred's window: they stay for `hold` seconds after it. Main
+/// thread.
+pub fn marks_during(core: &Arc<alfred_core::Core>, hold: f64, job: Box<dyn FnOnce() + Send>) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    return marks::mac::during(core, hold, job);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (core, hold, job);
+        Err(AlfredError::unsupported())
+    }
+}
+
 /// Where a saved position may be, in points from the top left of the main screen.
 fn screens(deps: &UiDeps) -> Vec<egui::Rect> {
     #[cfg(target_os = "macos")]

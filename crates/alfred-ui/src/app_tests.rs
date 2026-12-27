@@ -74,14 +74,14 @@ struct Rig {
     out: egui::FullOutput,
 }
 impl Rig {
-    /// Seven overlays, as alfred_ui_panels gives them.
+    /// Nine overlays, as alfred_ui_panels gives them.
     fn new() -> Self {
         Self::with(|_| {})
     }
     fn with(setup: impl FnOnce(&TestBed)) -> Self {
         let bed = TestBed::new();
         setup(&bed);
-        let probes: Vec<Rc<RefCell<Probe>>> = (0..7).map(|_| Rc::default()).collect();
+        let probes: Vec<Rc<RefCell<Probe>>> = (0..9).map(|_| Rc::default()).collect();
         let player: Rc<RefCell<Player>> = Rc::default();
         let deps = UiDeps {
             core: bed.core.clone(),
@@ -263,10 +263,10 @@ fn escape_goes_to_the_topmost_overlay_then_the_video_then_interrupts() {
     rig.key(Key::Escape);
     assert_eq!(rig.count(EventKind::Interrupt), 1);
     rig.probes[2].borrow_mut().visible = true;
-    rig.probes[4].borrow_mut().visible = true;
+    rig.probes[5].borrow_mut().visible = true;
     rig.player.borrow_mut().loaded = true;
     rig.key(Key::Escape);
-    assert_eq!((rig.probes[4].borrow().escaped, rig.probes[2].borrow().escaped), (1, 0));
+    assert_eq!((rig.probes[5].borrow().escaped, rig.probes[2].borrow().escaped), (1, 0));
     rig.key(Key::Escape); // the video lies above the content panel
     assert_eq!(rig.bed.seen(EventKind::VideoCommand), [Event::VideoCommand { cmd: VideoCmd::Stop }]);
     rig.player.borrow_mut().loaded = false;
@@ -310,15 +310,15 @@ fn a_broken_overlay_is_removed_and_the_window_goes_on() {
         let mut p = rig.probes[3].borrow_mut();
         (p.visible, p.broken) = (true, true);
     }
-    rig.probes[6].borrow_mut().visible = true;
+    rig.probes[8].borrow_mut().visible = true;
     rig.pass(vec![]);
-    assert_eq!(rig.app.layers.len(), 6);
-    let passes = rig.probes[6].borrow().passes;
+    assert_eq!(rig.app.layers.len(), 8);
+    let passes = rig.probes[8].borrow().passes;
     rig.pass(vec![]);
-    assert_eq!(rig.probes[6].borrow().passes, passes + 1);
+    assert_eq!(rig.probes[8].borrow().passes, passes + 1);
     let areas = Areas::new(Rect::from_min_size(Pos2::ZERO, SIZE));
-    assert_eq!(rig.probes[6].borrow().area, Some(areas.middle));
-    assert!(rig.app.layers.iter().filter(|l| l.above_video).count() == 3);
+    assert_eq!(rig.probes[8].borrow().area, Some(areas.middle));
+    assert!(rig.app.layers.iter().filter(|l| l.above_video).count() == 4);
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn the_picture_makes_way_for_a_confirmation() {
     assert_eq!(rig.count(EventKind::ToggleAwake), 0); // the orb behind it gets nothing
     rig.publish(Event::VideoCommand { cmd: VideoCmd::Volume(20) });
     assert_eq!(rig.app.transport.volume, 20);
-    rig.probes[4].borrow_mut().visible = true;
+    rig.probes[5].borrow_mut().visible = true;
     rig.pass(vec![]);
     assert_eq!(rig.player.borrow().place, HostRect::default());
 }
@@ -399,6 +399,7 @@ fn a_hidden_window_still_shows_and_quits() {
     for event in [
         Event::ShowWindow,
         Event::OpenSettings,
+        Event::OpenPermissions { row: None },
         Event::ConfirmRequested { key: text(), title: text(), detail: text(), timeout_s: 90.0 },
         Event::NeedsSetup { reason: "invalid_key".into() },
         Event::ShowContent { title: text(), text: text() },
@@ -423,11 +424,11 @@ fn a_hidden_window_still_shows_and_quits() {
 fn odd_sizes_and_times_do_not_panic() {
     let mut rig = Rig::new();
     rig.player.borrow_mut().loaded = true;
-    rig.probes[4].borrow_mut().visible = true;
+    rig.probes[5].borrow_mut().visible = true;
     for size in [vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(200.0, 90.0), vec2(6000.0, 300.0)] {
         rig.size = size;
         (0..2).for_each(|_| rig.pass(vec![]));
-        rig.probes[4].borrow_mut().visible = false;
+        rig.probes[5].borrow_mut().visible = false;
     }
 }
 

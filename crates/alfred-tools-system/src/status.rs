@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use alfred_core::proc::Cmd;
 use alfred_core::tool::{boolean, integer, number, string};
-use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
+use alfred_core::{Args, Event, Registry, Res, Tool, ToolCtx, bail};
 use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System};
 
 use crate::processes::{kill, line, parse_action};
@@ -169,23 +169,17 @@ fn health(ctx: &ToolCtx, probe: &Probe) -> Res<String> {
     Ok(parts.join(" "))
 }
 
+fn missing_permissions(ctx: &ToolCtx) -> String {
+    let all = ctx.platform.permissions();
+    all.iter().filter(|(_, g)| g.is_missing()).map(|(p, _)| p.label()).collect::<Vec<_>>().join(", ")
+}
+
 /// Version, plus anything that is missing; said only by system_status.
 fn app_state(ctx: &ToolCtx) -> String {
     let mut out = format!("Alfred version {}.", env!("CARGO_PKG_VERSION"));
-    let p = ctx.platform.permissions();
-    let denied: Vec<&str> = [
-        ("accessibility", p.accessibility),
-        ("automation", p.automation),
-        ("microphone", p.microphone),
-        ("camera", p.camera),
-        ("screen recording", p.screen),
-    ]
-    .iter()
-    .filter(|(_, granted)| !granted)
-    .map(|(name, _)| *name)
-    .collect();
-    if !denied.is_empty() {
-        out += &format!(" Missing permissions: {}.", denied.join(", "));
+    let missing = missing_permissions(ctx);
+    if !missing.is_empty() {
+        out += &format!(" Missing permissions: {missing}.");
     }
     let down: Vec<String> =
         ctx.services.loaded().iter().filter(|s| !s.1).map(|s| s.0.replace('_', " ")).collect();
@@ -208,6 +202,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("kill", "terminate"),
     ("sockets", "sockets"),
     ("connections", "sockets"),
+    ("permissions", "permissions"),
 ];
 
 fn monitor(args: &Args, ctx: &ToolCtx, probe: &Probe) -> Res<String> {
@@ -215,6 +210,15 @@ fn monitor(args: &Args, ctx: &ToolCtx, probe: &Probe) -> Res<String> {
         "status" => health(ctx, probe),
         "throttle" => Ok(NO_PRIORITY.into()),
         "sockets" => Ok(NO_SOCKETS.into()),
+        "permissions" => {
+            ctx.core.bus.publish(Event::OpenPermissions { row: None });
+            let missing = missing_permissions(ctx);
+            Ok(if missing.is_empty() {
+                "I opened my Permissions panel. Nothing is refused.".into()
+            } else {
+                format!("I opened my Permissions panel. Not working: {missing}.")
+            })
+        }
         "terminate" => {
             if !args.has("pid") {
                 return Ok("Which process id should I end?".into());
@@ -254,10 +258,11 @@ pub fn register(reg: &mut Registry, probe: Probe) {
             "system_monitor",
             "Inspects system load and runaway processes. status gives the health reading, watch \
              lists processes above the CPU threshold, terminate ends a process by pid after an \
-             on-screen confirmation.",
+             on-screen confirmation, permissions checks what macOS lets you do ('check your \
+             permissions') and opens the Permissions panel.",
             move |args, ctx| monitor(args, ctx, &probe),
         )
-        .param("action", string("status | watch | throttle | resume | terminate | sockets"))
+        .param("action", string("status | watch | throttle | resume | terminate | sockets | permissions"))
         .param("pid", integer("Process id to terminate"))
         .param("pause", boolean("Unused; pausing is not supported"))
         .param("cpu_threshold", number("CPU percent of one core that counts as heavy (default 90)"))
@@ -341,6 +346,26 @@ pub mod tests {
         }
         assert_eq!(bed.call("system_monitor", json!({"action": "sockets"})), NO_SOCKETS);
         assert!(bed.call("system_monitor", json!({"action": "dance"})).starts_with("Unknown action 'dance'"));
+    }
+
+    #[test]
+    fn permissions_open_the_panel() {
+        use alfred_core::platform::{Grant, Perm};
+        let bed = bed();
+        let ask = || bed.call("system_monitor", json!({"action": "permissions"}));
+        assert!(ask().ends_with("Nothing is refused."));
+        *bed.platform.grants.lock() = vec![
+            (Perm::Accessibility, Grant::Denied),
+            (Perm::Screen, Grant::NotWorking),
+            (Perm::Camera, Grant::NotAsked),
+            (Perm::Browser, Grant::Unknown),
+        ];
+        assert!(ask().ends_with("Not working: Accessibility, Screen Recording."));
+        let opened = bed.seen(alfred_core::EventKind::OpenPermissions);
+        assert_eq!(opened, vec![Event::OpenPermissions { row: None }; 2]);
+        bed.proc.on(&["pmset"], "");
+        let status = bed.call("system_status", json!({}));
+        assert!(status.contains("Missing permissions: Accessibility, Screen Recording."), "{status}");
     }
 
     #[test]

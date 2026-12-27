@@ -4,6 +4,7 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use alfred_core::platform::Perm;
 use alfred_core::proc::{Cmd, ProcResult};
 use alfred_core::services::Capture;
 use alfred_core::{AlfredError, Res, bail};
@@ -35,10 +36,8 @@ fn picture(done: ProcResult) -> Res<Vec<u8>> {
     }
     let low = done.err.to_lowercase();
     if done.code == REFUSED || ["not authorized", "permission", "denied"].iter().any(|w| low.contains(w)) {
-        return Err(AlfredError::needs_user(
-            "I am not allowed to use the camera. Allow camera access for me in the system privacy \
-             settings.",
-        ));
+        let say = format!("I am not allowed to use the camera. {}", Perm::Camera.fix());
+        return Err(AlfredError::needs_user(say));
     }
     match done.code {
         124 => bail!("The camera did not answer in time."),

@@ -22,6 +22,13 @@ pub(crate) fn text_part(n: usize) -> String {
 pub(crate) fn locate(target: &str) -> Res<String> {
     Ok(call(&format!("send(locate({}))", quote(target)?)))
 }
+/// All text and controls, as JSON; place() takes their numbers.
+pub(crate) fn bits() -> String {
+    call("send(bits())")
+}
+pub(crate) fn place(of: &[usize], words: &str, scroll: bool) -> Res<String> {
+    Ok(call(&format!("send(place({of:?},{},{scroll}))", quote(words)?)))
+}
 /// "wait" until the page has settled after action `id`, then what the action changed, as JSON.
 pub(crate) fn check(id: u64) -> String {
     call(&format!("check({id})"))

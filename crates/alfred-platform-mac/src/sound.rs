@@ -16,7 +16,7 @@ const MAIN_VOLUME: u32 = u32::from_be_bytes(*b"vmvc");
 
 /// Only these two expose a scriptable volume: name, bundle id, and the scripts, which hold no
 /// user text.
-const PLAYERS: [(&str, &str, &str, &str); 2] = [
+pub(crate) const PLAYERS: [(&str, &str, &str, &str); 2] = [
     (
         "Spotify",
         "com.spotify.client",

@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::boot::Core;
 use crate::bus::{Event, Level};
 use crate::confirm::Confirm;
-use crate::platform::Platform;
+use crate::platform::{Perm, Platform};
 use crate::services::{Prompt, Services};
 use crate::{AlfredError, ErrorKind, Res, bail};
 
@@ -434,6 +434,10 @@ impl Registry {
             Err(_) => format!("Tool '{name}' failed: an internal error.").into(),
         };
         let text = out.text.trim();
+        // Here, because a tool may also return a refusal as its answer.
+        if let row @ Some(_) = Perm::refused_in(text) {
+            ctx.core.bus.publish(Event::OpenPermissions { row });
+        }
         out.text = if text.is_empty() { "Done.".into() } else { text.chars().take(cap).collect() };
         out
     }
@@ -467,6 +471,20 @@ mod tests {
         }
         assert!(rejected(tool("two", |_, _| Ok("".into())).required(&["nope"])));
         assert!(!rejected(tool("two", |_, _| Ok("".into())).required(&["a"])));
+    }
+
+    #[test]
+    fn a_refusal_opens_its_permission_also_when_it_is_the_answer() {
+        let bed = bed(vec![
+            tool("err", |_, _| Err(AlfredError::needs_user(format!("No. {}", Perm::Screen.fix())))),
+            tool("ok", |_, _| Ok(Perm::Browser.fix().into())),
+            tool("other", |_, _| Err(AlfredError::needs_user("That is a password field."))),
+        ]);
+        for name in ["err", "ok", "other"] {
+            bed.call(name, json!({}));
+        }
+        let open = |p| Event::OpenPermissions { row: Some(p) };
+        assert_eq!(bed.seen(EventKind::OpenPermissions), [open(Perm::Screen), open(Perm::Browser)]);
     }
 
     #[test]

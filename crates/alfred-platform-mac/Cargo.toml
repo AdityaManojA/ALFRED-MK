@@ -16,6 +16,7 @@ dispatch2.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-application-services.workspace = true
 objc2-av-foundation.workspace = true
 objc2-core-audio.workspace = true
 objc2-core-foundation.workspace = true

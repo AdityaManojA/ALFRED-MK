@@ -9,7 +9,7 @@ const OSA: &[&str] = &["osascript"];
 fn bed(out: &str) -> (TestBed, Page) {
     let bed = TestBed::new();
     bed.proc.on(OSA, out);
-    let page = Page::new(bed.core.clone());
+    let page = Page::new(bed.core.clone(), Box::new(|_, _| None));
     (bed, page)
 }
 fn script(bed: &TestBed) -> String {
@@ -141,6 +141,7 @@ fn stderr_becomes_a_sentence() {
             "In Google Chrome: View",
         ),
         ("Safari", "Not authorized to send Apple events to Safari. (-1743)", NeedsUser, "Automation"),
+        ("Safari", "Not authorized to send Apple events to System Events. (-1743)", NeedsUser, "other apps"),
         ("Safari", "osascript is not allowed to send keystrokes. (1002)", NeedsUser, "Accessibility"),
     ] {
         let (bed, page) = bed("");
@@ -408,17 +409,46 @@ fn picks_the_named_or_the_default_browser() {
 }
 
 #[test]
-fn a_place_on_the_screen_counts_only_when_the_page_is_sure() {
-    let place = |sure: bool| {
-        json!({"name": "Go", "kind": "button", "x": 10.5, "y": 90, "w": 40, "h": 20, "sure": sure})
-            .to_string()
+fn a_place_on_the_screen_counts_only_when_the_page_rests_and_the_browser_confirms_it() {
+    let place = |more: Value| {
+        let mut out = json!({"name": "Go", "kind": "button", "x": 10.5, "y": 90, "w": 40, "h": 20,
+            "wide": 800, "high": 600, "title": "Shop", "pinched": false});
+        out.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        out.to_string()
     };
-    let (bed, page) = bed(&place(true));
+    let (bed, mut page) = bed(&place(json!({})));
+    assert!(page.locate("Safari", "Go").unwrap().at.is_empty()); // the browser does not confirm it
+    page.on_screen = Box::new(|app, part| {
+        assert_eq!((app, part.title.as_str(), part.shown), ("Safari", "Shop", (800.0, 600.0)));
+        Some(Area { x: part.at.x + 100.0, ..part.at })
+    });
     let spot = page.locate("Safari", HOSTILE).unwrap();
-    assert_eq!((spot.name.as_str(), spot.at), ("Go", Area { x: 10.5, y: 90.0, w: 40.0, h: 20.0 }));
+    assert_eq!((spot.name.as_str(), spot.at), ("Go", Area { x: 110.5, y: 90.0, w: 40.0, h: 20.0 }));
     assert!(!script(&bed).contains("rm -rf") && argv(&bed)[2].contains("return send(locate("));
-    bed.proc.on(OSA, &place(false));
-    assert!(page.locate("Safari", "Go").unwrap().at.is_empty());
+    assert!(script(&bed).contains("delay 0.2")); // it looks again after scrolling
+    for more in [json!({"go": 1}), json!({"pinched": true})] {
+        bed.proc.on(OSA, &place(more));
+        assert!(page.locate("Safari", "Go").unwrap().at.is_empty());
+    }
     bed.proc.on(OSA, &json!({"err": "none"}).to_string());
     assert_eq!(say(page.locate("Safari", "Go")), "Nothing on the page matches 'Go'.");
+}
+
+#[test]
+fn bits_come_with_what_they_stand_in_and_are_placed_by_number() {
+    let raw = json!({"bits": [
+        {"t": "1.21%", "k": "cell", "p": "", "c": false, "s": true, "a": [10, 20.5, 30, 15], "q": [0, 10, 100, 40]},
+        {"t": "Export", "k": "button", "p": "page header", "c": true, "s": false, "a": [1, 2, 3, 4], "q": null},
+    ]});
+    let (bed, page) = bed(&raw.to_string());
+    let bits = page.bits("Safari").unwrap();
+    assert_eq!(
+        (bits[0].at, bits[0].cell.w, bits[0].seen),
+        (Area { x: 10.0, y: 20.5, w: 30.0, h: 15.0 }, 100.0, true)
+    );
+    assert!(bits[1].control && bits[1].part == "page header" && bits[1].cell.is_empty());
+    bed.proc.on(OSA, "?");
+    assert!(say(page.bits("Safari")).starts_with("I could not read the page"));
+    page.place("Safari", &[3, 4], HOSTILE, true).unwrap_err();
+    assert!(!script(&bed).contains("rm -rf") && argv(&bed)[2].contains("return send(place([3, 4],"));
 }

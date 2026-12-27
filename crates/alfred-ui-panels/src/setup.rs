@@ -196,14 +196,14 @@ mod tests {
         let config = s.bed.core.config.clone();
         config.set("gemini_api_key", OLD_KEY.into()).unwrap();
         needed(&mut s, "invalid_key");
-        assert!(s.overlays[6].visible() && s.overlays[6].wants_escape());
+        assert!(s.overlays[7].visible() && s.overlays[7].wants_escape());
         assert!(s.sees("Gemini did not accept the saved key. Paste a new one."));
 
         // The field has the keyboard already.
         for bad in ["short", " AIza with a space inside "] {
             s.frame(vec![Input::Text(bad.into())]);
             s.press("Save");
-            assert!(s.sees(BAD_KEY) && s.overlays[6].visible());
+            assert!(s.sees(BAD_KEY) && s.overlays[7].visible());
             s.erase();
         }
         assert_eq!(config.str("gemini_api_key"), OLD_KEY);
@@ -213,7 +213,7 @@ mod tests {
         s.key(Key::Enter);
         assert_eq!(config.get("gemini_api_key"), NEW_KEY);
         assert_eq!(s.bed.seen(EventKind::ApiKeySaved).len(), 1);
-        assert!(!s.overlays[6].visible());
+        assert!(!s.overlays[7].visible());
 
         needed(&mut s, "missing_key");
         assert!(s.sees("Paste your Gemini API key to get started."));
@@ -223,7 +223,7 @@ mod tests {
         s.frame(vec![Input::Text("half typed".into())]);
         assert_ne!(s.value("Gemini API key"), "");
         s.escape();
-        assert!(!s.overlays[6].visible());
+        assert!(!s.overlays[7].visible());
         needed(&mut s, "missing_key");
         assert_eq!(s.value("Gemini API key"), "");
         assert!(!s.ever_saw(OLD_KEY) && !s.ever_saw(NEW_KEY));
@@ -237,7 +237,7 @@ mod tests {
         needed(&mut s, "missing_key");
         s.frame(vec![Input::Paste(NEW_KEY.into())]);
         s.press("Save");
-        assert!(s.overlays[6].visible() && s.sees(NOT_SAVED));
+        assert!(s.overlays[7].visible() && s.sees(NOT_SAVED));
         assert_ne!(s.value("Gemini API key"), "");
         assert!(s.bed.seen(EventKind::ApiKeySaved).is_empty() && !s.ever_saw(NEW_KEY));
     }

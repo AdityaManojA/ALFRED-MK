@@ -22,6 +22,11 @@ pub struct FakeNative {
     pub front_fn: Arc<Mutex<Option<FrontFn>>>,
     /// Whether actions succeed.
     pub works: Mutex<bool>,
+    /// Of the microphone, the screen and the running apps.
+    pub grant: Mutex<Grant>,
+    /// Apps that macOS keeps from Alfred, whatever `grant` says.
+    pub refused: Mutex<Vec<&'static str>>,
+    pub bundle: Mutex<String>,
     /// Looks at `front` before an activated app is there.
     pub late: Mutex<usize>,
     coming: Mutex<Option<i32>>,
@@ -117,14 +122,33 @@ impl Native for FakeNative {
     fn trash(&self, path: &str) -> bool {
         self.did(format!("trash {path}"))
     }
-    fn automation_allowed(&self) -> bool {
-        false
+    fn automation(&self, bundle: &str, ask: bool) -> Grant {
+        if ask {
+            self.did(format!("ask {bundle}"));
+        }
+        match () {
+            _ if !self.is_running(bundle) => Grant::Unknown,
+            _ if self.refused.lock().contains(&bundle) => Grant::Denied,
+            _ => *self.grant.lock(),
+        }
     }
-    fn capture_allowed(&self) -> (bool, bool) {
-        (true, false)
+    fn capture(&self, camera: bool) -> Grant {
+        if camera { Grant::NotAsked } else { *self.grant.lock() }
     }
     fn screen_allowed(&self) -> bool {
-        true
+        *self.grant.lock() == Grant::Granted
+    }
+    fn ask_capture(&self, camera: bool) {
+        self.did(format!("ask {}", if camera { "camera" } else { "microphone" }));
+    }
+    fn ask_screen(&self) {
+        self.did("ask screen".into());
+    }
+    fn ask_accessibility(&self) {
+        self.did("ask accessibility".into());
+    }
+    fn bundle_id(&self) -> String {
+        self.bundle.lock().clone()
     }
 }
 
@@ -248,6 +272,9 @@ impl Rig {
             clipboard: Mutex::new("mine".into()),
             front_fn: Arc::default(),
             works: Mutex::new(true),
+            grant: Mutex::new(Grant::Granted),
+            refused: Mutex::default(),
+            bundle: Mutex::default(),
             late: Mutex::default(),
             coming: Mutex::default(),
             audio: Mutex::default(),

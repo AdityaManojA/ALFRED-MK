@@ -51,9 +51,9 @@ section 5, without a body). The risky choices are proven by `tests/spike.rs` in 
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--camera-grab <n>` = camera child. |
+| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--camera-grab <n>` = camera child. |
 | `src/check.rs` | `--check`: build everything, start nothing, run the models, print a pass/fail table; the comparison with spec/legacy_tools.json. |
-| `src/task_cli.rs` | `--browser-task`: its arguments, the run, and the proxy that keeps a test run inside one browser window. |
+| `src/task_cli.rs` | `--browser-task` and `--point`: their arguments, the run, and the proxy that keeps a test run inside one browser window. |
 | `src/wiring.rs` | Builds `Core`, picks the platform, runs every `install` inside `catch_unwind`. |
 | `src/lifecycle.rs` | Builds the session; start and stop order, SIGINT/SIGTERM, the second-quit rule. |
 | `tests/app.rs` | The whole backend against fakes: all 85 tools equal to the legacy schema, a conversation, setup, quitting, and ten simulated idle minutes without a process, a request or a new thread. |
@@ -68,7 +68,7 @@ dependencies only for macOS.
 |---|---|---|
 | **alfred-core** | `error` one error type; `paths` every path; `config` settings; `store` atomic JSON and undo; `bus` events, meter; `marks` what is pointed at on the screen (`Event::Marks`), and `Pointing`, the marks of one job; `tunables` timing constants; `time` clock, timers, workers; `proc` the only process launcher; `net` the only HTTP client; `cache` TTL cache; `guard` path policy; `text` formatting and matching; `logging` file log, redaction, crash log; `confirm` on-screen Yes/No; `tool` registry; `services` traits and bag; `platform` OS traits; `audio`, `link`, `ui` traits; `boot` Core and Boot; `testkit` fakes | reqwest, rustls, tokio, regex, url, serde, tempfile (testkit), unix: libc |
 | **alfred-ui-kit** | `lib` palette, fonts, frame, `Overlay`, `UiDeps` | egui |
-| alfred-platform-mac | `lib` the Platform impl; `apps` open, quit, front app and its notifications; `sound` volume, mute, mic mute (CoreAudio), player volumes; `input` keys, mouse, paste, clipboard; `system` power, toggles, brightness, wallpaper, notify, trash, login item, permissions, dock icon | url, mac: objc2, block2, objc2-foundation, -app-kit, -core-foundation, -core-graphics, -application-services, -core-audio, libc, trash |
+| alfred-platform-mac | `lib` the Platform impl; `apps` open, quit, front app and its notifications; `sound` volume, mute, mic mute (CoreAudio), player volumes; `input` keys, mouse, paste, clipboard; `system` power, toggles, brightness, wallpaper, notify, trash, login item, dock icon; `permissions` tests, asks for and repairs what macOS allows | url, mac: objc2, block2, objc2-foundation, -app-kit, -core-foundation, -core-graphics, -application-services, -core-audio, libc, trash |
 | alfred-mac-drivers | `lib`; `osa` AppleScript runner and its error sentences; `page` browser tabs; `page_js` page scripts; `ax` Accessibility snapshot, press, type, menus, windows; `ax_ffi` the C calls | regex, url, mac: objc2, objc2-foundation, -app-kit, -application-services, -core-foundation, -core-graphics |
 | alfred-platform-other | `lib`; `windows` PowerShell and argv; `linux` argv | regex, url |
 | alfred-audio | `lib`; `devices` names and matching; `engine` the thread that owns the streams; `mic`; `speaker` ring, prebuffer, drain; `resample`; `duck` | cpal, rubato |
@@ -88,10 +88,10 @@ dependencies only for macOS.
 | alfred-tools-comms | `lib`; `imap`; `smtp`; `gmail`; `message`; `meeting` | imap, lettre, mailparse, rustls, regex, scraper |
 | alfred-tools-files | `lib`; `control`; `search`; `storage`; `desktop`; `process` file_processor; `office` docx, pptx, xlsx, pdf text | image, calamine, zip, quick-xml, pdf-extract, sysinfo, regex |
 | alfred-tools-computer | `lib`; `settings`; `actions` the action table and aliases; `control`; `windows`; `open_app` | regex |
-| alfred-tools-agents | `lib`; `browser`; `browser_task`; `app_task`; `claude` the CLI runner; `code`; `show` pointing at things on the screen | regex, url |
+| alfred-tools-agents | `lib`; `browser`; `browser_task`; `app_task`; `claude` the CLI runner; `code`; `show` pointing at things on the screen; `meaning` which of the places that carry the words is meant | regex, url |
 | alfred-tools-system | `lib`; `status`; `processes`; `icon`; `games`; `clipboard`; `routines` | sysinfo, serde_norway, regex |
 | alfred-ui | `lib` run; `app` eframe app; `window` header, caption, input bar, footer; `orb`; `frost`; `video` picture area and transport bar; `tray`; `hotkey`; `marks` drawings over all apps: `scene` what is up, `draw` pixel cells and places, `mac` click-through panels that exist only while a mark is up | alfred-ui-kit, eframe, egui, raw-window-handle, image, rfd, tray-icon, global-hotkey, Windows: window-vibrancy, mac: objc2, block2, dispatch2, objc2-app-kit, -core-graphics, -foundation, libc |
-| alfred-ui-panels | `lib` overlays(); `toasts`; `pills`; `content`; `image_view`; `confirm`; `settings`; `setup` | alfred-ui-kit, egui, image, rfd |
+| alfred-ui-panels | `lib` overlays(); `toasts`; `pills`; `content`; `image_view`; `confirm`; `settings`; `setup`; `permissions` the panel and the notice at the start | alfred-ui-kit, egui, image, rfd |
 | alfred (bin) | section 2 | everything of ours, tokio |
 
 ### Where each tool lives
@@ -291,8 +291,9 @@ is no `enigo`: keys and mouse are CGEvent through objc2-core-graphics.
   `Alfred.app` (default `dist/`; `scripts/install.sh` uses `~/Applications`) with the binary, models, assets, Icons, spec/prompt.txt, an
   Info.plist (bundle id `com.alfred.mark-xii`, usage texts for microphone, camera, Apple events,
   screen capture and local network) and `data_root.txt`. It signs with the identity in
-  `ALFRED_SIGN_ID`, else ad hoc. macOS ties permissions to the signature: with ad hoc signing every
-  rebuild asks again.
+  `ALFRED_SIGN_ID`, else with "Alfred Local Signing" from the keychain, else ad hoc with a warning.
+  macOS ties permissions to the signature: with ad hoc signing every rebuild loses them, so the script
+  stops when the signature of an identity does not name its certificate.
 - CI tests on macOS and runs `cargo check` on Windows and Linux; only macOS is run by hand.
 - The panic strategy stays `unwind`: the registry, the bus and boot rely on `catch_unwind`.
 

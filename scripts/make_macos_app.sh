@@ -19,10 +19,10 @@ ours (bundle id com.alfred.mark-xii or com.alfred.mark-xi); anything else is ref
   --dry-run   print the steps and the destination; build and write nothing
   -h, --help  show this help
 
-Signing: with ALFRED_SIGN_ID set, codesign uses that identity with the hardened runtime
-and the audio, camera and Apple Events entitlements. Without it, ad hoc signing (-).
-macOS ties privacy permissions to the signature, so an ad hoc build asks again after
-every rebuild.
+Signing: codesign uses the identity in ALFRED_SIGN_ID, else "Alfred Local Signing" when the
+keychain has it, with the hardened runtime and the audio, camera and Apple Events
+entitlements. Without either, ad hoc signing (-). macOS ties privacy permissions to the
+signature, so every ad hoc build loses them.
 EOF
 }
 
@@ -73,8 +73,41 @@ check_replaceable() {
   fi
 }
 
+# A local self-signed identity, when the keychain has one, keeps the signature (and so the
+# privacy permissions) the same across rebuilds.
+LOCAL_ID="Alfred Local Signing"
+if [[ -z "${ALFRED_SIGN_ID:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -q "\"$LOCAL_ID\""; then
+  ALFRED_SIGN_ID="$LOCAL_ID"
+fi
+
+warn_ad_hoc() {
+  [[ -z "${ALFRED_SIGN_ID:-}" ]] || return 0
+  cat >&2 <<EOF
+
+WARNING: no signing identity, so this build is signed ad hoc. macOS will treat every rebuild as
+a new app: Accessibility, Screen Recording and the other permissions are lost each time, while
+System Settings may still show their switches on.
+To keep them, create an identity once:
+  1. Open Keychain Access. Menu Keychain Access > Certificate Assistant > Create a Certificate.
+  2. Name: $LOCAL_ID   Identity Type: Self Signed Root   Certificate Type: Code Signing
+  3. Run this script again. It finds the identity by that name.
+
+EOF
+}
+
+# macOS keeps a permission for whatever the designated requirement names: the certificate is the
+# same in every build, a code hash (cdhash) is not.
+check_requirement() {
+  local req
+  req="$(codesign -d -r- "$1" 2>/dev/null)" || fail "codesign could not read the signature of $1."
+  if [[ "$req" != *"certificate "* && "$req" != *"anchor apple"* ]] || [[ "$req" == *cdhash* ]]; then
+    fail "The signature does not name the certificate, so permissions would be lost with every rebuild. Nothing was replaced. Requirement: $req"
+  fi
+}
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   check_replaceable
+  warn_ad_hoc
   cat <<EOF
 Dry run: nothing is built or written.
   1. cargo build --release -p alfred   (in $ROOT; binary in $TARGET_DIR/release/alfred)
@@ -83,7 +116,8 @@ Dry run: nothing is built or written.
      speaker_verifier.onnx, melspectrogram.onnx, embedding_model.onnx), assets/, Icons/,
      spec/prompt.txt, config/protocols.yaml and config/*.png, config/*.ico to Contents/Resources
   4. write data_root.txt ($ROOT) and Info.plist; plutil -lint
-  5. codesign (ALFRED_SIGN_ID: ${ALFRED_SIGN_ID:-not set, ad hoc}); codesign --verify
+  5. codesign (ALFRED_SIGN_ID: ${ALFRED_SIGN_ID:-not set, ad hoc}); codesign --verify; with an identity,
+     check that the signature names the certificate and not a code hash
   6. replace $DEST with the staged bundle
 EOF
   exit 0
@@ -147,12 +181,6 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 PLIST
 plutil -lint "$CONTENTS/Info.plist"
 
-# A local self-signed identity, when the keychain has one, keeps the signature (and so the
-# privacy permissions) the same across rebuilds.
-if [[ -z "${ALFRED_SIGN_ID:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -q '"Alfred Local Signing"'; then
-  ALFRED_SIGN_ID="Alfred Local Signing"
-fi
-
 # Copied files can carry Finder attributes, which codesign rejects.
 xattr -cr "$APP"
 
@@ -174,8 +202,10 @@ else
   codesign --force --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
+[[ -z "${ALFRED_SIGN_ID:-}" ]] || check_requirement "$APP"
 
 check_replaceable
 rm -rf "$DEST"
 mv "$APP" "$DEST"
 echo "Built $DEST (version $VERSION)."
+warn_ad_hoc

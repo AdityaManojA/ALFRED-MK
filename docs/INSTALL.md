@@ -77,7 +77,18 @@ ALFRED_ROOT=/path/to/old/checkout cargo run -p alfred
 ## 5. macOS permissions
 
 macOS asks for each permission the first time a feature needs it. If you answered No, switch it on
-in System Settings. Quit and restart Alfred after changing one.
+in System Settings. Alfred's **Permissions** panel (Settings > Permissions, or say "check your
+permissions") tests each one and has a button to the right page of System Settings. The panel also opens
+by itself when a request fails for a permission. Only Screen Recording needs Alfred to be quit and opened again.
+
+**Why a switch can be on and still not work.** macOS ties a permission to the signature of the app, not to
+its name. An ad hoc signed build has a new signature every time, so the old entry stays in System
+Settings, switched on, but belongs to a build that is gone. A build signed with a certificate keeps its
+permissions, because the signature names the certificate (section 8).
+
+**What Repair does.** It runs `tccutil reset <that permission> com.alfred.mark-xii`: macOS forgets its entry
+for Alfred, for that one permission and no other app. The switch goes off. Alfred asks again, and you turn it on
+once more. Both Automation rows share one entry, so repairing one asks again for every app Alfred controls.
 
 | Permission | System Settings path | Needed for | Without it |
 |---|---|---|---|
@@ -134,8 +145,11 @@ scripts/install.sh
 The app reads your data from this checkout unless you chose another folder, so do not move or delete
 it (rebuild after moving it). Your data folder is not touched by an update. The app is replaced in place in its folder.
 
-With ad hoc signing (no `ALFRED_SIGN_ID`), every rebuild changes the signature, so macOS asks for the
-permissions in section 5 again. To keep them, sign with a stable identity from your Keychain:
+The script signs with the identity named `Alfred Local Signing` when your Keychain has one, and stops if the
+signature does not name the certificate. Without an identity it signs ad hoc and warns: every rebuild then
+loses the permissions in section 5. To create the identity once, open Keychain Access, choose
+**Certificate Assistant > Create a Certificate**, and enter the name `Alfred Local Signing`, identity type
+**Self Signed Root** and certificate type **Code Signing**. To use another identity:
 
 ```bash
 ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
@@ -158,12 +172,15 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
   Only you can read these files; delete them whenever you like.
 - **Try one browser job from the shell.** `alfred --browser-task "GOAL" --tab current` prints every
   step; `alfred --help` lists the options.
+- **See where Alfred would point.** `alfred --point "Export"` rings it in the app in front and prints what
+  it chose, where, and what else fits.
 - **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind once, in about
   13 seconds. Settings > "Show what Alfred is doing on screen" turns them off.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
-- **Alfred cannot hear you.** Check the Microphone permission (section 5) and the microphone chosen in
+- **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in
   Settings.
-- **An action says it is not allowed.** Check Accessibility and Automation (section 5), then restart Alfred.
+- **An action says it is not allowed.** The Permissions panel opens on the row to fix. If its switch is already
+  on, press **Repair** (section 5).
 - **`cargo` not found.** Install Rust from [rustup.rs](https://rustup.rs) and open a new terminal.
 - **`codesign` or `plutil` not found.** Run `xcode-select --install`.
 - **"Refusing to replace"**: the folder already holds an app that is not Alfred. Choose another folder.

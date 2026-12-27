@@ -1,7 +1,7 @@
 //! PowerShell and argv.
 use std::sync::Arc;
 
-use alfred_core::platform::{Button, Permissions, Platform, Power, Toggle, WinState, WindowInfo};
+use alfred_core::platform::{Button, Platform, Power, Toggle, WinState, WindowInfo};
 use alfred_core::proc::{Cmd, ProcResult};
 use alfred_core::{AlfredError, Core, Res};
 
@@ -355,9 +355,5 @@ impl Platform for Windows {
     }
     fn autostart_enabled(&self) -> bool {
         !self.ask(&[&s::run_key(s::AUTOSTART_GET)]).trim().is_empty()
-    }
-    fn permissions(&self) -> Permissions {
-        // Windows asks per device at first use; there is nothing to grant up front.
-        Permissions { accessibility: true, automation: true, microphone: true, camera: true, screen: true }
     }
 }

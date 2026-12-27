@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use alfred_core::Res;
+use alfred_core::platform::{Grant, Perm};
 use alfred_core::proc::{Cmd, Proc};
 use alfred_core::services::Capture;
 use alfred_core::{AlfredError, user};
@@ -26,7 +27,7 @@ impl Drop for Scratch {
 }
 
 pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
-    let failed = || user!("I could not capture the screen. Check that screen recording is allowed for me.");
+    let failed = || user!("I could not capture the screen.");
     let folder = v.paths.cache_dir();
     std::fs::create_dir_all(&folder).map_err(|e| {
         log::warn!("screen capture: no cache folder: {e}");
@@ -54,6 +55,10 @@ pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
             return Ok(Capture { jpeg, note: NOTE.into(), context: context(v, monitor) });
         }
         log::warn!("screen capture failed: monitor={monitor} exit={}", done.code);
+    }
+    let refused = |(p, grant): &(Perm, Grant)| *p == Perm::Screen && grant.is_missing();
+    if v.platform.permissions().iter().any(refused) {
+        return Err(AlfredError::needs_user(format!("{} {}", failed(), Perm::Screen.fix())));
     }
     Err(failed())
 }
@@ -149,8 +154,11 @@ mod tests {
         let bed = TestBed::new();
         bed.proc.on_result(&["screencapture"], 1, "", "could not create image from display");
         let v = service(&bed, bed.proc.clone());
-        let say = "I could not capture the screen. Check that screen recording is allowed for me.";
+        let say = "I could not capture the screen.";
         assert_eq!(v.screen(1).unwrap_err().say, say);
+        *bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Denied)];
+        assert_eq!(Perm::refused_in(&v.screen(1).unwrap_err().say), Some(Perm::Screen));
+        bed.platform.grants.lock().clear();
         bed.proc.on(&["screencapture"], ""); // success, but no file
         assert_eq!(v.screen(1).unwrap_err().say, say);
     }

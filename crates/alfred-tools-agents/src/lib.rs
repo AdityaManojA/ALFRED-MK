@@ -4,9 +4,11 @@ mod browser;
 mod browser_task;
 mod claude;
 mod code;
+mod meaning;
 mod show;
 
 use alfred_core::{Boot, Registry, Res};
+pub use show::{candidates, ring_in_page};
 
 /// Adds this crate's tools; called by install() and by the schema test.
 pub fn register(reg: &mut Registry) {

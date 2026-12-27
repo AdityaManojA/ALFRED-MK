@@ -1,9 +1,12 @@
-//! `alfred --browser-task`: one browser_task from the shell, with the real services.
+//! `alfred --browser-task` and `alfred --point`: one job from the shell, with the real services.
 use std::sync::Arc;
 
+use alfred_core::bus::{Event, EventKind};
+use alfred_core::marks::{Area, Mark, MarkOp, Spot};
 use alfred_core::proc::{Cmd, Proc, ProcResult, RealProc};
 use alfred_core::tool::Cancel;
-use alfred_core::{Boot, Map, ToolCtx, Value, logging};
+use alfred_core::{Boot, Map, Res, ToolCtx, Value, json, logging};
+use parking_lot::Mutex;
 
 /// The tool's arguments and the window it must stay in, or None when `args` do not fit the usage.
 pub fn parse(args: &[&str]) -> Option<(Map<String, Value>, Option<u64>)> {
@@ -30,16 +33,120 @@ pub fn run(boot: Boot, job: Map<String, Value>) -> String {
     if let Err(e) = logging::setup(&core.paths, Arc::new(move || config.secret_values()), true) {
         log::warn!("no trace on stderr: {e}");
     }
-    let ctx = ToolCtx {
-        core: core.clone(),
+    boot.registry.call("browser_task", Value::Object(job), &ctx(&boot), core.tunables.result_cap_chars).text
+}
+fn ctx(boot: &Boot) -> ToolCtx {
+    ToolCtx {
+        core: boot.core.clone(),
         services: boot.services.clone(),
         platform: boot.platform.clone(),
         gate: boot.confirm.clone(),
         cancel: Cancel::default(),
         attached_file: None,
         call_tool: None,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Point {
+    target: String,
+    said: String,
+    style: String,
+    hold: f64,
+    /// The way browser_task finds its next control, not the one of show_on_screen.
+    page: bool,
+    pub window: Option<u64>,
+}
+pub fn parse_point(args: &[&str]) -> Option<Point> {
+    let ([target], options) = args.split_first_chunk()?;
+    let mut p = Point {
+        target: (*target).into(),
+        said: String::new(),
+        style: "ring".into(),
+        hold: 2.0,
+        page: false,
+        window: None,
     };
-    boot.registry.call("browser_task", Value::Object(job), &ctx, core.tunables.result_cap_chars).text
+    for pair in options.chunks(2) {
+        let [flag, value] = pair else { return None };
+        match *flag {
+            "--say" => p.said = (*value).into(),
+            "--style" => p.style = (*value).into(),
+            "--hold" => p.hold = value.parse().ok().filter(|s| (0.0..=60.0).contains(s))?,
+            "--from" if *value == "page" => p.page = true,
+            "--window" => p.window = Some(value.parse().ok()?),
+            _ => return None,
+        }
+    }
+    Some(p)
+}
+
+fn rect(at: &Area) -> Value {
+    json!({"x": at.x, "y": at.y, "w": at.w, "h": at.h})
+}
+fn spot(s: &Spot) -> Value {
+    json!({"label": s.name, "role": s.kind, "from": s.from, "via": s.via, "rect": rect(&s.at)})
+}
+/// One show_on_screen point on the app in front, with the marks up; main thread. `chosen` is null when
+/// nothing was ringed, and `said` tells why.
+pub fn point(boot: Boot, job: Point) -> Res<Value> {
+    let (core, found) = (boot.core.clone(), Arc::new(Mutex::new(Value::Null)));
+    let out = found.clone();
+    let work = move || {
+        let (ctx, put) = (ctx(&boot), Arc::new(Mutex::new(vec![])));
+        let seen = put.clone();
+        let _sub = ctx.core.bus.subscribe(
+            &[EventKind::Marks],
+            Arc::new(move |e| {
+                if let Event::Marks { op: MarkOp::Put { id, mark, .. } } = e {
+                    seen.lock().push((id.clone(), mark.clone()));
+                }
+            }),
+        );
+        let start = ctx.core.clock.mono();
+        let app = ctx.platform.frontmost().0;
+        let (said, took);
+        let all: Vec<Value>;
+        if job.page {
+            let found = alfred_tools_agents::ring_in_page(&ctx, &app, &job.target);
+            took = ctx.core.clock.mono() - start;
+            said = found.as_ref().map_or_else(|e| e.say.clone(), |s| s.name.clone());
+            all = found.iter().map(spot).collect();
+        } else {
+            let args =
+                json!({"action": "point", "target": job.target, "request": job.said, "style": job.style});
+            said = boot.registry.call("show_on_screen", args, &ctx, 4000).text;
+            took = ctx.core.clock.mono() - start;
+            all = alfred_tools_agents::candidates(&ctx, &app, &job.target, &job.said);
+        }
+        let put = put.lock();
+        let chosen =
+            put.iter().find(|(id, _)| id == "show/mark").and_then(|(_, m)| place(m)).map(|at| rect(&at));
+        let numbered: Vec<Value> = put
+            .iter()
+            .filter_map(|(_, m)| match m {
+                Mark::Number { at, n } => Some(json!({"n": n, "rect": rect(at)})),
+                _ => None,
+            })
+            .collect();
+        let chosen = chosen.map(|r| json!({"rect": r}));
+        *out.lock() = json!({"app": app, "said": said, "secs": took, "chosen": chosen, "numbered": numbered, "candidates": all});
+    };
+    alfred_ui::marks_during(&core, job.hold, Box::new(work))?;
+    let found = found.lock().take();
+    Ok(found)
+}
+fn place(mark: &Mark) -> Option<Area> {
+    match mark {
+        Mark::Ring { at, .. }
+        | Mark::Hover { at, .. }
+        | Mark::Frame { at, .. }
+        | Mark::Underline { at }
+        | Mark::Highlight { at }
+        | Mark::Spotlight { at }
+        | Mark::Arrow { at } => Some(*at),
+        _ => None,
+    }
 }
 
 /// Keeps the browser scripts of alfred-mac-drivers inside the first tab of one window, so that a
@@ -121,6 +228,18 @@ mod tests {
         assert_eq!(window, Some(7));
         for bad in [&[][..], &["x", "--tab"], &["x", "--what", "y"], &["x", "--window", "front"]] {
             assert!(parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn point_arguments() {
+        let p = parse_point(&["Save", "--say", "where is save", "--hold", "3", "--window", "7"]).unwrap();
+        assert_eq!(
+            (p.target.as_str(), p.said.as_str(), p.hold, p.window),
+            ("Save", "where is save", 3.0, Some(7))
+        );
+        for bad in [&[][..], &["x", "--hold"], &["x", "--hold", "NaN"], &["x", "--what", "y"]] {
+            assert!(parse_point(bad).is_none(), "{bad:?}");
         }
     }
 

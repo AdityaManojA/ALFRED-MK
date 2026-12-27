@@ -202,6 +202,8 @@ pub struct FakePlatform {
     pub clipboard: Mutex<String>,
     pub page: Mutex<Option<Arc<dyn PageDriver>>>,
     pub ax: Mutex<Option<Arc<dyn AxDriver>>>,
+    /// What permissions() answers.
+    pub grants: Mutex<Vec<(Perm, Grant)>>,
     front_fns: Arc<Mutex<Vec<FrontFn>>>,
 }
 impl Default for FakePlatform {
@@ -218,6 +220,7 @@ impl Default for FakePlatform {
             clipboard: Mutex::default(),
             page: Mutex::default(),
             ax: Mutex::default(),
+            grants: Mutex::default(),
             front_fns: Arc::default(),
         }
     }
@@ -361,8 +364,17 @@ impl Platform for FakePlatform {
     fn set_app_icon(&self, p: &str) -> bool {
         self.did(format!("set_app_icon {p}")).is_ok()
     }
-    fn permissions(&self) -> Permissions {
-        Permissions { accessibility: true, automation: true, microphone: true, camera: true, screen: true }
+    fn permissions(&self) -> Vec<(Perm, Grant)> {
+        self.grants.lock().clone()
+    }
+    fn ask_permission(&self, p: Perm) -> Res<()> {
+        self.did(format!("ask_permission {p:?}"))
+    }
+    fn repair_permission(&self, p: Perm) -> Res<()> {
+        self.did(format!("repair_permission {p:?}"))
+    }
+    fn permission_settings(&self, p: Perm) -> Res<()> {
+        self.did(format!("permission_settings {p:?}"))
     }
     fn page(&self) -> Option<Arc<dyn PageDriver>> {
         self.page.lock().clone()

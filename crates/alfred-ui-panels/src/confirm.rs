@@ -171,13 +171,13 @@ mod tests {
         for (act, accepted) in ways {
             let mut s = Stage::all();
             ask(&mut s, "k7", "It all closes.", 90.0);
-            assert!(s.overlays[4].visible() && s.overlays[4].wants_escape());
+            assert!(s.overlays[5].visible() && s.overlays[5].wants_escape());
             assert!(s.sees("Shut down the computer") && s.sees("It all closes."));
             assert!(s.sees("Expires in 90 s"));
             act(&mut s);
             assert_eq!(answers(&s), [Event::ConfirmAnswered { key: "k7".into(), accepted }]);
-            assert!(!s.overlays[4].visible());
-            s.overlays[4].on_escape(); // nothing pending: no second answer
+            assert!(!s.overlays[5].visible());
+            s.overlays[5].on_escape(); // nothing pending: no second answer
             s.key(Key::Enter);
             assert_eq!(answers(&s).len(), 1);
         }
@@ -230,7 +230,7 @@ mod tests {
         next(&s);
         s.frame(vec![]);
         s.frame(vec![button(false)]);
-        assert!(answers(&s).is_empty() && s.overlays[4].visible());
+        assert!(answers(&s).is_empty() && s.overlays[5].visible());
     }
 
     #[test]
@@ -246,7 +246,7 @@ mod tests {
         }
         s.settle();
         assert!(field(&s).top() < before.top() - 50.0);
-        assert!(s.overlays[4].visible() && answers(&s).is_empty());
+        assert!(s.overlays[5].visible() && answers(&s).is_empty());
     }
 
     #[test]
@@ -264,7 +264,7 @@ mod tests {
         assert!(s.sees("Expiring") && s.repaint.as_secs() > 3600);
         s.bed.core.bus.publish(closed("a", Outcome::Expired));
         s.settle();
-        assert!(!s.overlays[4].visible() && answers(&s).is_empty());
+        assert!(!s.overlays[5].visible() && answers(&s).is_empty());
     }
 
     #[test]

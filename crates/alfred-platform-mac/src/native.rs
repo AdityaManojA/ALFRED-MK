@@ -5,18 +5,21 @@ use std::ptr::{NonNull, null};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use alfred_core::platform::{Button, FrontFn, Guarded};
+use alfred_core::platform::{Button, FrontFn, Grant, Guarded};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::*;
+use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_av_foundation::*;
 use objc2_core_audio::*;
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint,
+};
 use objc2_core_graphics::*;
-use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSString, NSURL};
 use trash::TrashContext;
 use trash::macos::{DeleteMethod, TrashContextExtMacos};
 
@@ -51,10 +54,16 @@ pub(crate) trait Native: Send + Sync {
     fn set_app_icon(&self, path: &str) -> bool;
     fn trash(&self, path: &str) -> bool;
     // Permissions: these ask the user nothing.
-    fn automation_allowed(&self) -> bool;
-    /// Microphone, camera: false only when refused.
-    fn capture_allowed(&self) -> (bool, bool);
+    /// Whether Alfred may script this app; only `ask` shows a question, and then waits for the answer.
+    fn automation(&self, bundle: &str, ask: bool) -> Grant;
+    fn capture(&self, camera: bool) -> Grant;
     fn screen_allowed(&self) -> bool;
+    // And these do ask, unless the user has answered before.
+    fn ask_capture(&self, camera: bool);
+    fn ask_screen(&self);
+    fn ask_accessibility(&self);
+    /// Of the app this process runs in; "" for a bare binary.
+    fn bundle_id(&self) -> String;
 }
 
 pub(crate) struct Mac;
@@ -346,21 +355,51 @@ impl Native for Mac {
         context.set_delete_method(DeleteMethod::NsFileManager);
         context.delete(path).inspect_err(|e| log::warn!("trash failed: {e}")).is_ok()
     }
-    fn automation_allowed(&self) -> bool {
-        automation_status() != -1743 // errAEEventNotPermitted: the user said no
+    fn automation(&self, bundle: &str, ask: bool) -> Grant {
+        match automation_status(bundle, ask) {
+            0 => Grant::Granted,
+            -1743 => Grant::Denied,   // errAEEventNotPermitted
+            -1744 => Grant::NotAsked, // errAEEventWouldRequireUserConsent
+            _ => Grant::Unknown,      // -600: it is not running
+        }
     }
-    fn capture_allowed(&self) -> (bool, bool) {
-        let allowed = |kind: Option<&'static AVMediaType>| {
-            // SAFETY: called with one of the two media types it accepts.
-            let status = kind.map(|k| unsafe { AVCaptureDevice::authorizationStatusForMediaType(k) });
-            !matches!(status, Some(AVAuthorizationStatus::Restricted | AVAuthorizationStatus::Denied))
-        };
-        // SAFETY: constants of the system.
-        unsafe { (allowed(AVMediaTypeAudio), allowed(AVMediaTypeVideo)) }
+    fn capture(&self, camera: bool) -> Grant {
+        let Some(kind) = media(camera) else { return Grant::Unknown };
+        // SAFETY: one of the two media types it accepts.
+        match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
+            AVAuthorizationStatus::Authorized => Grant::Granted,
+            AVAuthorizationStatus::NotDetermined => Grant::NotAsked,
+            _ => Grant::Denied,
+        }
     }
     fn screen_allowed(&self) -> bool {
         CGPreflightScreenCaptureAccess()
     }
+    fn ask_capture(&self, camera: bool) {
+        if let Some(kind) = media(camera) {
+            let answered = RcBlock::new(|_: Bool| {});
+            // SAFETY: as in capture(); the block does nothing, so any queue may call it.
+            unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &answered) };
+        }
+    }
+    fn ask_screen(&self) {
+        CGRequestScreenCaptureAccess();
+    }
+    fn ask_accessibility(&self) {
+        // SAFETY: a constant of the system, and the dictionary has the documented types.
+        unsafe {
+            let ask = CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+            AXIsProcessTrustedWithOptions(Some(ask.as_opaque()));
+        }
+    }
+    fn bundle_id(&self) -> String {
+        NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).unwrap_or_default()
+    }
+}
+
+fn media(camera: bool) -> Option<&'static AVMediaType> {
+    // SAFETY: constants of the system.
+    unsafe { if camera { AVMediaTypeVideo } else { AVMediaTypeAudio } }
 }
 
 /// AEDesc; the C header packs it to 2 bytes.
@@ -377,19 +416,16 @@ unsafe extern "C" {
     -> i32;
 }
 
-/// Whether Alfred may script System Events: 0 yes, -1743 no, others unknown (not running, not
-/// asked yet).
-fn automation_status() -> i32 {
-    let target = b"com.apple.systemevents";
+fn automation_status(target: &str, ask: bool) -> i32 {
     let any = u32::from_be_bytes(*b"****");
     let mut desc = AEDesc { kind: 0, data: std::ptr::null_mut() };
     // SAFETY: the pointers are to live values of the stated size, and desc is disposed once.
     unsafe {
         let kind = u32::from_be_bytes(*b"bund");
         if AECreateDesc(kind, target.as_ptr().cast(), target.len() as isize, &mut desc) != 0 {
-            return 0;
+            return -1;
         }
-        let status = AEDeterminePermissionToAutomateTarget(&desc, any, any, 0);
+        let status = AEDeterminePermissionToAutomateTarget(&desc, any, any, ask.into());
         AEDisposeDesc(&mut desc);
         status
     }
@@ -480,8 +516,10 @@ mod tests {
         assert!(w >= 0 && h >= 0);
         assert!(w == 0 || Mac.on_a_display(1.0, 1.0));
         assert!(!Mac.on_a_display(-9e5, 9e5));
-        Mac.automation_allowed();
-        Mac.capture_allowed();
+        Mac.automation("com.apple.systemevents", false);
+        assert_eq!(Mac.automation("com.alfred.no-such-app", false), Grant::Unknown);
+        Mac.capture(false);
+        Mac.capture(true);
         Mac.screen_allowed();
     }
 }

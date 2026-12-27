@@ -97,6 +97,12 @@ macOS asks for each permission the first time it is needed:
 - **Automation**: controlling the browser, Music, Spotify, System Events and Finder.
 - **Screen & System Audio Recording**, **Local Network**: only when you use those features.
 
+Alfred's Permissions panel (in Settings, or say "check your permissions") tests each one and shows what
+to do. macOS ties permissions to the app's signature, so sign with a certificate (the build script finds
+one named `Alfred Local Signing`) or every rebuild loses them. If a switch is on but Alfred is still
+refused, the entry belongs to an older build: **Repair** in the panel removes Alfred's own entry, and you
+turn the switch on once more.
+
 The exact System Settings paths are in [docs/INSTALL.md](docs/INSTALL.md#5-macos-permissions).
 
 ## Where your files are

@@ -1,4 +1,5 @@
 //! The AppleScript runner and its error sentences.
+use alfred_core::platform::Perm;
 use alfred_core::proc::Proc;
 use alfred_core::{AlfredError, Res, bail};
 
@@ -41,16 +42,17 @@ pub(crate) fn osa(
         return Err(AlfredError::needs_user(format!("JavaScript from Apple Events is off. {hint}")));
     }
     if has("-1743") || has("not authorized") {
+        let which = if has("system events") { Perm::Apps } else { Perm::Browser };
         return Err(AlfredError::needs_user(format!(
-            "macOS has not allowed Alfred to control {app}. Allow it in System Settings > Privacy & \
-             Security > Automation."
+            "macOS has not allowed me to control {app}. {}",
+            which.fix()
         )));
     }
     if has("not allowed to send keystrokes") || has("assistive access") {
-        return Err(AlfredError::needs_user(
-            "macOS has not given Alfred Accessibility access, which key presses need. Allow it in \
-             System Settings > Privacy & Security > Accessibility.",
-        ));
+        return Err(AlfredError::needs_user(format!(
+            "macOS has not given me Accessibility access, which key presses need. {}",
+            Perm::Accessibility.fix()
+        )));
     }
     if res.code == 124 {
         bail!("{app} did not answer in time.");

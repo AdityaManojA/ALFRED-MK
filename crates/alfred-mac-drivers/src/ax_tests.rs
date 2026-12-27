@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alfred_core::ErrorKind;
+use alfred_core::platform::Perm;
 use alfred_core::testkit::TestBed;
 
 use super::*;
@@ -29,6 +30,8 @@ struct Fake {
     /// `running` finds the app from this look on.
     starts_after: usize,
     looks: AtomicUsize,
+    /// What a hit test finds: the first one whose box has the point.
+    hits: Vec<((f64, f64, f64, f64), El)>,
     did: Arc<Mutex<Vec<String>>>,
 }
 impl Native for Fake {
@@ -51,6 +54,10 @@ impl Native for Fake {
     }
     fn attr(&self, el: &El, name: &str) -> Option<Val<El>> {
         el.attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+    }
+    fn hit(&self, _: &El, x: f64, y: f64) -> Option<El> {
+        let inside = |b: &(f64, f64, f64, f64)| x >= b.0 && y >= b.1 && x < b.0 + b.2 && y < b.1 + b.3;
+        self.hits.iter().find(|h| inside(&h.0)).map(|h| h.1.clone())
     }
     fn set(&self, el: &El, name: &str, value: &Val<El>) -> bool {
         self.did.lock().push(format!("{name}={value:?}"));
@@ -77,8 +84,8 @@ type Did = Arc<Mutex<Vec<String>>>;
 fn with(root: El, change: impl FnOnce(&mut Fake)) -> (TestBed, Ax<Fake>, Did) {
     let (bed, did) = (TestBed::new(), Did::default());
     let app = Some(App { pid: 7, name: "Notes".into() });
-    let mut fake =
-        Fake { trusted: true, root, app, starts_after: 0, looks: AtomicUsize::new(0), did: did.clone() };
+    let looks = AtomicUsize::new(0);
+    let mut fake = Fake { trusted: true, root, app, starts_after: 0, looks, hits: vec![], did: did.clone() };
     change(&mut fake);
     let ax = Ax::new(bed.core.clone(), fake);
     (bed, ax, did)
@@ -205,6 +212,7 @@ fn nothing_works_without_the_permission() {
     let (_bed, ax, did) = with(node(vec![]), |f| f.trusted = false);
     let e = ax.snapshot("Notes").unwrap_err();
     assert_eq!((e.kind, e.say.as_str()), (ErrorKind::NeedsUser, ax.permission_hint()));
+    assert_eq!(Perm::refused_in(&e.say), Some(Perm::Accessibility), "the window opens on that row");
     assert!(ax.menu("Notes", "File").is_err() && ax.move_window("7:0", 0, 0, 1, 1).is_err());
     assert_eq!(ax.list_windows().unwrap(), []);
     assert_eq!(ax.key("cmd+n").unwrap_err().kind, ErrorKind::NeedsUser);
@@ -377,7 +385,8 @@ fn placed(role: &str, attrs: Vec<(&'static str, Val<El>)>, at: (f64, f64, f64, f
     node([vec![("AXRole", t(role))], attrs, place.into()].concat())
 }
 fn found(ax: &Ax<Fake>, words: &str) -> Vec<(String, String, f32)> {
-    ax.find("Notes", words).unwrap().into_iter().map(|s| (s.name, s.kind, s.at.x)).collect()
+    let fits = |b: &Bit| rank(&b.text, words).is_some();
+    ax.bits("Notes", true).unwrap().into_iter().filter(fits).map(|b| (b.text, b.kind, b.at.x)).collect()
 }
 
 #[test]
@@ -421,15 +430,17 @@ fn a_control_is_found_by_its_visible_words() {
     let (_bed, ax, did) =
         plain(node(vec![("AXFocusedWindow", Val::El(window)), ("AXMenuBar", Val::El(bar))]));
     let button = |name: &str, x| (name.to_owned(), "button".to_owned(), x);
-    // the whole label before a part of one, a control before plain text, never part of a word
-    assert_eq!(found(&ax, "export"), [button("Export…", 2.0)]);
+    let text = ("Export".to_owned(), "static text".to_owned(), 1.0);
+    assert_eq!(found(&ax, "export"), [text, button("Export…", 2.0)]); // all, never part of a word
     assert_eq!(found(&ax, "copy"), [button("Copy link", 5.0), button("Copy text", 6.0)]);
-    assert_eq!(found(&ax, "share"), [button("Share", 12.0)]); // one in another: the inner one
-    for gone in ["my secret", "far", "empty", "expo"] {
+    let bits = ax.bits("Notes", true).unwrap();
+    let far = bits.iter().position(|b| b.text == "Far").unwrap();
+    assert!(ax.place(&[far]).unwrap().at.is_empty()); // it is there, but scrolled out of view
+    for gone in ["my secret", "empty", "expo"] {
         assert_eq!(found(&ax, gone), [], "{gone}");
     }
     assert_eq!(found(&ax, "file")[0].1, "menu bar item");
-    let print = ax.find("Notes", "print").unwrap().remove(0);
+    let print = ax.menu_items("Notes", "print").unwrap().remove(0);
     assert_eq!((print.via.as_str(), print.at.x), ("File > Print…", 60.0));
     assert!(ax.refs.lock().is_empty() && did.lock().is_empty()); // the numbers stay, nothing is pressed
 }
@@ -448,4 +459,147 @@ fn a_spot_never_says_what_a_field_holds() {
     let zoom = ax.spot(2).unwrap();
     assert_eq!((zoom.name.as_str(), zoom.kind.as_str()), ("Zoom", "pop up button"));
     assert!(ax.spot(3).is_none() && ax.spot(4).is_none() && ax.spot(0).is_none());
+}
+
+fn held_by(up: &El, role: &str, name: &str, at: (f64, f64, f64, f64)) -> El {
+    placed(role, vec![("AXTitle", t(name)), ("AXParent", Val::El(up.clone()))], at)
+}
+fn front(children: Vec<El>) -> El {
+    let window = node(vec![("AXRole", t("AXWindow")), ("AXChildren", Val::Els(children))]);
+    node(vec![("AXFocusedWindow", Val::El(window))])
+}
+
+#[test]
+fn what_is_covered_has_no_place() {
+    let page = placed("AXWebArea", vec![], (0.0, 80.0, 800.0, 600.0));
+    let head = held_by(&page, "AXGroup", "", (0.0, 80.0, 800.0, 50.0));
+    let half = held_by(&page, "AXButton", "Save", (10.0, 120.0, 90.0, 30.0)); // its top is under the head
+    let open = held_by(&page, "AXButton", "Save", (10.0, 300.0, 90.0, 30.0));
+    let bare = held_by(&page, "AXButton", "Send", (10.0, 400.0, 90.0, 30.0)); // under a box without a name
+    let native = placed("AXButton", vec![("AXTitle", t("Row"))], (10.0, 700.0, 90.0, 30.0));
+    let under = placed("AXButton", vec![("AXTitle", t("Low"))], (10.0, 750.0, 90.0, 30.0));
+    let bar = placed("AXToolbar", vec![], (0.0, 740.0, 800.0, 60.0));
+    let other = placed("AXStaticText", vec![], (0.0, 690.0, 800.0, 50.0)); // beside or in a control
+    let inspector = node(vec![("AXRole", t("AXWindow")), ("AXTitle", t("Inspector"))]);
+    let panel = held_by(&inspector, "AXStaticText", "", (900.0, 0.0, 90.0, 800.0));
+    let aside = held_by(&front(vec![]), "AXButton", "Aside", (910.0, 100.0, 30.0, 30.0));
+    let all = [&half, &open, &bare, &native, &under, &aside].map(Clone::clone);
+    let (_bed, ax, _) = with(front(all.to_vec()), |f| {
+        f.hits = vec![
+            ((0.0, 80.0, 800.0, 50.0), head),
+            ((10.0, 120.0, 90.0, 30.0), half.clone()),
+            ((10.0, 300.0, 90.0, 30.0), open),
+            ((0.0, 80.0, 800.0, 600.0), page),
+            ((0.0, 690.0, 800.0, 50.0), other),
+            ((0.0, 740.0, 800.0, 60.0), bar),
+            ((900.0, 0.0, 90.0, 800.0), panel), // a window that floats over this one
+        ];
+    });
+    let places = |words: &str| -> Vec<f32> {
+        let bits = ax.bits("Notes", true).unwrap();
+        let all = bits.iter().enumerate().filter(|(_, b)| rank(&b.text, words).is_some());
+        let at = all.map(|(i, _)| ax.place(&[i]).unwrap().at);
+        at.map(|at| if at.is_empty() { -1.0 } else { at.y }).collect()
+    };
+    assert_eq!(places("save"), [-1.0, 300.0]); // only the one in the open
+    assert_eq!((places("send"), places("low")), (vec![-1.0], vec![-1.0]));
+    assert_eq!((places("row"), places("aside")), (vec![700.0], vec![-1.0]));
+    *ax.refs.lock() = vec![half];
+    let spot = ax.spot(1).unwrap();
+    assert!(spot.name == "Save" && spot.at.is_empty());
+}
+
+#[test]
+fn bits_say_what_they_stand_in() {
+    let kids = |all: Vec<El>| ("AXChildren", Val::Els(all));
+    let words = |s: &str, y| placed("AXStaticText", vec![("AXValue", t(s))], (600.0, y, 40.0, 15.0));
+    let cell = |s: &str, y| placed("AXCell", vec![kids(vec![words(s, y + 5.0)])], (550.0, y, 100.0, 30.0));
+    let (head, rate, low) = (cell("Rate", 100.0), cell("1.21%", 130.0), cell("0.82%", 900.0));
+    let row = |c: &El| placed("AXRow", vec![kids(vec![c.clone()])], (0.0, 0.0, 9.0, 9.0));
+    let column = placed("AXColumn", vec![kids(vec![head.clone(), rate.clone()])], (0.0, 0.0, 9.0, 9.0));
+    let table = placed(
+        "AXTable",
+        vec![kids(vec![row(&head), row(&rate), row(&low), column])],
+        (0.0, 100.0, 700.0, 900.0),
+    );
+    let side = placed(
+        "AXGroup",
+        vec![("AXSubrole", t("AXLandmarkComplementary")), kids(vec![words("Rate", 200.0)])],
+        (700.0, 80.0, 100.0, 600.0),
+    );
+    let page = placed("AXWebArea", vec![kids(vec![table, side])], (0.0, 80.0, 800.0, 600.0));
+    let tab = placed("AXRadioButton", vec![("AXTitle", t("Rate report"))], (0.0, 0.0, 90.0, 20.0));
+    let (_bed, ax, _) = with(front(vec![tab, page]), |_| {});
+    let seen = |page| -> Vec<(String, String, String, bool, f32)> {
+        let bits = ax.bits("Notes", page).unwrap();
+        bits.into_iter().map(|b| (b.text, b.kind, b.part, b.seen, b.cell.x)).collect()
+    };
+    let bit = |text: &str, kind: &str, part: &str, seen, x| {
+        (text.to_owned(), kind.to_owned(), part.to_owned(), seen, x)
+    };
+    let around = bit("Rate report", "radio button", "window around the page", true, 0.0);
+    assert_eq!(
+        seen(true),
+        [
+            around.clone(),
+            bit("Rate", "cell", "", true, 550.0),
+            bit("1.21%", "cell", "", true, 550.0),
+            bit("0.82%", "cell", "", false, 550.0),
+            bit("Rate", "static text", "side panel", true, 0.0),
+        ]
+    );
+    assert_eq!(seen(false), [around]);
+}
+
+#[test]
+fn bits_leave_out_what_the_user_types() {
+    let draft = placed("AXStaticText", vec![("AXValue", t("my private draft"))], (10.0, 100.0, 200.0, 15.0));
+    let field =
+        |role| placed(role, vec![("AXChildren", Val::Els(vec![draft.clone()]))], (0.0, 90.0, 400.0, 90.0));
+    for role in FIELDS {
+        let (_bed, ax, _) = with(front(vec![field(role)]), |_| {});
+        assert!(ax.bits("Notes", true).unwrap().iter().all(|b| b.text != "my private draft"), "{role}");
+    }
+    let (_bed, ax, _) = with(front(vec![field("AXGroup")]), |_| {});
+    assert_eq!(ax.bits("Notes", true).unwrap()[0].text, "my private draft");
+}
+
+#[test]
+fn several_bits_are_one_place() {
+    let b = |y| placed("AXButton", vec![], (10.0, y, 90.0, 30.0));
+    let (one, two, three) = (b(100.0), b(200.0), b(300.0));
+    let bar = placed("AXToolbar", vec![], (0.0, 290.0, 800.0, 60.0));
+    let (_bed, ax, _) = with(node(vec![]), |f| f.hits = vec![((0.0, 290.0, 800.0, 60.0), bar)]);
+    *ax.bits.lock() = vec![one, two, three];
+    let at = ax.place(&[0, 1, 2]).unwrap().at; // the last one lies under a bar
+    assert_eq!(at, Area { x: 10.0, y: 100.0, w: 90.0, h: 130.0 });
+    assert!(ax.place(&[2]).unwrap().at.is_empty() && ax.place(&[9]).unwrap().at.is_empty());
+}
+
+#[test]
+fn a_part_of_a_page_is_placed_by_what_the_browser_says() {
+    let area = |title: &str, at| placed("AXWebArea", vec![("AXTitle", t(title))], at);
+    let part = |title: &str| Part {
+        title: title.into(),
+        shown: (800.0, 480.0), // zoomed to 125 %
+        at: Area { x: 100.0, y: 40.0, w: 40.0, h: 20.0 },
+    };
+    let place = |pages: Vec<El>, over: Option<El>| {
+        let hits = over.or(pages.first().cloned()).map(|e| ((0.0, 0.0, 2000.0, 1000.0), e));
+        let (_bed, ax, _) = with(front(pages), |f| f.hits = hits.into_iter().collect());
+        ax.on_screen("Notes", &part("Shop"))
+    };
+    let (shop, side) =
+        (area("Shop", (60.0, 200.0, 1000.0, 600.0)), area("Chat", (1060.0, 200.0, 300.0, 600.0)));
+    let right = Some(Area { x: 185.0, y: 250.0, w: 50.0, h: 25.0 });
+    assert_eq!(place(vec![shop.clone(), side.clone()], None), right); // beside a panel
+    let twin = area("Other", (1060.0, 200.0, 1000.0, 600.0));
+    assert_eq!(place(vec![shop.clone(), twin.clone()], None), right); // two pages of one size
+    assert_eq!(place(vec![shop.clone(), shop.clone()], None), None);
+    assert_eq!(place(vec![side], None), None); // no page of that shape
+    assert_eq!(place(vec![shop], Some(node(vec![("AXRole", t("AXMenu"))]))), None); // a menu lies over it
+    // Safari: the page is as long as its document, and what is around it is what shows
+    let around = placed("AXScrollArea", vec![], (60.0, 200.0, 1000.0, 600.0));
+    let long = placed("AXWebArea", vec![("AXParent", Val::El(around))], (60.0, -900.0, 1000.0, 5000.0));
+    assert_eq!(place(vec![long], None), right);
 }

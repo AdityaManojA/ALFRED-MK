@@ -1,7 +1,7 @@
 //! A page driver and an accessibility driver that record what they were asked to do.
 use std::collections::HashMap;
 
-use alfred_core::marks::Spot;
+use alfred_core::marks::{Bit, Spot};
 use alfred_core::platform::{AxDriver, AxSnap, PageDriver, PageSnap, TabInfo, WinState, WindowInfo};
 use alfred_core::tool::Cancel;
 use alfred_core::{AlfredError, Res};
@@ -37,6 +37,10 @@ pub struct FakePage {
     pub tabs: Mutex<Vec<TabInfo>>,
     /// What `locate` finds; None: it cannot tell.
     pub place: Mutex<Option<Spot>>,
+    /// What `bits` reads; `place` finds each where it is.
+    pub bits: Mutex<Vec<Bit>>,
+    /// So many of several bits are out of view.
+    pub hidden: Mutex<usize>,
 }
 impl PageDriver for FakePage {
     fn pick_browser(&self, name: &str) -> Res<String> {
@@ -123,13 +127,22 @@ impl PageDriver for FakePage {
         self.log.did("locate", t.into())?;
         Ok(found)
     }
+    fn bits(&self, _: &str) -> Res<Vec<Bit>> {
+        self.log.did("bits", String::new())?;
+        Ok(self.bits.lock().clone())
+    }
+    fn place(&self, _: &str, of: &[usize], words: &str, scroll: bool) -> Res<Spot> {
+        self.log.did("place", format!("{of:?} {words}|{scroll}"))?;
+        let at = self.bits.lock().get(of[0]).map(|b| b.at).ok_or_else(AlfredError::unsupported)?;
+        Ok(Spot { at, parts: of.len().saturating_sub(*self.hidden.lock()), ..Spot::default() })
+    }
 }
 
 #[derive(Default)]
 pub struct FakeAx {
     pub log: Log,
     pub untrusted: Mutex<bool>,
-    /// What `find` finds; element n is spots[n - 1].
+    /// What is in the window, or in a menu when it has a `via`; element n is spots[n - 1].
     pub spots: Mutex<Vec<Spot>>,
 }
 impl AxDriver for FakeAx {
@@ -173,8 +186,23 @@ impl AxDriver for FakeAx {
         self.log.did("spot", n.to_string()).ok()?;
         Some(found)
     }
-    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
-        self.log.did("find", format!("{app}|{words}"))?;
-        Ok(self.spots.lock().clone())
+    fn bits(&self, app: &str, page: bool) -> Res<Vec<Bit>> {
+        self.log.did("bits", format!("{app}|{page}"))?;
+        let bit = |s: &Spot| Bit {
+            text: if s.via.is_empty() { s.name.clone() } else { String::new() },
+            kind: s.kind.clone(),
+            control: true,
+            seen: !s.at.is_empty(),
+            at: s.at,
+            ..Bit::default()
+        };
+        Ok(self.spots.lock().iter().map(bit).collect())
+    }
+    fn place(&self, of: &[usize]) -> Res<Spot> {
+        self.log.did("place", format!("{of:?}"))?;
+        Ok(self.spots.lock()[of[0]].clone())
+    }
+    fn menu_items(&self, _: &str, _: &str) -> Res<Vec<Spot>> {
+        Ok(self.spots.lock().iter().filter(|s| !s.via.is_empty()).cloned().collect())
     }
 }

@@ -48,7 +48,7 @@ fn devices(services: &Services, kind: DeviceKind) -> Res<String> {
 
 /// Consumes the finished Boot, because the session does.
 pub fn run(boot: Boot, failed: &[&str]) -> Vec<Row> {
-    let (core, services) = (boot.core.clone(), boot.services.clone());
+    let (core, services, platform) = (boot.core.clone(), boot.services.clone(), boot.platform.clone());
     let paths = &core.paths;
     let names = boot.registry.names();
     let problems = tool_problems(&boot.registry);
@@ -80,6 +80,10 @@ pub fn run(boot: Boot, failed: &[&str]) -> Vec<Row> {
     rows.push(row("models", models));
     rows.push(row("microphones", devices(&services, DeviceKind::Input)));
     rows.push(row("speakers", devices(&services, DeviceKind::Output)));
+    // For information: they are those of the program that started this one, not of the app.
+    let grants = platform.permissions();
+    let grants: Vec<String> = grants.iter().map(|(p, g)| format!("{} {g:?}", p.label())).collect();
+    rows.push(("permissions".into(), true, grants.join(", ")));
     rows.push(row("session", alfred_session::build(boot).map(|_| "built".into())));
     let empty: Vec<&str> = services.loaded().into_iter().filter(|(_, full)| !full).map(|(n, _)| n).collect();
     let detail =

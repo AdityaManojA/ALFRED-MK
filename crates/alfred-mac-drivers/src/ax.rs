@@ -5,22 +5,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use alfred_core::marks::{Area, Spot, rank};
+use alfred_core::marks::{Area, Bit, Spot, rank};
 use alfred_core::platform::{AxDriver, AxSnap, WinState, WindowInfo};
 use alfred_core::proc::Cmd;
 use alfred_core::tool::Cancel;
 use alfred_core::{AlfredError, Core, Res, bail, user};
 use parking_lot::Mutex;
 
+use crate::page::Part;
 use crate::{cut, quoted};
 
 const MAX_ELEMENTS: usize = 200; // keeps the prompt small
 const MAX_DEPTH: usize = 25; // Finder and Mail nest deep
 const MAX_VISITED: usize = 2000; // stop walking huge lists after this many nodes
 
-const PERMISSION_HINT: &str = "macOS has not given Alfred Accessibility access, so I cannot read or press \
-                               anything in other apps. Allow it in System Settings > Privacy & Security > \
-                               Accessibility (turn on Alfred, or the terminal running it), then ask again.";
+const PERMISSION_HINT: &str = "macOS has not given me Accessibility access, so I cannot work in other \
+                               apps. See Accessibility in my Permissions panel.";
 
 /// Roles worth a number even without a label.
 const ACTIONABLE: [&str; 11] = [
@@ -36,8 +36,17 @@ const ACTIONABLE: [&str; 11] = [
     "AXSlider",
     "AXTab",
 ];
+const FIELDS: [&str; 4] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
 /// Their text shows anyway.
 const SKIP: [&str; 6] = ["AXImage", "AXRow", "AXCell", "AXColumn", "AXSplitter", "AXScrollBar"];
+/// They lie over the rest of a native window: its content scrolls away under a toolbar.
+/// So does another window of the app: an inspector, a find panel.
+const OVER: [&str; 4] = ["AXToolbar", "AXSheet", "AXPopover", "AXWindow"];
+/// A browser answers a hit test with what was there before, and asks the page meanwhile: 20 ms were
+/// measured, so the second answer counts.
+const HIT_S: f64 = 0.06;
+/// Where the places of this module come from, as `Spot::from`.
+const AX: &str = "accessibility";
 const MENUS: [&str; 2] = ["AXMenuBar", "AXMenu"];
 
 // CGEventFlags bits
@@ -64,7 +73,7 @@ pub(crate) struct App {
 
 /// The operating system calls.
 pub(crate) trait Native: Send + Sync {
-    type El: Clone + Send + Sync;
+    type El: Clone + PartialEq + Send + Sync;
     fn trusted(&self) -> bool;
     /// The running app called `name` (case-insensitive).
     fn running(&self, name: &str) -> Option<App>;
@@ -73,6 +82,8 @@ pub(crate) trait Native: Send + Sync {
     fn activate(&self, pid: i32);
     fn app_element(&self, pid: i32) -> Self::El;
     fn attr(&self, el: &Self::El, name: &str) -> Option<Val<Self::El>>;
+    /// The deepest element of `app` at a point of the desktop.
+    fn hit(&self, app: &Self::El, x: f64, y: f64) -> Option<Self::El>;
     fn set(&self, el: &Self::El, name: &str, value: &Val<Self::El>) -> bool;
     fn act(&self, el: &Self::El, action: &str) -> bool;
     fn post_key(&self, code: u16, flags: u64, down: bool) -> bool;
@@ -170,13 +181,15 @@ pub(crate) struct Ax<N: Native> {
     native: N,
     /// Elements of the last snapshot; element n is refs[n - 1].
     refs: Mutex<Vec<N::El>>,
+    /// Elements of the last bits; bit n is bits[n].
+    bits: Mutex<Vec<N::El>>,
     /// Window id of the last list_windows -> its element.
     wins: Mutex<HashMap<String, N::El>>,
 }
 
 impl<N: Native> Ax<N> {
     pub(crate) fn new(core: Arc<Core>, native: N) -> Self {
-        Self { core, native, refs: Mutex::default(), wins: Mutex::default() }
+        Self { core, native, refs: Mutex::default(), bits: Mutex::default(), wins: Mutex::default() }
     }
     fn pause(&self, secs: f64) {
         self.core.clock.wait(secs, &Cancel::default());
@@ -270,6 +283,90 @@ impl<N: Native> Ax<N> {
         let all = ["AXTitle", "AXDescription", value].map(|name| self.text(el, name));
         all.into_iter().filter(|s| !s.trim().is_empty()).collect()
     }
+    /// An element and all that hold it.
+    fn chain(&self, el: &N::El) -> Vec<N::El> {
+        std::iter::successors(Some(el.clone()), |e| self.element(e, "AXParent")).take(2 * MAX_DEPTH).collect()
+    }
+    fn is_page(&self, el: &N::El) -> bool {
+        self.text(el, "AXRole") == "AXWebArea"
+    }
+    /// The element of `root` at a point, and all that hold it.
+    fn at_point(&self, root: &N::El, x: f32, y: f32) -> Vec<N::El> {
+        self.native.hit(root, x.into(), y.into());
+        self.pause(HIT_S);
+        self.native.hit(root, x.into(), y.into()).map(|e| self.chain(&e)).unwrap_or_default()
+    }
+    /// Whether nothing lies over `el`. A page has headers that stay while it scrolls under them, so there
+    /// the edges count too, unless `quick`.
+    fn is_free(&self, el: &N::El, at: Area, quick: bool) -> bool {
+        let own = self.chain(el);
+        let root = own.last().unwrap_or(el); // the app
+        let web = own.iter().any(|e| self.is_page(e));
+        let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+        let (dx, dy) = ((at.w / 4.0).min(2.0), (at.h / 4.0).min(2.0));
+        let edges = [(at.x + dx, y), (at.x + at.w - dx, y), (x, at.y + dy), (x, at.y + at.h - dy)];
+        let points = std::iter::once((x, y)).chain(edges.into_iter().filter(|_| web && !quick));
+        points.into_iter().all(|(x, y)| {
+            let hit = self.at_point(root, x, y);
+            if hit.contains(el) {
+                return true;
+            }
+            if web {
+                return false; // also for something around it: a bare box over it has no element of its own
+            }
+            let on = hit.first().is_some_and(|h| own.contains(h));
+            let over = |e: &N::El| OVER.contains(&self.text(e, "AXRole").as_str()) && !own.contains(e);
+            on || !hit.iter().any(over)
+        })
+    }
+    /// Where `part` of the page in the front window of `app` is on the desktop. The browser tells where the
+    /// page begins and how large it is, zoomed or beside a panel; None when it does not fit what the page
+    /// says of itself, or when something of the browser lies over it.
+    pub(crate) fn on_screen(&self, app: &str, part: &Part) -> Option<Area> {
+        if !self.native.trusted() {
+            return None;
+        }
+        let root = self.app_root(app).ok()?;
+        let (wide, high) = part.shown;
+        let fits = |page: &N::El| {
+            // Safari's page is as long as its document; the scroll area around it is what is shown
+            let around = self.element(page, "AXParent").filter(|p| self.text(p, "AXRole") == "AXScrollArea");
+            let at = self.frame(around.as_ref().unwrap_or(page))?;
+            let zoom = at.2 / wide;
+            (zoom.is_finite() && zoom > 0.0 && (at.3 - high * zoom).abs() <= 2.0 + zoom).then_some((at, zoom))
+        };
+        let mut found = vec![];
+        for tries in 0..3 {
+            if tries > 0 {
+                self.pause(0.2); // a busy browser gives no window, and one builds its elements when first asked
+            }
+            let (mut stack, mut seen) = (self.front_window(&root).into_iter().collect::<Vec<_>>(), 0);
+            while let Some(el) = stack.pop().filter(|_| seen < MAX_VISITED) {
+                seen += 1;
+                if self.is_page(&el) {
+                    found.extend(fits(&el).map(|f| (el, f)));
+                } else {
+                    stack.extend(self.elements(&el, "AXChildren").into_iter().rev());
+                }
+            }
+            if !found.is_empty() {
+                break;
+            }
+        }
+        if found.len() > 1 {
+            found.retain(|(el, _)| self.text(el, "AXTitle") == part.title); // two pages side by side
+        }
+        let [(page, ((x, y, ..), zoom))] = &found[..] else { return None };
+        let on = |v: f32, zoom: f64, from: f64| (from + f64::from(v) * zoom) as f32;
+        let p = part.at;
+        let at = Area {
+            x: on(p.x, *zoom, *x),
+            y: on(p.y, *zoom, *y),
+            w: on(p.w, *zoom, 0.0),
+            h: on(p.h, *zoom, 0.0),
+        };
+        self.at_point(&root, at.x + at.w / 2.0, at.y + at.h / 2.0).contains(page).then_some(at)
+    }
     /// The frame of an element, when its middle is not scrolled out of view.
     fn in_view(&self, el: &N::El) -> Option<Area> {
         let (x, y, w, h) = self.frame(el).filter(|f| f.2 > 1.0 && f.3 > 1.0)?;
@@ -285,7 +382,10 @@ impl<N: Native> Ax<N> {
         }
         Some(Area { x: x as f32, y: y as f32, w: w as f32, h: h as f32 })
     }
-    /// The items one level inside the menus that fit best, each at the title of its menu.
+    fn menu_titles(&self, root: &N::El) -> Vec<N::El> {
+        self.element(root, "AXMenuBar").map(|b| self.elements(&b, "AXChildren")).unwrap_or_default()
+    }
+    /// The items one level inside the menus that fit, each at the title of its menu.
     fn in_menus(&self, titles: &[N::El], words: &str) -> Vec<(u8, Spot)> {
         let mut found = vec![];
         for title in titles {
@@ -296,7 +396,7 @@ impl<N: Native> Ax<N> {
                 let name = self.text(&item, "AXTitle");
                 if let (Some(rank), Some(at)) = (rank(&name, words), at) {
                     let via = format!("{menu} > {name}");
-                    found.push((rank, Spot { name, kind: "menu item".into(), at, via }));
+                    found.push((rank, Spot { name, kind: "menu item".into(), at, via, from: AX, parts: 1 }));
                 }
             }
         }
@@ -536,6 +636,7 @@ impl<N: Native> AxDriver for Ax<N> {
 
     fn spot(&self, n: usize) -> Option<Spot> {
         let el = self.numbered(n).ok()?;
+        let at = self.in_view(&el)?;
         let role = self.text(&el, "AXRole");
         let kind = role_words(&role);
         let name = self.names(&el, &role).into_iter().next();
@@ -543,50 +644,132 @@ impl<N: Native> AxDriver for Ax<N> {
         Some(Spot {
             name: name.unwrap_or_else(|| kind.clone()),
             kind,
-            at: self.in_view(&el)?,
+            at: if self.is_free(&el, at, false) { at } else { Area::default() },
             via: String::new(),
+            from: AX,
+            parts: 1,
         })
     }
 
-    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+    fn bits(&self, app: &str, page: bool) -> Res<Vec<Bit>> {
         self.need_trust()?;
         let root = self.app_root(app)?;
-        // (rank, plain text comes after controls), what
-        let mut hits: Vec<((u8, bool), Spot)> = vec![];
-        let mut look = |el: N::El, role: &str| {
-            let best = self.names(&el, role).into_iter().filter_map(|n| Some((rank(&n, words)?, n))).min();
-            if let Some((rank, name)) = best
-                && let Some(at) = self.in_view(&el)
-            {
-                let control = ACTIONABLE.contains(&role) || ["AXLink", "AXMenuBarItem"].contains(&role);
-                hits.push(((rank, !control), Spot { name, kind: role_words(role), at, via: String::new() }));
+        let area = |el: &N::El| {
+            let f = self.frame(el).filter(|f| f.2 > 1.0 && f.3 > 1.0)?;
+            Some(Area { x: f.0 as f32, y: f.1 as f32, w: f.2 as f32, h: f.3 as f32 })
+        };
+        let (mut els, mut bits) = (vec![], vec![]);
+        // what is inside a page, and what is around it
+        let mut in_page = vec![];
+        let around = Around::default();
+        let mut stack: Vec<_> = self.front_window(&root).map(|w| (w, 0, around)).into_iter().collect();
+        for _ in 0..MAX_VISITED {
+            let Some((el, depth, mut near)) = stack.pop() else { break };
+            let role = self.text(&el, "AXRole");
+            // a column holds the cells of the rows again
+            if MENUS.contains(&role.as_str()) || role == "AXColumn" || role == "AXWebArea" && !page {
+                continue;
             }
-            true
-        };
-        if let Some(win) = self.front_window(&root) {
-            self.walk(win, &mut look);
+            let at = area(&el);
+            match role.as_str() {
+                "AXWebArea" => (near.web, near.part) = (true, ""),
+                "AXToolbar" => near.part = "toolbar",
+                "AXHeading" => near.kind = "heading",
+                "AXCell" => (near.kind, near.cell) = ("cell", at.unwrap_or_default()),
+                "AXGroup" => match self.text(&el, "AXSubrole").as_str() {
+                    "AXLandmarkNavigation" => near.part = "navigation",
+                    "AXLandmarkComplementary" => near.part = "side panel",
+                    "AXLandmarkBanner" => near.part = "page header",
+                    "AXLandmarkContentInfo" => near.part = "page footer",
+                    "AXLandmarkMain" => near.part = "",
+                    _ => {}
+                },
+                _ => {}
+            }
+            if ["AXScrollArea", "AXWindow", "AXWebArea"].contains(&role.as_str())
+                && let Some(at) = at
+            {
+                near.clips.push(at);
+            }
+            if depth > 0
+                && !SKIP.contains(&role.as_str())
+                && let Some(at) = at
+                && let Some(text) = self.names(&el, &role).into_iter().next()
+            {
+                let control = ACTIONABLE.contains(&role.as_str()) || role == "AXLink";
+                let kind = if control || near.kind.is_empty() { role_words(&role) } else { near.kind.into() };
+                let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+                let has = |c: &Area| (c.x..=c.x + c.w).contains(&x) && (c.y..=c.y + c.h).contains(&y);
+                let seen = near.clips.iter().all(has);
+                let (text, part) = (cut(&text, 200), near.part.to_owned());
+                bits.push(Bit { text, kind, part, control, seen, at, cell: near.cell });
+                els.push(el.clone());
+                in_page.push(near.web);
+            }
+            // what is inside a field is what the user typed
+            if depth < MAX_DEPTH && !FIELDS.contains(&role.as_str()) {
+                let children = self.elements(&el, "AXChildren").into_iter().rev();
+                stack.extend(children.map(|c| (c, depth + 1, near.clone())));
+            }
         }
-        let bar = self.element(&root, "AXMenuBar");
-        let titles = bar.map(|b| self.elements(&b, "AXChildren")).unwrap_or_default();
-        for title in &titles {
-            look(title.clone(), "AXMenuBarItem");
+        if in_page.contains(&true) || !page {
+            for (bit, _) in bits.iter_mut().zip(&in_page).filter(|(b, web)| !**web && b.part.is_empty()) {
+                bit.part = "window around the page".into();
+            }
         }
-        if hits.is_empty() {
-            hits = self.in_menus(&titles, words).into_iter().map(|(rank, s)| ((rank, false), s)).collect();
+        for title in self.menu_titles(&root) {
+            if let (Some(at), text) = (area(&title), self.text(&title, "AXTitle"))
+                && !text.is_empty()
+            {
+                let (kind, part) = ("menu bar item".into(), "menu bar".into());
+                bits.push(Bit { text, kind, part, control: true, seen: true, at, cell: Area::default() });
+                els.push(title);
+            }
         }
-        let best = hits.iter().map(|h| h.0).min();
-        let hits: Vec<Spot> = hits.into_iter().filter(|h| Some(h.0) == best).map(|h| h.1).collect();
-        // a button and the group around it with the same name are one thing: the inner one
-        let holds =
-            |a: &Area, b: &Area| a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
-        let outer = |i: usize| {
-            hits.iter().enumerate().any(|(j, b)| {
-                let a = &hits[i];
-                i != j && a.via == b.via && holds(&a.at, &b.at) && (a.at != b.at || j < i)
-            })
-        };
-        Ok((0..hits.len()).filter(|i| !outer(*i)).map(|i| hits[i].clone()).collect())
+        *self.bits.lock() = els;
+        Ok(bits)
     }
+
+    fn place(&self, of: &[usize]) -> Res<Spot> {
+        let els: Vec<N::El> = {
+            let bits = self.bits.lock();
+            of.iter().filter_map(|n| bits.get(*n).cloned()).collect()
+        };
+        let mut seen: Vec<_> = els.iter().filter_map(|el| Some((el, self.in_view(el)?))).collect();
+        // of several only the two ends are tested, at their middles: each point takes HIT_S
+        let quick = seen.len() > 1;
+        while seen.first().is_some_and(|(el, at)| !self.is_free(el, *at, quick)) {
+            seen.remove(0);
+        }
+        while seen.len() > 1 && seen.last().is_some_and(|(el, at)| !self.is_free(el, *at, true)) {
+            seen.pop();
+        }
+        let join = |a: Area, b: Area| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+        };
+        let parts = seen.len();
+        let at = seen.into_iter().map(|s| s.1).reduce(join).unwrap_or_default();
+        Ok(Spot { at, from: AX, parts, ..Spot::default() })
+    }
+
+    fn menu_items(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+        self.need_trust()?;
+        let items = self.in_menus(&self.menu_titles(&self.app_root(app)?), words);
+        let best = items.iter().map(|i| i.0).min();
+        Ok(items.into_iter().filter(|i| Some(i.0) == best).map(|i| i.1).collect())
+    }
+}
+
+/// What the elements around one say about it.
+#[derive(Clone, Default)]
+struct Around {
+    web: bool,
+    part: &'static str,
+    kind: &'static str,
+    cell: Area,
+    /// The boxes that cut it off.
+    clips: Vec<Area>,
 }
 
 #[cfg(test)]

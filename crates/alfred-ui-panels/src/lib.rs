@@ -2,6 +2,7 @@
 mod confirm;
 mod content;
 mod image_view;
+mod permissions;
 mod pills;
 mod settings;
 mod setup;
@@ -16,21 +17,23 @@ use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, panel_frame, theme};
 use egui::{AreaState, Color32, Context, Id, LayerId, Order, Rect, RichText, Stroke, Ui};
 
-/// ToastStrip, StatusPills, ContentPanel, ImageView, ConfirmBanner, SettingsSheet,
-/// SetupPanel, in this z-order.
+/// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
+/// SetupPanel, PermissionsPanel, in this z-order.
 pub fn overlays(
     core: &Arc<Core>,
     services: &Arc<Services>,
-    _platform: &Arc<dyn Platform>,
+    platform: &Arc<dyn Platform>,
 ) -> Vec<Box<dyn Overlay>> {
     vec![
         Box::new(toasts::ToastStrip::new(core)),
         Box::new(pills::StatusPills::new(core)),
         Box::new(content::ContentPanel::new(core)),
         Box::new(image_view::ImageView::new(core)),
+        Box::new(permissions::PermissionNotice::new(core, platform)),
         Box::new(confirm::ConfirmBanner::new(core)),
         Box::new(settings::SettingsSheet::new(core, services, Box::new(settings::pick_folder))),
         Box::new(setup::SetupPanel::new(core)),
+        Box::new(permissions::PermissionsPanel::new(core, platform)),
     ]
 }
 
@@ -54,7 +57,7 @@ fn keep_order(ctx: &Context, layer: LayerId, visible: bool) {
     });
 }
 
-/// A question lies above the sheet and the setup panel, so Esc is for it first. For logic().
+/// A question lies above the sheet, the setup panel and the permissions, so Esc is for it first. For logic().
 fn question_open(ctx: &Context) -> bool {
     let layer = layer(Order::Foreground, "confirm");
     // Visible alone is not enough: keep_order() asks for the top for closed panels too.
@@ -95,14 +98,17 @@ fn dim(text: impl Into<String>) -> RichText {
 mod tests {
     use super::*;
     use alfred_core::bus::{Event, Level};
+    use alfred_core::platform::{Grant, Perm};
     use stage::Stage;
 
     fn everything(s: &mut Stage) {
         let bus = s.bed.core.bus.clone();
+        *s.bed.platform.grants.lock() = Perm::ALL.map(|p| (p, Grant::Denied)).into();
         s.frame(vec![]);
         for e in [
             Event::NeedsSetup { reason: "missing_key".into() },
             Event::OpenSettings,
+            Event::OpenPermissions { row: None },
             Event::ConfirmRequested {
                 key: "k".into(),
                 title: "Delete the notes".into(),
@@ -127,7 +133,7 @@ mod tests {
             let mut s = Stage::all();
             s.size = size;
             everything(&mut s);
-            assert_eq!(s.panels().len(), 6);
+            assert_eq!(s.panels().len(), 7);
             for (name, rect) in s.panels() {
                 assert!(s.area().expand(0.5).contains_rect(rect), "{name} {rect:?} in {:?}", s.area());
             }
@@ -145,8 +151,8 @@ mod tests {
         s.settle();
         let order: Vec<_> = s.ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         let at = |n: &str| order.iter().position(|id| *id == Id::unique(n)).unwrap();
-        let names =
-            ["toasts", "pills", "content", "image", "settings", "setup", "confirm"].map(|n| (at(n), n));
+        let names = ["toasts", "pills", "content", "image", "settings", "setup", "permissions", "confirm"]
+            .map(|n| (at(n), n));
         assert!(names.is_sorted(), "{names:?}");
     }
 
@@ -155,11 +161,15 @@ mod tests {
         let mut s = Stage::all();
         everything(&mut s);
         let wants: Vec<bool> = s.overlays.iter().map(|o| o.wants_escape()).collect();
-        assert_eq!(wants, [false, false, true, false, true, false, false], "the question is on top");
+        assert_eq!(
+            wants,
+            [false, false, true, false, false, true, false, false, false],
+            "the question is on top"
+        );
         s.escape();
         let answers = s.bed.seen(alfred_core::bus::EventKind::ConfirmAnswered);
         assert_eq!(answers, [Event::ConfirmAnswered { key: "k".into(), accepted: false }]);
-        for i in [6, 5, 2] {
+        for i in [8, 7, 6, 2] {
             assert!(s.overlays[i].wants_escape(), "{i}");
             s.escape();
             assert!(!s.overlays[i].visible(), "{i}");

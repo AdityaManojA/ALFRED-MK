@@ -4,12 +4,14 @@
 mod apps;
 mod input;
 mod native;
+mod permissions;
 mod sound;
 mod system;
 #[cfg(test)]
 mod testing;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use alfred_core::platform::*;
 use alfred_core::proc::{Cmd, Proc};
@@ -27,12 +29,14 @@ struct MacPlatform {
     ax: Arc<dyn AxDriver>,
     os: Arc<dyn Native>,
     paste: input::Paste,
+    /// A picture of the screen was not blank once, so the later tests need none.
+    seen: AtomicBool,
 }
 
 impl MacPlatform {
     fn new(core: Arc<Core>, page: Arc<dyn PageDriver>, ax: Arc<dyn AxDriver>, os: Arc<dyn Native>) -> Self {
         let paste = input::Paste::new(core.timers.clone());
-        Self { core, page, ax, os, paste }
+        Self { core, page, ax, os, paste, seen: AtomicBool::new(false) }
     }
     fn proc(&self) -> &(dyn Proc + 'static) {
         &*self.core.proc
@@ -52,9 +56,8 @@ impl MacPlatform {
             return Ok(r.text().trim().to_owned());
         }
         if r.err.contains("-1743") || r.err.to_lowercase().contains("not allowed") {
-            return Err(AlfredError::needs_user(
-                "macOS has not allowed me to control that. Check Privacy and Security in System Settings.",
-            ));
+            let say = format!("macOS has not allowed me to control that. {}", Perm::Apps.fix());
+            return Err(AlfredError::needs_user(say));
         }
         bail!("{fail}")
     }
@@ -187,15 +190,17 @@ impl Platform for MacPlatform {
     fn set_app_icon(&self, png_path: &str) -> bool {
         self.os.set_app_icon(png_path)
     }
-    fn permissions(&self) -> Permissions {
-        let (microphone, camera) = self.os.capture_allowed();
-        Permissions {
-            accessibility: self.ax.trusted(),
-            automation: self.os.automation_allowed(),
-            microphone,
-            camera,
-            screen: self.os.screen_allowed(),
-        }
+    fn permissions(&self) -> Vec<(Perm, Grant)> {
+        Perm::ALL.map(|p| (p, self.grant(p))).into()
+    }
+    fn ask_permission(&self, which: Perm) -> Res<()> {
+        MacPlatform::ask_permission(self, which)
+    }
+    fn repair_permission(&self, which: Perm) -> Res<()> {
+        MacPlatform::repair_permission(self, which)
+    }
+    fn permission_settings(&self, which: Perm) -> Res<()> {
+        MacPlatform::permission_settings(self, which)
     }
     fn page(&self) -> Option<Arc<dyn PageDriver>> {
         Some(self.page.clone())

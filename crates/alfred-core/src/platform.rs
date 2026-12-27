@@ -2,7 +2,7 @@
 //! backend implements only what it can do. NullPlatform is the default set as it is.
 use std::sync::Arc;
 
-use crate::marks::Spot;
+use crate::marks::{Bit, Spot};
 use crate::{AlfredError, Res};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -41,13 +41,55 @@ pub enum Button {
     Right,
     Middle,
 }
+/// What the user has to allow before Alfred can do something (macOS Privacy & Security).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Permissions {
-    pub accessibility: bool,
-    pub automation: bool,
-    pub microphone: bool,
-    pub camera: bool,
-    pub screen: bool,
+pub enum Perm {
+    Accessibility,
+    Screen,
+    Microphone,
+    Camera,
+    /// Apple Events to the browser Alfred drives.
+    Browser,
+    /// Apple Events to everything else; tested with System Events.
+    Apps,
+}
+impl Perm {
+    pub const ALL: [Perm; 6] =
+        [Perm::Accessibility, Perm::Screen, Perm::Microphone, Perm::Camera, Perm::Browser, Perm::Apps];
+    pub fn label(self) -> &'static str {
+        match self {
+            Perm::Accessibility => "Accessibility",
+            Perm::Screen => "Screen Recording",
+            Perm::Microphone => "Microphone",
+            Perm::Camera => "Camera",
+            Perm::Browser => "Automation of the browser",
+            Perm::Apps => "Automation of other apps",
+        }
+    }
+    /// Ends every refusal for this reason: by it Registry::call knows which row to open.
+    pub fn fix(self) -> String {
+        format!("See {} in my Permissions panel.", self.label())
+    }
+    pub fn refused_in(text: &str) -> Option<Perm> {
+        Self::ALL.into_iter().find(|p| text.contains(&p.fix()))
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grant {
+    Granted,
+    NotAsked,
+    /// Refused or switched off. Accessibility and Screen say this too when nobody was asked, and
+    /// when the switch is on for an older build of Alfred: macOS does not tell these apart.
+    Denied,
+    /// macOS says yes, but it does not work.
+    NotWorking,
+    /// The other app is closed, so macOS does not say.
+    Unknown,
+}
+impl Grant {
+    pub fn is_missing(self) -> bool {
+        matches!(self, Grant::Denied | Grant::NotWorking)
+    }
 }
 
 /// Called with (app name, window title), on any thread.
@@ -210,9 +252,22 @@ pub trait Platform: Send + Sync {
     fn set_app_icon(&self, png_path: &str) -> bool {
         false
     }
-    /// Asks nothing. accessibility and screen: granted; the others: not refused.
-    fn permissions(&self) -> Permissions {
-        Permissions { accessibility: false, automation: false, microphone: true, camera: true, screen: true }
+    /// Tests each one for real and asks the user nothing; empty where the system has none. May run a
+    /// process, so not on the UI thread; nor the three below.
+    fn permissions(&self) -> Vec<(Perm, Grant)> {
+        vec![]
+    }
+    /// Shows the system's own question, where it still has one. May wait for the answer.
+    fn ask_permission(&self, which: Perm) -> Res<()> {
+        no()
+    }
+    /// Forgets what the system holds about Alfred (and only him) for this one, then asks again.
+    fn repair_permission(&self, which: Perm) -> Res<()> {
+        no()
+    }
+    /// Opens the page of the system settings that has the switch.
+    fn permission_settings(&self, which: Perm) -> Res<()> {
+        no()
     }
     // ---- macOS automation drivers ----
     fn page(&self) -> Option<Arc<dyn PageDriver>> {
@@ -306,6 +361,17 @@ pub trait PageDriver: Send + Sync {
     fn locate(&self, app: &str, target: &str) -> Res<Spot> {
         no()
     }
+    /// All text and controls of the page, on the screen or not.
+    #[allow(unused_variables)]
+    fn bits(&self, app: &str) -> Res<Vec<Bit>> {
+        no()
+    }
+    /// Where these of the last `bits` are, as one place; `words` narrows a text to them. `scroll` brings
+    /// the first one into view when none can be seen.
+    #[allow(unused_variables)]
+    fn place(&self, app: &str, of: &[usize], words: &str, scroll: bool) -> Res<Spot> {
+        no()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -330,15 +396,24 @@ pub trait AxDriver: Send + Sync {
     fn list_windows(&self) -> Res<Vec<WindowInfo>>;
     fn move_window(&self, id: &str, x: i32, y: i32, w: i32, h: i32) -> Res<()>;
     fn set_window_state(&self, id: &str, state: WinState) -> Res<()>;
-    /// Element `n`, when it can be seen. Its name never holds what the user typed.
+    /// Element `n`, when it can be seen; `at` is empty when something lies over it. Its name never holds what the user typed.
     #[allow(unused_variables)]
     fn spot(&self, n: usize) -> Option<Spot> {
         None
     }
-    /// What has these words as its label, or as whole words in it, in the front window and the menus of
-    /// `app`: only the best kind of match. Leaves the numbers of the last snapshot alone.
+    /// All text and controls of the front window, and the names of the menus. `page`: also what is inside
+    /// web pages. Leaves the numbers of the last snapshot alone.
     #[allow(unused_variables)]
-    fn find(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
+    fn bits(&self, app: &str, page: bool) -> Res<Vec<Bit>> {
+        no()
+    }
+    /// Where these of the last `bits` are, as one place; `at` is empty when all are out of view or covered.
+    fn place(&self, _of: &[usize]) -> Res<Spot> {
+        no()
+    }
+    /// The items one level inside the menus of `app` that fit `words` best, each at its menu's name.
+    #[allow(unused_variables)]
+    fn menu_items(&self, app: &str, words: &str) -> Res<Vec<Spot>> {
         no()
     }
 }

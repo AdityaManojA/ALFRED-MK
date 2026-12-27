@@ -11,7 +11,7 @@ use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options]]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -25,6 +25,15 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
                --start-url URL      the page to begin on
                --browser NAME       safari, chrome, brave or edge
                --window ID          stay in the only tab of the browser window with this AppleScript id
+  --point TARGET
+             point at TARGET in the app in front, as show_on_screen does, and print as JSON what was
+             chosen, where, and what else fits. ALFRED_MARKS_PHOTO=1 lets screenshots see the marks.
+             Options:
+               --say WORDS          what the user said, word for word
+               --style STYLE        ring, frame, underline, ...
+               --hold SECONDS       how long the marks stay (2; at most the 8 of the tool)
+               --from page          find it the way browser_task does
+               --window ID          as above
 ";
 
 fn main() {
@@ -52,16 +61,23 @@ fn main() {
             }
         },
         ["--browser-task", ref job @ ..] => match task_cli::parse(job) {
-            Some((job, window)) => {
-                let proc: Arc<dyn Proc> = match window {
-                    Some(id) => Arc::new(task_cli::OneWindow { real: RealProc::new(), id }),
-                    None => real(),
-                };
-                with_boot(proc, |boot, _| {
-                    say(&format!("{}\n", task_cli::run(boot, job)));
-                    0
-                })
-            }
+            Some((job, window)) => with_boot(pinned(window), |boot, _| {
+                say(&format!("{}\n", task_cli::run(boot, job)));
+                0
+            }),
+            None => usage(),
+        },
+        ["--point", ref job @ ..] => match task_cli::parse_point(job) {
+            Some(job) => with_boot(pinned(job.window), |boot, _| match task_cli::point(boot, job) {
+                Ok(found) => {
+                    say(&format!("{found:#}\n"));
+                    i32::from(found["chosen"].is_null())
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }),
             None => usage(),
         },
         // The child process of one camera picture.
@@ -78,6 +94,14 @@ fn usage() -> i32 {
 
 fn real() -> Arc<dyn Proc> {
     Arc::new(RealProc::new())
+}
+
+/// Kept inside one browser window, when one is named.
+fn pinned(window: Option<u64>) -> Arc<dyn Proc> {
+    match window {
+        Some(id) => Arc::new(task_cli::OneWindow { real: RealProc::new(), id }),
+        None => real(),
+    }
 }
 
 /// A closed pipe (`alfred --tools | head`) is not worth a crash.

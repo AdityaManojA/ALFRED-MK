@@ -158,6 +158,8 @@ events! {
     /// Tray or dock asked for the window; the UI shows and focuses it.
     ShowWindow,
     OpenSettings,
+    /// row: the permission something just failed for.
+    OpenPermissions { row: Option<crate::platform::Perm> },
     QuitRequested,
 }
 

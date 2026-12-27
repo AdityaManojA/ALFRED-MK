@@ -47,18 +47,21 @@ const active = () => {
   }
   return e && e.localName !== 'body' && e.localName !== 'html' ? e : e && e.isContentEditable ? e : null;
 };
-/// Where the frame of `e` begins in the top window.
-const shift = e => {
-  let x = 0, y = 0;
-  for (let w = viewOf(e); w && w !== W;) {
-    let f = null;
-    try { f = w.frameElement } catch (_) { }
-    if (!f) break;
-    const r = f.getBoundingClientRect();
-    x += r.left + f.clientLeft; y += r.top + f.clientTop; w = viewOf(f);
-  }
-  return [x, y];
+/// Where the inside of the frame `f` begins in the top window and how large it is drawn there, when `o` says
+/// that of the document `f` is in: [x, y, scale across, scale down].
+const within = (f, o) => {
+  const r = f.getBoundingClientRect(), size = (a, b) => b && Math.abs(a / b - 1) > .005 ? a / b : 1; // offsetWidth is rounded
+  const kx = size(r.width, f.offsetWidth), ky = size(r.height, f.offsetHeight);
+  return [o[0] + (r.left + f.clientLeft * kx) * o[2], o[1] + (r.top + f.clientTop * ky) * o[3], o[2] * kx, o[3] * ky];
 };
+/// The same for the document of `e`.
+const shift = e => {
+  let f = null;
+  try { if (viewOf(e) !== W) f = viewOf(e).frameElement } catch (_) { }
+  return f ? within(f, shift(f)) : [0, 0, 1, 1];
+};
+const box = (r, o) => ({ left: r.left * o[2] + o[0], top: r.top * o[3] + o[1], right: r.right * o[2] + o[0], bottom: r.bottom * o[3] + o[1] });
+const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
 const drawn = (e, opacity) => {
   if (e.checkVisibility) return e.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, opacityProperty: opacity, checkOpacity: opacity });
   const s = getComputedStyle(e);
@@ -72,25 +75,25 @@ const vis = e => {
 };
 /// The deepest element at a point of the top window.
 const at = (x, y) => {
-  let r = D, e = null, ox = 0, oy = 0;
+  let r = D, e = null, o = [0, 0, 1, 1];
   for (let i = 0; i < 20; i++) {
-    const n = r.elementFromPoint(x - ox, y - oy);
+    const n = r.elementFromPoint((x - o[0]) / o[2], (y - o[1]) / o[3]);
     if (!n || n === e) return e;
     e = n;
     const d = isFrame(n) && inner(n);
     if (n.shadowRoot) r = n.shadowRoot;
-    else if (d) { const b = n.getBoundingClientRect(); ox += b.left + n.clientLeft; oy += b.top + n.clientTop; r = d }
+    else if (d) { o = within(n, o); r = d }
     else return e;
   }
   return e;
 };
 /// A point of `e` where a click would reach it, or what lies over it. Neither: it is off the screen.
 const aim = e => {
-  const [sx, sy] = shift(e), labels = e.labels ? [...e.labels] : [];
+  const o = shift(e), labels = e.labels ? [...e.labels] : [];
   let by = null;
-  for (const r of [...e.getClientRects()].filter(r => r.width > 1 && r.height > 1).slice(0, 3)) {
+  for (const r of [...e.getClientRects()].filter(r => r.width > 1 && r.height > 1).slice(0, 3).map(r => box(r, o))) {
     for (const [fx, fy] of [[.5, .5], [.2, .5], [.8, .5], [.5, .2], [.5, .8]]) {
-      const x = r.left + sx + r.width * fx, y = r.top + sy + r.height * fy;
+      const x = r.left + (r.right - r.left) * fx, y = r.top + (r.bottom - r.top) * fy;
       if (x < 0 || y < 0 || x >= W.innerWidth || y >= W.innerHeight) continue;
       const h = at(x, y);
       if (!h) continue;
@@ -186,8 +189,6 @@ const scan = top => {
     const c = st.clip, wide = Math.min(r.right, c.right) - Math.max(r.left, c.left), high = Math.min(r.bottom, c.bottom) - Math.max(r.top, c.top);
     if (wide > 1 && high > 1) { if (!st.dim) cur.see = true } else if (r.top >= c.bottom - 2) cur.below = true;
   };
-  const box = (r, o) => ({ left: r.left + o[0], top: r.top + o[1], right: r.right + o[0], bottom: r.bottom + o[1] });
-  const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const words = (n, st) => {
     const e = n.parentElement || n.getRootNode().host;
     if (!e || st.gone || !n.data) return;
@@ -223,7 +224,7 @@ const scan = top => {
     if (s.overflowX !== 'visible' || s.overflowY !== 'visible') if (t !== 'body' && t !== 'html') me.clip = meet(st.clip, b);
     if (isFrame(e)) {
       const d = big && inner(e), body = d && d.body;
-      if (body) { const f = e.getBoundingClientRect(); me.clip = meet(st.clip, b); me.o = [st.o[0] + f.left + e.clientLeft, st.o[1] + f.top + e.clientTop]; me.hand = me.is = false; brk(); go(body, me) }
+      if (body) { me.clip = meet(st.clip, b); me.o = within(e, st.o); me.hand = me.is = false; brk(); go(body, me) }
     } else if (e.shadowRoot) e.shadowRoot.childNodes.forEach(k => go(k, me));
     else if (t === 'slot') { const a = e.assignedNodes({ flatten: true }); (a.length ? a : [...e.childNodes]).forEach(k => go(k, me)) }
     else if (t === 'details' && !e.open) { const q = e.querySelector(':scope>summary'); if (q) go(q, me) }
@@ -232,7 +233,7 @@ const scan = top => {
   };
   const from = top || D.body || D.documentElement;
   if (from) {
-    const st = { clip: { left: 0, top: 0, right: W.innerWidth, bottom: W.innerHeight }, o: [0, 0], h: 0 };
+    const st = { clip: { left: 0, top: 0, right: W.innerWidth, bottom: W.innerHeight }, o: [0, 0, 1, 1], h: 0 };
     if (top) top.shadowRoot.childNodes.forEach(k => go(k, st)); else go(from, st);
   }
   lines.forEach(l => { l.t = norm(l.t); l.m = norm(l.m) });
@@ -339,11 +340,16 @@ const resolve = (t, field) => {
   const plain = /^[\w -]+$/.test(t), exact = pick(i => low(i.n) === l) || pick(attr);
   let hit = exact || !plain && css(t) || !/^\d*$/.test(l) && pick(i => low(i.n).includes(l)); // "2" is not "Chapter 12"
   if (!hit && words.length > 1) { hints(items, lines); hit = pick(i => { const w = low(i.n + ' ' + (i.hint || '')); return words.some(x => low(i.n).includes(x)) && words.every(x => w.includes(x)) }) }
-  if (!hit && !field) { const s = lines.find(x => x.see && low(x.t) === l); hit = s && s.e }
+  if (!hit && !field) { const s = lines.find(x => x.see && low(x.t) === l); hit = s && { e: s.e, words: true } }
   hit = hit || plain && css(t);
   if (!hit) return { err: 'none' };
   if (hit.many) return { err: 'many', say: hit.many.slice(0, 6).map(i => '"' + i.n + '" near "' + (i.hint || '') + '"').join('; ') };
-  return { e: hit.e || hit };
+  return { e: hit.e || hit, words: hit.words };
+};
+/// Whole words only, as marks::rank compares them.
+const phrase = t => {
+  const edge = ',.;:()\\[\\]"\'…!?“”‘’';
+  return new RegExp('(?<=(?:^|\\s)[' + edge + ']*)' + low(t).split(' ').map(w => '#?' + w.replace(/^#(?=.)/, '').replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('\\s+') + '(?=[' + edge + ']*(?:\\s|$))', 'iu');
 };
 
 // ---- actions ----
@@ -366,7 +372,7 @@ const begin = (id, wait, e) => {
 const later = (say, f) => { const a = A.act; setTimeout(() => { try { f() } catch (x) { a.fault = String(x) } a.done = true; a.t0 = now() }, 0); return { go: 1, say } };
 const fire = (n, T, type, more) => n.dispatchEvent(new T(type, { bubbles: !/(enter|leave)$/.test(type), cancelable: !/(enter|leave)$/.test(type), composed: true, ...more }));
 const mouse = (n, p, type, down, detail) => {
-  const [sx, sy] = shift(n), o = { view: viewOf(n), clientX: p.x - sx, clientY: p.y - sy, screenX: W.screenX + p.x, screenY: W.screenY + W.outerHeight - W.innerHeight + p.y, button: 0, buttons: down ? 1 : 0, detail: detail || 0 };
+  const s = shift(n), o = { view: viewOf(n), clientX: (p.x - s[0]) / s[2], clientY: (p.y - s[1]) / s[3], screenX: W.screenX + p.x, screenY: W.screenY + W.outerHeight - W.innerHeight + p.y, button: 0, buttons: down ? 1 : 0, detail: detail || 0 };
   return type.startsWith('pointer') ? fire(n, PointerEvent, type, { ...o, pointerId: 1, isPrimary: true, pointerType: 'mouse' }) : fire(n, MouseEvent, type, o);
 };
 /// Scripts cannot move the real pointer, so :hover rules are copied for an attribute that hover() sets.
@@ -415,15 +421,148 @@ const reach = e => {
   if (!p.h) { e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); p = aim(e) }
   return p.h ? { p } : p.by ? { err: 'covered', say: called(cover(p.by, e)) } : { err: 'hidden' };
 };
-/// Where `t` is on the user's screen, to point at it; starts nothing. `sure`: the page fills its window
-/// at its real size, so that the place is right.
-// shortcut: a zoomed page or one beside a side panel is never `sure`; divide by the zoom when a browser tells it
+/// The part of the top window in which `e` can be seen: its frames and scroll boxes cut it off.
+const clip = e => {
+  let c = { left: 0, top: 0, right: W.innerWidth, bottom: W.innerHeight }, pos = getComputedStyle(e).position;
+  for (let p = up(e); p; p = up(p)) {
+    const s = getComputedStyle(p), o = shift(p), b = p.getBoundingClientRect();
+    if (isFrame(p)) {
+      const [left, top, kx, ky] = within(p, o);
+      c = meet(c, { left, top, right: left + p.clientWidth * kx, bottom: top + p.clientHeight * ky }); pos = s.position;
+      continue;
+    }
+    if (pos === 'fixed' || pos === 'absolute' && s.position === 'static') continue; // it is not laid out in this box
+    if ((s.overflowX !== 'visible' || s.overflowY !== 'visible') && p.localName !== 'body' && p.localName !== 'html') c = meet(c, box(b, o));
+    pos = s.position;
+  }
+  return c;
+};
+/// How `r` (`e`, or words in it) stands in the top window: the part `c` that is not cut off, whether its middle
+/// is `free` and what lies over that, and whether `all` of it can be seen.
+const view = (e, r) => {
+  let a = box(r.getBoundingClientRect(), shift(e));
+  if (r !== e && e.localName !== 'body' && getComputedStyle(e).overflowX !== 'visible') a = meet(a, box(e.getBoundingClientRect(), shift(e))); // words that `e` cuts off itself, with "…"
+  const c = meet(a, clip(e)), w = c.right - c.left, h = c.bottom - c.top;
+  if (w < 1 || h < 1) return { a, c };
+  const labels = e.labels ? [...e.labels] : [];
+  const over = (x, y) => { const n = at(x, y); return !n || inside(e, n) || inside(n, e) || labels.some(l => inside(l, n)) ? null : n };
+  const x = (c.left + c.right) / 2, y = (c.top + c.bottom) / 2, dx = Math.min(2, w / 4), dy = Math.min(2, h / 4);
+  const by = over(x, y), cut = ['left', 'top', 'right', 'bottom'].some(k => Math.abs(a[k] - c[k]) > 1);
+  return { a, c, by, free: !by, all: !by && !cut && ![[c.left + dx, y], [c.right - dx, y], [x, c.top + dy], [x, c.bottom - dy]].some(p => over(...p)) };
+};
+/// Where `t` is, in pixels of the page from the top left of what the tab shows; starts nothing. It says
+/// nothing about the screen: a page does not know its zoom or what is beside it, and Brave tells every page
+/// false numbers for its window. `go`: it was scrolled to just now, so look again once it rests.
 const locate = t => {
-  const g = resolve(t); if (g.err) return g;
-  const e = g.e, r = reach(e); if (r.err) return { ...r, what: name(control(e)) };
-  const b = e.getBoundingClientRect(), [dx, dy] = shift(e), bar = W.outerHeight - W.innerHeight, v = W.visualViewport;
-  const x = Math.max(0, b.left + dx), y = Math.max(0, b.top + dy), w = Math.min(W.innerWidth, b.right + dx) - x, h = Math.min(W.innerHeight, b.bottom + dy) - y;
-  return { name: name(control(e)), kind: kind(e), x: W.screenX + x, y: W.screenY + bar + y, w, h, sure: Math.abs(W.outerWidth - W.innerWidth) <= 2 && bar >= 0 && bar <= 180 && (!v || v.scale === 1) };
+  const g = resolve(t); if (g.err) return g; // as click() and hover() find it
+  const e = g.e;
+  let r = e;
+  if (g.words) { r = e.ownerDocument.createRange(); r.selectNodeContents(e) } // the box of a paragraph is as wide as the page
+  return spot([{ e, r }], name(control(e)), kind(e), true);
+};
+/// The parts of `all` that can be seen, as one place; `n`: how many those are. `move`: scrolls the first one into view when none is whole.
+const spot = (all, what, kind, move) => {
+  const look = () => all.map(p => view(p.e, p.r));
+  let vs = look(), go;
+  if (move && !vs.some(v => v.all)) {
+    const was = vs[0].a;
+    all[0].e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); vs = look();
+    if (Math.abs(was.left - vs[0].a.left) > .5 || Math.abs(was.top - vs[0].a.top) > .5) go = 1;
+  }
+  const free = vs.filter(v => v.free).map(v => v.c), over = vs.findIndex(v => v.by);
+  if (!free.length) return over < 0 ? { err: 'hidden', what } : { err: 'covered', say: called(cover(vs[over].by, all[over].e)), what };
+  const c = { left: Math.min(...free.map(c => c.left)), top: Math.min(...free.map(c => c.top)), right: Math.max(...free.map(c => c.right)), bottom: Math.max(...free.map(c => c.bottom)) }, z = W.visualViewport;
+  return { go, n: free.length, name: what, kind, x: c.left, y: c.top, w: c.right - c.left, h: c.bottom - c.top, wide: W.innerWidth, high: W.innerHeight, title: D.title, pinched: !!z && z.scale !== 1 };
+};
+
+// ---- everything with its meaning, to tell which place is meant ----
+/// What a page may call its controls; it can write anything into a role.
+const KINDS = /^(link|button|tab|menuitem|menuitemcheckbox|menuitemradio|option|checkbox|radio|switch|combobox|searchbox|textbox|slider|spinbutton|treeitem|summary|label)$/;
+const MAX_BITS = 2500, CELL = 'td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';
+/// Which part of the page `e` is in; '' is the main content. Many side panels are plain boxes, so a high,
+/// narrow box at the edge of the window counts as one.
+const partOf = (e, known) => {
+  if (!e) return '';
+  if (known.has(e)) return known.get(e);
+  const own = () => {
+    if (e.matches('main,[role=main],article,' + DIALOG)) return '';
+    if (e.matches('nav,[role=navigation]')) return 'navigation';
+    if (e.matches('aside,[role=complementary]')) return 'side panel';
+    if (e.matches('header,[role=banner]') && !near(up(e), 'main,[role=main],article,section')) return 'page header';
+    if (e.matches('footer,[role=contentinfo]') && !near(up(e), 'main,[role=main],article,section')) return 'page footer';
+    const b = box(e.getBoundingClientRect(), shift(e)), w = b.right - b.left;
+    if (w > 40 && w < W.innerWidth * .35 && b.bottom - b.top > W.innerHeight * .6 && (b.left < 24 || b.right > W.innerWidth - 24)) return 'side panel';
+  };
+  let p = own(); if (p === undefined) p = partOf(up(e), known);
+  known.set(e, p);
+  return p;
+};
+const bits = () => {
+  const out = [], known = new Map(), blocks = new Map(); A.bits = [];
+  const rect = b => [b.left, b.top, b.right - b.left, b.bottom - b.top].map(v => Math.round(v * 10) / 10);
+  const add = (e, g, t, k, control) => {
+    if (!norm(t) || out.length >= MAX_BITS || !drawn(e, !tickable(e))) return;
+    const v = view(e, g || e), cell = near(e, CELL);
+    if (v.a.right - v.a.left < 2 || v.a.bottom - v.a.top < 2) return;
+    out.push({ t: cut(t, 200), k, p: partOf(e, known), c: control, s: !!v.free, a: rect(v.a), q: cell ? rect(box(cell.getBoundingClientRect(), shift(cell))) : null });
+    A.bits.push({ e, g, t: norm(t) });
+  };
+  for (const { e } of scan().list) {
+    const c = control(e), k = kind(c), what = tickable(c) ? c.type : /\[(button|submit|reset|image)\]/.test(k) ? 'button' : isField(c) ? 'field' : KINDS.test(k) ? k : c.matches(Q) ? 'control' : 'clickable item';
+    add(e, null, name(c), what, true);
+  }
+  for (const r of roots()) for (const e of r.querySelectorAll('img[alt],svg,[role=img]')) {
+    const t = e.querySelector(':scope>title');
+    if (!near(e, '[aria-hidden=true]')) add(e, null, e.getAttribute('aria-label') || byId(e, e.getAttribute('aria-labelledby')) || e.getAttribute('alt') || t && t.textContent, 'image', false);
+  }
+  // text that stands together in one box, over the inline elements in it
+  const block = e => {
+    if (!blocks.has(e)) { const p = /^(inline|contents)$/.test(getComputedStyle(e).display) && up(e); blocks.set(e, p ? block(p) : e) }
+    return blocks.get(e);
+  };
+  const role = e => {
+    if (near(e, 'h1,h2,h3,h4,h5,h6,[role=heading]')) return 'heading';
+    const c = near(e, CELL), r = c && c.getAttribute('role');
+    if (!c) return 'text';
+    if (r === 'rowheader' || c.localName === 'th' && (c.scope === 'row' || c.scope !== 'col' && !near(c, 'thead') && c.parentElement.querySelector('td'))) return 'row header';
+    return c.localName === 'th' || r === 'columnheader' ? 'column header' : 'cell';
+  };
+  for (const r of roots()) {
+    const walk = (r.ownerDocument || r).createTreeWalker(r.body || r, 4);
+    let box = null, g = null, t = '';
+    const flush = () => { if (g) add(box, g, t, role(box), false); g = null; t = '' };
+    for (let n; (n = walk.nextNode());) {
+      const e = n.parentElement || r.host;
+      if (!e || SKIP.test(e.localName) || near(e, 'select,textarea,[contenteditable]:not([contenteditable=false])')) continue;
+      if (!n.data.trim()) { if (g) t += ' '; continue }
+      const b = block(e);
+      if (b !== box || n.previousSibling && n.previousSibling.localName === 'br') { flush(); box = b }
+      if (!g) { g = n.ownerDocument.createRange(); g.setStart(n, n.data.search(/\S/)) }
+      g.setEnd(n, n.data.trimEnd().length); t += n.data;
+    }
+    flush();
+  }
+  return { bits: out };
+};
+/// Where these of the last bits() are; `words` narrows a text to them.
+const place = (ids, words, move) => {
+  const was = A.bits || [];
+  if (ids.some(i => was[i] && !was[i].e.isConnected)) { // drawn again by the page: the same ones, if they say the same
+    bits();
+    if (ids.some(i => !was[i] || !A.bits[i] || A.bits[i].t !== was[i].t)) A.bits = was;
+  }
+  const all = ids.map(i => A.bits && A.bits[i]).filter(b => b && b.e.isConnected);
+  if (!all.length) return { err: 'moved', say: words || 'there' };
+  const part = b => {
+    if (!words || !b.g) return b.g || b.e;
+    const walk = b.g.startContainer.ownerDocument.createTreeWalker(b.g.commonAncestorContainer, 4), whole = phrase(words);
+    for (let n = walk.currentNode.nodeType === 3 ? walk.currentNode : walk.nextNode(); n; n = walk.nextNode()) {
+      const m = b.g.intersectsNode(n) && whole.exec(n.data);
+      if (m) { const g = n.ownerDocument.createRange(); g.setStart(n, m.index); g.setEnd(n, m.index + m[0].length); return g }
+    }
+    return b.g;
+  };
+  return spot(all.map(b => ({ e: b.e, r: part(b) })), 'That', 'text', move);
 };
 const quoted = e => "'" + cut(name(control(e)) || kind(e), 60) + "'";
 const click = (t, id) => {

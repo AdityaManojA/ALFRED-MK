@@ -14,7 +14,7 @@ use objc2_foundation::{NSBundle, NSString};
 
 use crate::ax::{App, Native, Val};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct El(CFRetained<AXUIElement>);
 // SAFETY: an AXUIElement is an immutable token (pid and element id); CFRetain/CFRelease are atomic
 // and each call on it is a message to the other process, allowed from any thread.
@@ -79,8 +79,11 @@ impl Native for Mac {
             let path = space.fullPathForApplication(&NSString::from_str(name));
             let id = path.and_then(|p| NSBundle::bundleWithPath(&p)).and_then(|b| b.bundleIdentifier());
             if let Some(id) = id {
-                let found = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
-                return found.firstObject().map(|a| describe(&a));
+                let found = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).firstObject();
+                // on a worker thread it says "none" now and then for an app that runs, so ask the list too
+                let listed =
+                    || space.runningApplications().iter().find(|a| a.bundleIdentifier() == Some(id.clone()));
+                return found.or_else(listed).filter(|a| !a.isTerminated()).map(|a| describe(&a));
             }
             let want = name.to_lowercase();
             let want = want.strip_suffix(".app").unwrap_or(&want);
@@ -120,6 +123,15 @@ impl Native for Mac {
         // SAFETY: a Copy function hands over one retain, released when this drops.
         let value = unsafe { CFRetained::from_raw(value) };
         if err == AXError::Success { read(&value) } else { None }
+    }
+
+    fn hit(&self, app: &El, x: f64, y: f64) -> Option<El> {
+        let mut out: *const AXUIElement = ptr::null();
+        // SAFETY: `out` is a valid place for one pointer.
+        let err = unsafe { app.0.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut out)) };
+        // SAFETY: a Copy function hands over one retain, released when this drops.
+        let el = El(unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut())?) });
+        (err == AXError::Success).then_some(el)
     }
 
     fn set(&self, el: &El, name: &str, value: &Val<El>) -> bool {

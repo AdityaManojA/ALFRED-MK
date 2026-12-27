@@ -183,7 +183,6 @@ impl MacPlatform {
 #[cfg(test)]
 mod tests {
     use alfred_core::ErrorKind;
-    use alfred_core::platform::Permissions;
 
     use super::*;
     use crate::testing::{EVIL, Rig};
@@ -256,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_trash_icon_and_permissions() {
+    fn wallpaper_trash_and_icon() {
         let r = Rig::new();
         let picture = r.bed.dir.join("wall.png");
         std::fs::write(&picture, b"png").unwrap();
@@ -269,14 +268,6 @@ mod tests {
         assert_eq!(r.p().set_wallpaper(picture).unwrap_err().say, "I could not set the wallpaper.");
         assert_eq!(r.p().set_wallpaper("/no").unwrap_err().say, "I could not find that picture.");
         assert_eq!(r.p().trash("/x").unwrap_err().say, "I could not move that to the Trash.");
-        let want = Permissions {
-            accessibility: true,
-            automation: false,
-            microphone: true,
-            camera: false,
-            screen: true,
-        };
-        assert_eq!(r.p().permissions(), want);
         assert_eq!(r.p().screen_size(), (1440, 900));
     }
 

@@ -70,6 +70,10 @@ fn defang(text: &str) -> String {
     }
     out
 }
+/// Untrusted text between its two marker lines.
+pub(crate) fn fenced(text: &str) -> String {
+    format!("{BEGIN}\n{}\n{END}", defang(text))
+}
 
 fn head(text: &str, max: usize) -> String {
     text.chars().take(max).collect()

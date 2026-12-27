@@ -20,7 +20,10 @@ use alfred_core::{
 /// Loads nothing until first use.
 #[cfg(target_os = "macos")]
 pub fn drivers(core: &Arc<Core>) -> (Arc<dyn PageDriver>, Arc<dyn AxDriver>) {
-    (Arc::new(page::Page::new(core.clone())), Arc::new(ax::Ax::new(core.clone(), ax_ffi::Mac)))
+    let ax = Arc::new(ax::Ax::new(core.clone(), ax_ffi::Mac));
+    let eyes = ax.clone();
+    let on_screen = Box::new(move |app: &str, part: &page::Part| eyes.on_screen(app, part));
+    (Arc::new(page::Page::new(core.clone(), on_screen)), ax)
 }
 
 /// Text in quotes for a sentence, the way the Python remake said it.

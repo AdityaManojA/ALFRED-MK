@@ -941,6 +941,7 @@
     "params": {
       "action": "STRING",
       "target": "STRING",
+      "request": "STRING",
       "style": "STRING",
       "caption": "STRING",
       "title": "STRING",

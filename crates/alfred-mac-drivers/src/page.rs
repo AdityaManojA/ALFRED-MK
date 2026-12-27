@@ -7,7 +7,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use alfred_core::marks::{Area, Spot};
+use alfred_core::marks::{Area, Bit, Spot};
 use alfred_core::platform::{PageDriver, PageSnap, TabInfo};
 use alfred_core::proc::Cmd;
 use alfred_core::{AlfredError, Core, Res, Value, bail, json, user};
@@ -214,12 +214,23 @@ impl Did {
     }
 }
 
+/// A part of the page that a tab shows, in the page's own pixels from the top left of what is shown.
+pub(crate) struct Part {
+    pub title: String,
+    /// Width and height of what is shown.
+    pub shown: (f64, f64),
+    pub at: Area,
+}
+/// The place of a part of the page in the front window of an app; None when it is not certain.
+pub(crate) type OnScreen = Box<dyn Fn(&str, &Part) -> Option<Area> + Send + Sync>;
+
 pub(crate) struct Page {
     core: Arc<Core>,
+    on_screen: OnScreen,
 }
 impl Page {
-    pub(crate) fn new(core: Arc<Core>) -> Self {
-        Self { core }
+    pub(crate) fn new(core: Arc<Core>, on_screen: OnScreen) -> Self {
+        Self { core, on_screen }
     }
     fn tell(&self, app: &str, body: &str, argv: &[&str], timeout: f64) -> Res<String> {
         tell(&*self.core.proc, app, body, argv, timeout)
@@ -254,6 +265,30 @@ impl Page {
             DEAD => bail!("This tab is empty or shows a page of the browser itself, which I cannot read."),
             _ => Ok(out),
         }
+    }
+    /// Runs `code`, which finds a place in the page, and turns that into one on the screen.
+    fn placed(&self, app: &str, code: &str, target: &str) -> Res<Spot> {
+        // a page that had to scroll is asked again until it rests
+        let again = format!(
+            "repeat 4 times\ndelay 0.2\nset s to {}\nif s does not start with \"{{\\\"go\\\"\" then exit repeat\nend repeat",
+            js(app, 1)
+        );
+        let raw = self.script(app, code, &again, "", 20.0)?;
+        let out: Value = serde_json::from_str(&raw).unwrap_or_default();
+        if out["name"].is_null() {
+            return Err(refusal(&out, target));
+        }
+        let text = |key: &str| cut(out[key].as_str().unwrap_or_default(), 120);
+        let side = |key: &str| out[key].as_f64().unwrap_or_default();
+        let part = Part {
+            title: out["title"].as_str().unwrap_or_default().to_owned(),
+            shown: (side("wide"), side("high")),
+            at: Area { x: side("x") as f32, y: side("y") as f32, w: side("w") as f32, h: side("h") as f32 },
+        };
+        let parts = out["n"].as_u64().unwrap_or_default() as usize;
+        let rests = out["go"].is_null() && out["pinched"] != true;
+        let at = if rests { (self.on_screen)(app, &part) } else { None }.unwrap_or_default();
+        Ok(Spot { name: text("name"), kind: text("kind"), at, via: String::new(), from: "page", parts })
     }
     /// Starts an action in the page, waits until the page has settled, and says what was done and
     /// what it changed.
@@ -583,19 +618,33 @@ impl PageDriver for Page {
     }
 
     fn locate(&self, app: &str, target: &str) -> Res<Spot> {
-        let raw = self.run_js(app, &page_js::locate(target)?)?;
+        self.placed(app, &page_js::locate(target)?, target)
+    }
+
+    fn bits(&self, app: &str) -> Res<Vec<Bit>> {
+        let raw = self.run_js(app, &page_js::bits())?;
         let out: Value = serde_json::from_str(&raw).unwrap_or_default();
-        if out["name"].is_null() {
-            return Err(refusal(&out, target));
-        }
-        let text = |key: &str| cut(out[key].as_str().unwrap_or_default(), 120);
-        let side = |key: &str| out[key].as_f64().unwrap_or_default() as f32;
-        let at = if out["sure"] == true {
-            Area { x: side("x"), y: side("y"), w: side("w"), h: side("h") }
-        } else {
-            Area::default()
+        let all =
+            out["bits"].as_array().ok_or_else(|| user!("I could not read the page: {}", cut(&raw, 120)))?;
+        let area = |v: &Value| {
+            let side = |i: usize| v[i].as_f64().unwrap_or_default() as f32;
+            Area { x: side(0), y: side(1), w: side(2), h: side(3) }
         };
-        Ok(Spot { name: text("name"), kind: text("kind"), at, via: String::new() })
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let bit = |b: &Value| Bit {
+            text: text(&b["t"]),
+            kind: text(&b["k"]),
+            part: text(&b["p"]),
+            control: b["c"] == true,
+            seen: b["s"] == true,
+            at: area(&b["a"]),
+            cell: area(&b["q"]),
+        };
+        Ok(all.iter().map(bit).collect())
+    }
+
+    fn place(&self, app: &str, of: &[usize], words: &str, scroll: bool) -> Res<Spot> {
+        self.placed(app, &page_js::place(of, words, scroll)?, words)
     }
 }
 

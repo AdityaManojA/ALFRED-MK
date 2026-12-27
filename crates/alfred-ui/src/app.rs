@@ -24,9 +24,9 @@ use crate::tray::{self, Tray};
 use crate::video::{self, Transport};
 use crate::window::{Areas, FOOTER_HINT, Place, View, elide, title};
 
-/// ConfirmBanner, SettingsSheet and SetupPanel: the last ones alfred_ui_panels::overlays() gives.
+/// ConfirmBanner, SettingsSheet, SetupPanel and PermissionsPanel: the last ones alfred_ui_panels::overlays() gives.
 /// They lie above the video, whose native picture would cover them.
-const ABOVE_VIDEO: usize = 3;
+const ABOVE_VIDEO: usize = 4;
 
 /// From the tray, the file dialog and the image worker.
 enum Action {
@@ -216,6 +216,7 @@ impl App {
             // All but the first two draw into the window, which may be hidden in the tray.
             Event::ShowWindow
             | Event::OpenSettings
+            | Event::OpenPermissions { .. }
             | Event::ConfirmRequested { .. }
             | Event::NeedsSetup { .. }
             | Event::ShowContent { .. }
@@ -302,7 +303,7 @@ impl App {
         self.core.workers.spawn("file-dialog", Box::new(wait));
     }
     /// The topmost overlay that wants it, else the video, else Interrupt. The video lies below
-    /// the last three overlays.
+    /// the last four overlays.
     fn escape(&mut self) {
         let video = self.media.video().is_some();
         for i in (0..self.layers.len()).rev() {

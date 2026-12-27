@@ -448,6 +448,9 @@ impl SettingsSheet {
         self.toggle(ui, "Frosted background", "ui_frosted");
         self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
         self.toggle(ui, "Start at login", "start_at_login");
+        if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
+            self.core.bus.publish(Event::OpenPermissions { row: None });
+        }
         Self::section(ui, "Data");
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {

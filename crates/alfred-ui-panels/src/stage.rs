@@ -29,6 +29,7 @@ pub struct Stage {
     pub overlays: Vec<Box<dyn Overlay>>,
     pub size: Vec2,
     time: f64,
+    focused: bool,
     /// Of the last frame.
     pub nodes: Vec<Node>,
     pub drawn: Vec<String>,
@@ -56,6 +57,7 @@ impl Stage {
             overlays,
             size: vec2(920.0, 600.0),
             time: 0.0,
+            focused: true,
             nodes: vec![],
             drawn: vec![],
             repaint: Duration::MAX,
@@ -73,7 +75,7 @@ impl Stage {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
-            focused: true,
+            focused: self.focused,
             events,
             ..Default::default()
         };
@@ -145,6 +147,14 @@ impl Stage {
         }
     }
 
+    /// The user goes to another app and comes back.
+    pub fn leave_and_return(&mut self) {
+        for focused in [false, true] {
+            self.focused = focused;
+            self.frame(vec![]);
+        }
+    }
+
     // ---- looking ----
     /// Drawn, or there but scrolled out of view.
     pub fn sees(&self, text: &str) -> bool {
@@ -169,9 +179,10 @@ impl Stage {
     }
     /// The panels on screen, by accessible name.
     pub fn panels(&self) -> Vec<(String, Rect)> {
-        let names = ["Notices", "Status", "Details", "Picture", "Confirmation", "Settings", "Setup"];
-        let ids = ["toasts", "pills", "content", "image", "confirm", "settings", "setup"];
-        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 4, 5, 6]);
+        let names =
+            ["Notices", "Status", "Details", "Picture", "Confirmation", "Settings", "Setup", "Permissions"];
+        let ids = ["toasts", "pills", "content", "image", "confirm", "settings", "setup", "permissions"];
+        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8]);
         shown
             .filter(|(_, i)| self.overlays[*i].visible())
             .map(|((id, name), _)| {
