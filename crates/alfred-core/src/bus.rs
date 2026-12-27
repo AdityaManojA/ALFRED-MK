@@ -160,6 +160,7 @@ events! {
     OpenSettings,
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
+    OpenMemory,
     QuitRequested,
 }
 

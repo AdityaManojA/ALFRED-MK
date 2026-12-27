@@ -1,4 +1,5 @@
 //! Gemini: the live link, one-shot calls, the prompt, memory and session tools.
+mod learn;
 mod link;
 mod llm;
 mod memory;
@@ -14,6 +15,12 @@ use alfred_core::{Boot, Registry, Res};
 /// Adds this crate's tools; called by install() and by the schema test.
 pub fn register(reg: &mut Registry) {
     tools::register(reg);
+}
+
+/// Adds the facts of an older Alfred's memory/long_term.json that this one lacks: (what was added, how
+/// many looked too private to take over).
+pub fn import_memory(core: &Arc<alfred_core::Core>, from: &std::path::Path) -> Res<(Vec<String>, usize)> {
+    memory::LongTermMemory::new(core.clone()).import(from)
 }
 
 pub fn install(boot: &mut Boot) -> Res<()> {

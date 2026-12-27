@@ -400,6 +400,7 @@ fn a_hidden_window_still_shows_and_quits() {
         Event::ShowWindow,
         Event::OpenSettings,
         Event::OpenPermissions { row: None },
+        Event::OpenMemory,
         Event::ConfirmRequested { key: text(), title: text(), detail: text(), timeout_s: 90.0 },
         Event::NeedsSetup { reason: "invalid_key".into() },
         Event::ShowContent { title: text(), text: text() },

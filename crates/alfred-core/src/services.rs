@@ -135,7 +135,16 @@ pub trait Memory: Send + Sync {
     /// (category, key, value)
     fn search(&self, query: &str, limit: usize) -> Vec<(String, String, String)>;
     fn prompt_block(&self) -> String;
-    fn add_session_summary(&self, summary: &str, language: &str) -> Res<()>;
+    /// Keeps a finished conversation on disk, without typed text and secrets, until it is learned from.
+    fn keep_talk(&self, _lines: &[String]) -> Res<()> {
+        Ok(())
+    }
+    /// Learns from every kept conversation. Blocks for a model call each; call it on a worker.
+    fn learn(&self, _llm: &dyn Llm) {}
+    /// Every fact, promise and conversation, for good. Watches ("monitors") stay.
+    fn forget_everything(&self) -> Res<()> {
+        crate::bail!("Memory is not available right now.")
+    }
     /// A raw top-level key such as "monitors".
     fn section(&self, name: &str, default: Value) -> Value;
     fn set_section(&self, name: &str, value: Value) -> Res<()>;

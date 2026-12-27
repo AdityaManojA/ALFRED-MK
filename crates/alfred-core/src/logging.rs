@@ -125,6 +125,26 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
         None => out,
     }
 }
+/// Text that looks like a password, a code or a card number: not for the memory, the model or a search
+/// result. A phone number with its country code counts too; that is the safe side.
+pub fn looks_private(text: &str) -> bool {
+    const WORD: &str = r"\b(?:pass(?:word|code|phrase)|pin|otp|cvv|(?:one[- ]time|security|verification|login) code|api key|secret key|access token|(?:seed|recovery) phrase)\b";
+    static SHAPES: LazyLock<Option<[Regex; 3]>> = LazyLock::new(|| {
+        let after =
+            r#"["'\s]*(?:number\s+)?(?:(?:for|to|of|on)\s+(?:\S+\s+){1,4}?)?(?:\d|(?:is|was)\b|[=:])"#;
+        Some([
+            Regex::new(r"\*\*\*|(?:\d[ -]?){12,19}").ok()?,
+            Regex::new(&format!(
+                r"(?i){WORD}{after}|\b(?:is|was) (?:my|the|your|his|her) (?:\w+ ){{0,2}}{WORD}"
+            ))
+            .ok()?,
+            Regex::new(&format!("(?i){WORD}")).ok()?,
+        ])
+    });
+    let Some([number, said, word]) = SHAPES.as_ref() else { return true };
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    number.is_match(text) || said.is_match(text) || (digits >= 4 && word.is_match(text))
+}
 const REPORTER: &str = "crash-report";
 /// std::panic hook: appends a redacted backtrace to paths.crash_log(), calls on_crash(summary).
 /// Both happen on a thread of their own, because the panicking thread may hold any lock.
@@ -187,6 +207,32 @@ mod tests {
             ("Type the password.", "Type the password."),
         ] {
             assert_eq!(hide_passwords(said), want);
+        }
+    }
+
+    #[test]
+    fn private_text_is_recognised() {
+        for text in [
+            "the OTP is 48 21 90",
+            "my password for the bank is hunter2",
+            "hunter2 is my wifi password",
+            "PIN: 4471",
+            "4471, that was the pin",
+            "card 4111 1111 1111 1111",
+            "the key is ***",
+            "my security code is seven",
+        ] {
+            assert!(looks_private(text), "{text}");
+        }
+        for text in [
+            "I forgot my password again",
+            "pin that note to the top",
+            "call me on Friday at 5",
+            "my sister Mira moved to Pune on 2026-03-10",
+            "the lease costs 1,200 a month",
+            "he has a passport",
+        ] {
+            assert!(!looks_private(text), "{text}");
         }
     }
 

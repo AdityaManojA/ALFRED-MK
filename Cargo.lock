@@ -234,6 +234,7 @@ version = "12.0.0"
 dependencies = [
  "alfred-core",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "log",
  "parking_lot",

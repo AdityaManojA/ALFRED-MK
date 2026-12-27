@@ -179,10 +179,20 @@ impl Stage {
     }
     /// The panels on screen, by accessible name.
     pub fn panels(&self) -> Vec<(String, Rect)> {
-        let names =
-            ["Notices", "Status", "Details", "Picture", "Confirmation", "Settings", "Setup", "Permissions"];
-        let ids = ["toasts", "pills", "content", "image", "confirm", "settings", "setup", "permissions"];
-        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8]);
+        let names = [
+            "Notices",
+            "Status",
+            "Details",
+            "Picture",
+            "Confirmation",
+            "Settings",
+            "Setup",
+            "Permissions",
+            "Memory",
+        ];
+        let ids =
+            ["toasts", "pills", "content", "image", "confirm", "settings", "setup", "permissions", "memory"];
+        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8, 9]);
         shown
             .filter(|(_, i)| self.overlays[*i].visible())
             .map(|((id, name), _)| {

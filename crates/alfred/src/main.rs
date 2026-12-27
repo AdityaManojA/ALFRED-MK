@@ -11,7 +11,7 @@ use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options] | --import-memory FILE]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -34,6 +34,9 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
                --hold SECONDS       how long the marks stay (2; at most the 8 of the tool)
                --from page          find it the way browser_task does
                --window ID          as above
+  --import-memory FILE
+             add the facts of an older Alfred's memory/long_term.json that this one lacks, and print
+             their names. Quit Alfred first. ALFRED_ROOT=FOLDER names the data folder to add them to.
 ";
 
 fn main() {
@@ -80,6 +83,22 @@ fn main() {
             }),
             None => usage(),
         },
+        ["--import-memory", file] => {
+            let core = wiring::core(real());
+            match alfred_gemini::import_memory(&core, file.as_ref()) {
+                Ok((added, private)) => {
+                    say(&added.iter().map(|name| format!("{name}\n")).collect::<String>());
+                    let into = core.paths.memory_file();
+                    say(&format!("{} facts added to {}", added.len(), into.display()));
+                    say(&format!(", {private} left out because they look like a password or number.\n"));
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
         // The child process of one camera picture.
         ["--camera-grab", index] => alfred_vision::camera_child(index.parse().unwrap_or(0)),
         _ => usage(),

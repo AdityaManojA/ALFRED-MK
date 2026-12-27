@@ -116,10 +116,11 @@ otherwise the checkout. It is never the current working directory.
 | What | Where (in the data folder) |
 |---|---|
 | Settings and the Gemini key | `config/api_keys.json` |
-| Long-term memory | `memory/long_term.json` |
+| Long-term memory, and its last good copy | `memory/long_term.json`, `memory/long_term.good.json` |
 | Playlist and routines | `config/music_playlist.json`, `config/protocols.yaml` |
 | Reminders, watchlist, window state | `data/` |
 | Everyday stores (expenses, habits, lists, journal, ...) | `~/.alfred/*.json` |
+| Finished conversations Alfred has not learned from yet (at most 5) | `~/.alfred/pending_talks.json` |
 | Voice profiles | `~/.alfred/voice_profiles/` |
 | Optional service secrets, such as Spotify (read only) | `~/.alfred/secrets.env` |
 | Logs | `~/.alfred/logs/alfred.log` |
@@ -129,9 +130,16 @@ Every write is atomic (a temporary file, then a rename). A file that cannot be r
 instead of being overwritten.
 
 Privacy in short: while Alfred is awake, your speech and any screenshots or camera frames you
-ask him to look at go to Google's Gemini API. The wake word, voice profiles, memory, notes and
+ask him to look at go to Google's Gemini API. When a conversation ends, its text goes there once more
+so that Alfred can note a summary, new facts and open promises; typed messages, and lines that look like a
+password, a code or a card number, are left out. The wake word, voice profiles, memory, notes and
 logs stay on your computer. Settings whose names contain `key`, `secret`, `token` or `password`
 are redacted from logs. There is no telemetry.
+
+**Memory** (in Settings) lists what Alfred remembers; there you can search, change and delete facts, forget
+everything, or start a short first conversation of four questions. Saying "forget that ..." works too. A notes
+folder chosen in Settings is searched first and never written to. To take over the facts of an older Alfred,
+quit Alfred and run `ALFRED_ROOT=<data folder> alfred --import-memory <old>/memory/long_term.json`.
 
 ## Optional programs
 

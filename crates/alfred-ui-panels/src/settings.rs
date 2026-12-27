@@ -36,13 +36,12 @@ const TOGGLES: [&str; 11] = [
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
 
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
-/// Shows a folder dialog starting at a path and hands over the answer later, on any thread.
-pub(crate) type PickFolder = Box<dyn Fn(&Core, PathBuf, Picked)>;
+/// Shows a folder dialog with a title, starting at a path, and hands over the answer later, on any thread.
+pub(crate) type PickFolder = Box<dyn Fn(&Core, &str, PathBuf, Picked)>;
 
 /// The system dialog. It must start on the main thread; only the waiting happens on a worker.
-pub(crate) fn pick_folder(core: &Core, start: PathBuf, done: Picked) {
-    let dialog =
-        rfd::AsyncFileDialog::new().set_title("Choose the data folder").set_directory(start).pick_folder();
+pub(crate) fn pick_folder(core: &Core, title: &str, start: PathBuf, done: Picked) {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title).set_directory(start).pick_folder();
     let wait = move || done(block_on(dialog).map(|f| f.path().to_owned()));
     core.workers.spawn("pick-folder", Box::new(wait));
 }
@@ -72,6 +71,8 @@ enum Done {
     /// What to say about the chosen folder; None when the dialog was cancelled.
     /// None: cancelled. Err: what to say.
     Folder(Option<Result<PathBuf, &'static str>>),
+    /// The same for the notes folder.
+    Notes(Option<Result<PathBuf, &'static str>>),
 }
 
 /// Changes waiting to be written, and whether a worker is writing. One writer at a time, so two
@@ -154,6 +155,7 @@ impl SettingsSheet {
         self.flags = TOGGLES.map(|k| (k, config.flag(k))).into();
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
+        self.texts.insert("notes_folder", config.str("notes_folder"));
         for key in ["input_device", "output_device"] {
             self.texts.insert(key, config.str(key));
         }
@@ -279,6 +281,14 @@ impl SettingsSheet {
             Done::Qr(picture) => {
                 let look = TextureOptions::NEAREST;
                 self.qr = picture.map(|p| self.ctx.load_texture("pairing", p, look));
+            }
+            Done::Notes(answer) => {
+                self.picking = false;
+                match answer {
+                    Some(Ok(folder)) => self.set_notes(folder.to_string_lossy().into_owned()),
+                    Some(Err(note)) => self.note = note,
+                    None => {}
+                }
             }
             Done::Folder(answer) => {
                 self.picking = false;
@@ -408,7 +418,24 @@ impl SettingsSheet {
             let _ = tx.send(Done::Folder(answer));
             ctx.request_repaint();
         };
-        (self.pick)(&self.core, self.core.paths.data_root(), Box::new(picked));
+        (self.pick)(&self.core, "Choose the data folder", self.core.paths.data_root(), Box::new(picked));
+    }
+    fn change_notes(&mut self) {
+        self.picking = true;
+        let (guard, tx, ctx) = (self.core.guard.clone(), self.done.0.clone(), self.ctx.clone());
+        let picked = move |folder: Option<PathBuf>| {
+            let answer = folder.map(|f| {
+                guard.notes_folder(&f.to_string_lossy()).ok_or("Alfred cannot use that folder for notes.")
+            });
+            let _ = tx.send(Done::Notes(answer));
+            ctx.request_repaint();
+        };
+        let start = self.core.paths.user_home().join("Documents");
+        (self.pick)(&self.core, "Choose your notes folder", start, Box::new(picked));
+    }
+    fn set_notes(&mut self, folder: String) {
+        self.texts.insert("notes_folder", folder.clone());
+        self.save("notes_folder", folder.into());
     }
 
     // ---- the sheet ----
@@ -455,6 +482,20 @@ impl SettingsSheet {
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
             self.change_folder();
+        }
+        let notes = self.texts.get("notes_folder").cloned().unwrap_or_default();
+        Self::info(
+            ui,
+            if notes.is_empty() { "No notes folder. Alfred only reads what is in it." } else { &notes },
+        );
+        if Self::button(ui, "Your own notes", "Choose notes folder", !self.picking) {
+            self.change_notes();
+        }
+        if !notes.is_empty() && Self::button(ui, "Stop using that folder", "Clear notes folder", true) {
+            self.set_notes(String::new());
+        }
+        if Self::button(ui, "What Alfred remembers", "Memory", true) {
+            self.core.bus.publish(Event::OpenMemory);
         }
         Self::section(ui, "Phone");
         if Self::button(ui, "Phone remote", "Pair phone", true) {

@@ -51,7 +51,7 @@ section 5, without a body). The risky choices are proven by `tests/spike.rs` in 
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--camera-grab <n>` = camera child. |
+| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark once, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--import-memory` = facts of an older Alfred, `--camera-grab <n>` = camera child. |
 | `src/check.rs` | `--check`: build everything, start nothing, run the models, print a pass/fail table; the comparison with spec/legacy_tools.json. |
 | `src/task_cli.rs` | `--browser-task` and `--point`: their arguments, the run, and the proxy that keeps a test run inside one browser window. |
 | `src/wiring.rs` | Builds `Core`, picks the platform, runs every `install` inside `catch_unwind`. |
@@ -74,7 +74,7 @@ dependencies only for macOS.
 | alfred-audio | `lib`; `devices` names and matching; `engine` the thread that owns the streams; `mic`; `speaker` ring, prebuffer, drain; `resample`; `duck` | cpal, rubato |
 | alfred-wake | `lib`; `onnx` environment and sessions; `features` mel and embeddings; `detector` the wake thread; `fbank`; `voiceprint` profiles and scoring; `enrol` | ort, ndarray, rustfft, rand |
 | alfred-session | `lib`; `state` turn and presence; `reconnect` failure classes and policy; `outbox` app prompts; `dispatch` loop guard; `context` ToolCtx factory; `gate` mic gate and preroll; `session` the select loop; `out` the one send function; `tests/fake_link.rs` | tokio, regex |
-| alfred-gemini | `lib`; `wire` setup and message JSON, both directions; `link` the socket; `llm` one-shot calls; `prompt`; `memory` long-term memory; `tools` its 8 tools | tokio, tokio-tungstenite, futures-util, rustls, base64, regex |
+| alfred-gemini | `lib`; `wire` setup and message JSON, both directions; `link` the socket; `llm` one-shot calls; `prompt`; `memory` long-term memory; `learn` what a finished conversation teaches it; `tools` its 8 tools | tokio, tokio-tungstenite, futures-util, rustls, base64, regex |
 | alfred-schedule | `lib`; `scheduler`; `proactive`; `when` spoken dates and times; `tools` | sysinfo, rand, regex |
 | alfred-watch | `lib`; `watcher`; `focus`; `tools_watch`; `tools_focus` | md-5, regex, rand |
 | alfred-vision | `lib`; `screen`; `ocr`; `camera` child and parent; `images` show_image; `tools` | image, base64, regex, url, mac: objc2, block2, dispatch2, objc2-foundation, -vision, -av-foundation, -core-media, -core-video, -core-foundation, -core-graphics |
@@ -91,7 +91,7 @@ dependencies only for macOS.
 | alfred-tools-agents | `lib`; `browser`; `browser_task`; `app_task`; `claude` the CLI runner; `code`; `show` pointing at things on the screen; `meaning` which of the places that carry the words is meant | regex, url |
 | alfred-tools-system | `lib`; `status`; `processes`; `icon`; `games`; `clipboard`; `routines` | sysinfo, serde_norway, regex |
 | alfred-ui | `lib` run; `app` eframe app; `window` header, caption, input bar, footer; `orb`; `frost`; `video` picture area and transport bar; `tray`; `hotkey`; `marks` drawings over all apps: `scene` what is up, `draw` pixel cells and places, `mac` click-through panels that exist only while a mark is up | alfred-ui-kit, eframe, egui, raw-window-handle, image, rfd, tray-icon, global-hotkey, Windows: window-vibrancy, mac: objc2, block2, dispatch2, objc2-app-kit, -core-graphics, -foundation, libc |
-| alfred-ui-panels | `lib` overlays(); `toasts`; `pills`; `content`; `image_view`; `confirm`; `settings`; `setup`; `permissions` the panel and the notice at the start | alfred-ui-kit, egui, image, rfd |
+| alfred-ui-panels | `lib` overlays(); `toasts`; `pills`; `content`; `image_view`; `confirm`; `settings`; `setup`; `permissions` the panel and the notice at the start; `memory` what Alfred remembers | alfred-ui-kit, egui, image, rfd |
 | alfred (bin) | section 2 | everything of ours, tokio |
 
 ### Where each tool lives

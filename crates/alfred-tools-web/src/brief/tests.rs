@@ -67,9 +67,6 @@ impl Memory for FakeMemory {
     fn prompt_block(&self) -> String {
         String::new()
     }
-    fn add_session_summary(&self, _: &str, _: &str) -> Res<()> {
-        unreachable!()
-    }
     fn section(&self, _: &str, default: Value) -> Value {
         default
     }

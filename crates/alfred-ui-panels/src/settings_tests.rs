@@ -20,7 +20,7 @@ impl AudioDevices for Devices {
 /// The sheet alone; `folders` are the answers of the folder dialog.
 fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> Stage {
     let folders = Mutex::new(VecDeque::from(folders));
-    let pick: PickFolder = Box::new(move |_, _, done| {
+    let pick: PickFolder = Box::new(move |_, _, _, done| {
         let next = folders.lock().pop_front().unwrap();
         done(next)
     });
@@ -396,6 +396,32 @@ fn a_new_data_folder_is_remembered() {
     assert_eq!(core.paths.data_root(), before); // until the restart
     assert!(s.sees(&target.to_string_lossy()));
     assert!(core.paths.home_root().join("root.json").is_file());
+}
+
+#[test]
+fn the_notes_folder_is_picked_and_cleared() {
+    let bed = TestBed::new();
+    let (core, vault) = (bed.core.clone(), bed.dir.join("Vault"));
+    std::fs::create_dir(&vault).unwrap();
+    let home = core.paths.user_home().to_owned();
+    let mut s = sheet_on(bed, &core, vec![None, Some(home), Some(vault.clone())]);
+    open(&mut s);
+    let mut choose = || {
+        s.press("Choose notes folder");
+        s.settle();
+        (core.config.str("notes_folder"), s.sees("Alfred cannot use that folder for notes."))
+    };
+    let path = vault.to_string_lossy().into_owned();
+    assert_eq!(
+        [choose(), choose(), choose()],
+        [("".into(), false), ("".into(), true), (path.clone(), false)]
+    );
+    assert!(s.sees(&path));
+    s.press("Clear notes folder");
+    s.settle();
+    assert!(core.config.str("notes_folder").is_empty() && !s.sees(&path));
+    s.press("Memory");
+    assert_eq!(s.bed.seen(EventKind::OpenMemory).len(), 1);
 }
 
 #[test]

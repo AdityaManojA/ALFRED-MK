@@ -24,9 +24,6 @@ impl Memory for FakeMemory {
     fn prompt_block(&self) -> String {
         String::new()
     }
-    fn add_session_summary(&self, _: &str, _: &str) -> Res<()> {
-        Ok(())
-    }
     fn section(&self, name: &str, default: Value) -> Value {
         self.0.lock().get(name).cloned().unwrap_or(default)
     }

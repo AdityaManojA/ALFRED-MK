@@ -772,7 +772,8 @@
   },
   "recall_memory": {
     "params": {
-      "query": "STRING"
+      "query": "STRING",
+      "action": "STRING"
     },
     "required": [],
     "behavior": null,

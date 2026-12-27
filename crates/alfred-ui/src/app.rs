@@ -217,6 +217,7 @@ impl App {
             Event::ShowWindow
             | Event::OpenSettings
             | Event::OpenPermissions { .. }
+            | Event::OpenMemory
             | Event::ConfirmRequested { .. }
             | Event::NeedsSetup { .. }
             | Event::ShowContent { .. }

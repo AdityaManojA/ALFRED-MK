@@ -930,6 +930,7 @@ events! {
     OpenSettings,
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
+    OpenMemory,
     QuitRequested,
 }
 
@@ -2308,7 +2309,12 @@ pub trait Memory: Send + Sync {
     /// (category, key, value)
     fn search(&self, query: &str, limit: usize) -> Vec<(String, String, String)>;
     fn prompt_block(&self) -> String;
-    fn add_session_summary(&self, summary: &str, language: &str) -> Res<()>;
+    /// Keeps a finished conversation on disk, without typed text and secrets, until it is learned from.
+    fn keep_talk(&self, lines: &[String]) -> Res<()>;
+    /// Learns from every kept conversation. Blocks for a model call each; call it on a worker.
+    fn learn(&self, llm: &dyn Llm);
+    /// Every fact, promise and conversation, for good. Watches ("monitors") stay.
+    fn forget_everything(&self) -> Res<()>;
     /// A raw top-level key such as "monitors".
     fn section(&self, name: &str, default: Value) -> Value;
     fn set_section(&self, name: &str, value: Value) -> Res<()>;
@@ -3825,7 +3831,7 @@ pub mod alfred_session {
 pub mod alfred_ui_panels {
     use super::*;
     /// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
-    /// SetupPanel, PermissionsPanel, in this z-order.
+    /// SetupPanel, PermissionsPanel, MemoryPanel, in this z-order.
     pub fn overlays(
         _core: &Arc<Core>,
         _services: &Arc<Services>,

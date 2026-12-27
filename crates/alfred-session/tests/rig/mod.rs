@@ -216,9 +216,14 @@ impl Memory for Summaries {
     fn prompt_block(&self) -> String {
         String::new()
     }
-    fn add_session_summary(&self, summary: &str, _language: &str) -> Res<()> {
-        self.0.lock().push(summary.into());
+    fn keep_talk(&self, lines: &[String]) -> Res<()> {
+        self.0.lock().push(lines.join("\n"));
         Ok(())
+    }
+    fn learn(&self, llm: &dyn alfred_core::services::Llm) {
+        if !self.0.lock().is_empty() {
+            llm.json(&alfred_core::services::Ask::fast("learn"));
+        }
     }
     fn section(&self, _n: &str, default: Value) -> Value {
         default

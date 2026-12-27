@@ -5,7 +5,7 @@ use alfred_core::Event;
 use alfred_core::bus::{Level, Role};
 use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
 use alfred_core::logging::chat;
-use alfred_core::services::{Ask, Prompt};
+use alfred_core::services::Prompt;
 use alfred_core::tool::Then;
 
 use crate::Cmd;
@@ -15,7 +15,7 @@ use crate::outbox::wire_text;
 use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
 
-const RECONNECT_KEYS: [&str; 7] = [
+const RECONNECT_KEYS: [&str; 8] = [
     "voice_name",
     "thinking_enabled",
     "proactive_audio",
@@ -23,10 +23,9 @@ const RECONNECT_KEYS: [&str; 7] = [
     "turn_tuning",
     "assistant_name",
     "user_name",
+    "notes_folder",
 ];
 const GOODBYE: &str = "Goodbye. You are shutting down now.";
-const SUMMARY: &str = "Summarise this conversation between a user and their voice assistant in two \
-                       short sentences, as plain facts worth remembering next time. No greeting.\n\n";
 
 impl Task {
     // ---- mic ----
@@ -353,6 +352,9 @@ impl Task {
         self.finish_lines();
         self.ts.on_user_text(self.now()); // bumps the epoch, wakes
         self.line(Role::User, shown);
+        if let Some(line) = self.lines.last_mut().filter(|_| !shown.trim().is_empty()) {
+            *line = line.replacen("User: ", "User (typed): ", 1); // the memory does not learn from it
+        }
         let msg = ClientMsg::Text(text.to_owned());
         if matches!(self.phase, Phase::Online) {
             if !self.send(SendKind::UserText, [msg]).await {
@@ -410,7 +412,7 @@ impl Task {
     pub fn slept(&mut self, reason: &str) {
         log::info!("asleep ({reason})");
         self.slept_at = self.now();
-        self.summarise();
+        self.summarise(true);
     }
     fn wake(&mut self, reason: &str) {
         if self.ts.wake(self.now()) {
@@ -482,7 +484,7 @@ impl Task {
     fn begin_shutdown(&mut self, own: bool, stage: ByeStage) {
         self.from_bus |= !own;
         if self.bye.is_none() {
-            self.summarise();
+            self.summarise(false);
             let t = &self.core.tunables;
             let wait = if stage == ByeStage::Start { t.goodbye_start_s } else { t.goodbye_finish_s };
             self.bye = Some(Bye { stage, until: self.now() + wait });
@@ -507,25 +509,29 @@ impl Task {
         true
     }
 
-    /// Two sentences about this conversation into the long-term memory; the log starts over.
-    fn summarise(&mut self) {
-        let (Some(llm), Some(memory)) = (self.services.llm.get(), self.services.memory.get()) else { return };
+    /// The conversation goes to disk; the log starts over. `learn`: also read it now, never on quit.
+    fn summarise(&mut self, learn: bool) {
+        let Some(memory) = self.services.memory.get() else { return };
         if self.lines.len() < 3 {
             return;
         }
-        let lines = std::mem::take(&mut self.lines);
-        let last = &lines[lines.len().saturating_sub(40)..];
-        let ask = Ask::smart(format!("{SUMMARY}{}", last.join("\n"))).timeout(30.0);
-        let tx = self.tx.clone();
+        let (lines, tx) = (std::mem::take(&mut self.lines), self.tx.clone());
+        let llm = self.services.llm.get().filter(|_| learn);
         self.summaries += 1;
         let job = move || {
-            if let Some(text) = llm.text(&ask).filter(|t| !t.is_empty())
-                && let Err(e) = memory.add_session_summary(&text, "")
-            {
-                log::warn!("the session summary was not saved: {e}");
+            if let Err(e) = memory.keep_talk(&lines) {
+                log::warn!("the conversation was not kept: {e}");
             }
-            let _ = tx.send(Cmd::SummaryDone);
+            let _ = tx.send(Cmd::SummaryDone); // quitting waits for this, never for the model
+            if let Some(llm) = llm {
+                memory.learn(&*llm);
+            }
         };
         self.core.workers.spawn("summary", Box::new(job));
+    }
+    /// What an earlier run kept when it quit.
+    pub fn learn_kept(&self) {
+        let (Some(memory), Some(llm)) = (self.services.memory.get(), self.services.llm.get()) else { return };
+        self.core.workers.spawn("learn", Box::new(move || memory.learn(&*llm)));
     }
 }

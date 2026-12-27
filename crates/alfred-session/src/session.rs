@@ -248,6 +248,7 @@ impl Task {
             }));
         }
         self.core.bus.publish(Event::StateChanged { state: State::Offline });
+        self.learn_kept();
         self.cycle();
         self.settle().await;
         while !self.quit {

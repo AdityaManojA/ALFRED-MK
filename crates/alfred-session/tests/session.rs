@@ -356,7 +356,6 @@ async fn rule5_then_sleep_runs_after_the_reply_was_spoken() {
         Ok(ToolResult { text: "Going to sleep.".into(), then: Then::Sleep, ..Default::default() })
     };
     let r = Rig::new().tool("go_to_sleep", |t| t, bye).start().await;
-    r.llm.reply("They said hello.");
     for _ in 0..2 {
         r.push([Ev::InputText("hello".into())]).await;
         r.reply([Ev::OutputText("Hello.".into()), Ev::Audio(pcm())]).await;
@@ -368,8 +367,7 @@ async fn rule5_then_sleep_runs_after_the_reply_was_spoken() {
     r.speaker.drain();
     r.settle().await;
     assert!(!r.session.is_awake() && r.states().last() == Some(&State::Sleeping));
-    assert_eq!(*r.memory.0.lock(), ["They said hello."]);
-    assert!(r.llm.asked.lock()[0].ends_with("User: hello\nAlfred: Hello.\nUser: hello\nAlfred: Hello."));
+    assert_eq!(*r.memory.0.lock(), ["User: hello\nAlfred: Hello.\nUser: hello\nAlfred: Hello."]);
     r.finish();
 }
 
@@ -584,7 +582,7 @@ async fn rule7_ten_idle_minutes_send_only_keepalives() {
     for pair in sent.chunks(2) {
         assert_eq!(pair, [ClientMsg::Audio(vec![0; 1600]), ClientMsg::AudioEnd]);
     }
-    assert_eq!((r.handles().len(), r.workers.spawned()), (1, 0));
+    assert_eq!((r.handles().len(), r.workers.spawned()), (1, 1)); // one look at the start for kept talks
     r.finish();
 }
 
@@ -659,9 +657,8 @@ async fn rule8_states_link_status_and_ducking() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_says_goodbye_saves_a_summary_and_ends() {
+async fn shutdown_says_goodbye_keeps_the_talk_and_asks_no_model() {
     let r = Rig::new().start().await;
-    r.llm.reply("They talked about tea.");
     for _ in 0..2 {
         r.push([Ev::InputText("tea please".into())]).await;
         r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
@@ -674,7 +671,9 @@ async fn shutdown_says_goodbye_saves_a_summary_and_ends() {
     r.speaker.drain();
     r.settle().await;
     assert!(r.ended() && !r.mic.is_on());
-    assert_eq!(*r.memory.0.lock(), ["They talked about tea."]);
+    let said = "User: tea please\nAlfred: Certainly.";
+    assert_eq!(*r.memory.0.lock(), [format!("{said}\n{said}")]);
+    assert!(r.llm.asked.lock().is_empty());
     assert_eq!(r.seen(EventKind::QuitRequested), []);
     r.finish();
 }

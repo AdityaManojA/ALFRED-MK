@@ -2,6 +2,7 @@
 mod confirm;
 mod content;
 mod image_view;
+mod memory;
 mod permissions;
 mod pills;
 mod settings;
@@ -18,7 +19,7 @@ use alfred_ui_kit::{Overlay, panel_frame, theme};
 use egui::{AreaState, Color32, Context, Id, LayerId, Order, Rect, RichText, Stroke, Ui};
 
 /// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
-/// SetupPanel, PermissionsPanel, in this z-order.
+/// SetupPanel, PermissionsPanel, MemoryPanel, in this z-order.
 pub fn overlays(
     core: &Arc<Core>,
     services: &Arc<Services>,
@@ -34,6 +35,7 @@ pub fn overlays(
         Box::new(settings::SettingsSheet::new(core, services, Box::new(settings::pick_folder))),
         Box::new(setup::SetupPanel::new(core)),
         Box::new(permissions::PermissionsPanel::new(core, platform)),
+        Box::new(memory::MemoryPanel::new(core, services)),
     ]
 }
 
@@ -109,6 +111,7 @@ mod tests {
             Event::NeedsSetup { reason: "missing_key".into() },
             Event::OpenSettings,
             Event::OpenPermissions { row: None },
+            Event::OpenMemory,
             Event::ConfirmRequested {
                 key: "k".into(),
                 title: "Delete the notes".into(),
@@ -133,7 +136,7 @@ mod tests {
             let mut s = Stage::all();
             s.size = size;
             everything(&mut s);
-            assert_eq!(s.panels().len(), 7);
+            assert_eq!(s.panels().len(), 8);
             for (name, rect) in s.panels() {
                 assert!(s.area().expand(0.5).contains_rect(rect), "{name} {rect:?} in {:?}", s.area());
             }
@@ -151,8 +154,9 @@ mod tests {
         s.settle();
         let order: Vec<_> = s.ctx.memory(|m| m.layer_ids().map(|l| l.id).collect());
         let at = |n: &str| order.iter().position(|id| *id == Id::unique(n)).unwrap();
-        let names = ["toasts", "pills", "content", "image", "settings", "setup", "permissions", "confirm"]
-            .map(|n| (at(n), n));
+        let names =
+            ["toasts", "pills", "content", "image", "settings", "setup", "permissions", "memory", "confirm"]
+                .map(|n| (at(n), n));
         assert!(names.is_sorted(), "{names:?}");
     }
 
@@ -163,13 +167,13 @@ mod tests {
         let wants: Vec<bool> = s.overlays.iter().map(|o| o.wants_escape()).collect();
         assert_eq!(
             wants,
-            [false, false, true, false, false, true, false, false, false],
+            [false, false, true, false, false, true, false, false, false, false],
             "the question is on top"
         );
         s.escape();
         let answers = s.bed.seen(alfred_core::bus::EventKind::ConfirmAnswered);
         assert_eq!(answers, [Event::ConfirmAnswered { key: "k".into(), accepted: false }]);
-        for i in [8, 7, 6, 2] {
+        for i in [9, 8, 7, 6, 2] {
             assert!(s.overlays[i].wants_escape(), "{i}");
             s.escape();
             assert!(!s.overlays[i].visible(), "{i}");

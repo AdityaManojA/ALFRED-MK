@@ -83,6 +83,11 @@ pub fn read_json(path: &Path, default: Value, quarantine: bool) -> Res<Value> {
     Ok(default)
 }
 
+/// "long_term.json" -> "long_term.good.json"
+fn good(path: &Path) -> PathBuf {
+    path.with_extension("good.json")
+}
+
 pub type UndoFn = Box<dyn FnOnce() -> String + Send>;
 
 type Undo = Arc<ReentrantMutex<std::cell::RefCell<Vec<(String, UndoFn)>>>>;
@@ -95,6 +100,23 @@ pub struct Store {
 impl Store {
     pub fn new(paths: Paths) -> Self {
         Self { paths, undo: Undo::default() }
+    }
+    /// read_json with quarantine; a damaged file is replaced by its last good copy, if it has one. A
+    /// missing file stays missing: someone deleted it on purpose.
+    fn read(&self, path: &Path, default: Value) -> Res<Value> {
+        let was = path.is_file();
+        let found = read_json(path, default.clone(), true)?;
+        if !was || path.exists() {
+            return Ok(found);
+        }
+        match read_json(&good(path), default, false) {
+            Ok(kept) if kept != found => {
+                atomic_write_json(path, &kept, 2)?;
+                log::warn!("a damaged file was replaced by its last good copy");
+                Ok(kept)
+            }
+            _ => Ok(found),
+        }
     }
     /// Named store ~/.alfred/<name>.json. Quarantines damage.
     pub fn load(&self, name: &str, default: Value) -> Res<Value> {
@@ -113,7 +135,7 @@ impl Store {
     }
     pub fn load_file(&self, path: &Path, default: Value) -> Res<Value> {
         let _held = self.undo.lock();
-        read_json(path, default, true)
+        self.read(path, default)
     }
     pub fn change_file<R>(
         &self,
@@ -124,11 +146,19 @@ impl Store {
         edit: impl FnOnce(&mut Value) -> R,
     ) -> Res<R> {
         let _held = self.undo.lock();
-        let before = read_json(path, default, true)?;
+        let before = self.read(path, default)?;
         let mut data = before.clone();
         let result = edit(&mut data);
         if data != before {
             atomic_write_json(path, &data, indent)?;
+            // shortcut: memory only, drop the condition to protect every store (clipboard history would
+            // then exist twice)
+            if path == self.paths.memory_file()
+                && let Err(e) = std::fs::copy(path, good(path))
+            // keeps the file mode
+            {
+                log::warn!("the memory copy was not written: {e}");
+            }
             if !label.is_empty() {
                 let (path, said): (PathBuf, String) = (path.into(), label.chars().take(120).collect());
                 self.push_undo(
@@ -258,6 +288,32 @@ mod tests {
         assert!(kept.len() == 1 && kept[0].starts_with("list.damaged-") && kept[0].ends_with(".json"));
         assert_eq!(std::fs::read_to_string(dir.path().join(&kept[0])).unwrap(), "{broken");
         assert!(read_json(dir.path(), json!({}), true).is_err()); // exists but cannot be read
+    }
+
+    #[test]
+    fn a_damaged_memory_comes_back_from_its_last_good_copy() {
+        let bed = TestBed::new();
+        let (s, path) = (&bed.core.store, bed.core.paths.memory_file());
+        let load = || s.load_file(&path, json!({})).unwrap();
+        s.change_file(&path, json!({}), 2, "", |d| d["a"] = json!(1)).unwrap();
+        s.change_file(&path, json!({}), 2, "", |d| d["a"] = json!(2)).unwrap();
+        std::fs::write(&path, "{broken").unwrap();
+        assert_eq!(load(), json!({"a": 2}));
+        let kept = names(path.parent().unwrap());
+        assert_eq!(kept.iter().filter(|n| n.contains(".damaged-")).count(), 1);
+        assert_eq!(read_json(&path, json!({}), false).unwrap(), json!({"a": 2}));
+        std::fs::remove_file(&path).unwrap(); // on purpose
+        assert_eq!(load(), json!({}));
+        for copy in [Some("{broken too"), None] {
+            std::fs::write(&path, "{broken").unwrap();
+            match copy {
+                Some(text) => std::fs::write(good(&path), text).unwrap(),
+                None => std::fs::remove_file(good(&path)).unwrap(),
+            }
+            assert_eq!(load(), json!({}));
+        }
+        s.change("habits", json!({}), "", |d| d["a"] = json!(1)).unwrap();
+        assert!(!good(&bed.core.paths.store_file("habits")).exists());
     }
 
     #[test]
