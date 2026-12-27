@@ -144,9 +144,11 @@ impl<'a> Tree<'a> {
         Err(Halt::NotMet("I could not divide this into clear parts. Ask me for one part at a time.".into()))
     }
 
-    /// A plan with research in it does not begin while no search can work and no page is known.
+    /// A plan that begins with research does not begin while no search can work and no page is known. Later
+    /// research looks again when its turn comes: a part before it may bring the pages.
     fn can_search(&self, plan: &[Parent]) -> Result<(), Halt> {
-        let research = plan.iter().flat_map(|p| &p.children).any(|c| c.kind == plan::Kind::Research);
+        let research =
+            plan.first().into_iter().flat_map(|p| &p.children).any(|c| c.kind == plan::Kind::Research);
         match self.ctx.services.search.get().and_then(|s| s.down()) {
             Some(why) if research && !self.links.lock().any() => Err(Halt::Stuck(why)),
             _ => Ok(()),

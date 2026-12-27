@@ -389,12 +389,16 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{free}{last}"#,
                 "ask" => return End::Stuck(if say.is_empty() { "I need your input.".into() } else { say }),
                 _ if self.ctx.cancel.is_set() => return self.failed("Stopped."),
                 "search"
-                    if self.missed.contains(&sought(&step))
-                        || self.searches == SEARCHES && self.read.is_empty() =>
+                    if (self.searches == SEARCHES || self.missed.contains(&sought(&step)))
+                        && self.read.is_empty()
+                        && !self.task.links.lock().any() =>
                 {
                     return self.failed("The web search found nothing for this.");
                 }
                 "search" if n == max => Err(AlfredError::user("no search on the last step")),
+                "search" if self.missed.contains(&sought(&step)) => {
+                    Err(AlfredError::user("that search brought nothing: read a page or use other words"))
+                }
                 _ if tried.contains(&step) => Err(AlfredError::user("done before: do something else")),
                 _ => self.act(&verb, &step),
             };

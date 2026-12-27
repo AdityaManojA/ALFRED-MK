@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use alfred_core::logging::hide_passwords;
-use alfred_core::services::{Ask, Llm};
+use alfred_core::services::{Ask, DAY_IS_OVER, Llm};
 use alfred_core::{Res, ToolCtx, Value};
 
 use crate::browser_task::{head, text_of};
@@ -13,9 +13,6 @@ pub(crate) const RISKY: &str = " When you stop with \"ask\" before a step that b
                      add \"risky\":true and say in at most 100 characters exactly what you will do, with every name and \
                      amount: the user answers Yes or No to that line, and after a Yes you go on. Never add it \
                      for a choice, a login or a password.";
-
-/// How `Llm::trouble` begins when every model has used up its day (`sentence` in alfred-gemini's limits.rs).
-const DAY_IS_OVER: &str = "The Gemini quota for today is used up";
 
 /// What a job is given, and what the one who gave it can see afterwards.
 pub(crate) struct Given<'a> {

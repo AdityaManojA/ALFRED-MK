@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use alfred_core::bus::{Event, EventKind};
 use alfred_core::job::{JobEnd, Part};
-use alfred_core::services::{Ask, Llm, NewsItem, Search, Services, Tier};
+use alfred_core::services::{Ask, DAY_IS_OVER, Llm, NewsItem, Search, Services, Tier};
 use alfred_core::testkit::TestBed;
 use alfred_core::time::RealWorkers;
 use alfred_core::tool::{Registry, ToolResult, string};
