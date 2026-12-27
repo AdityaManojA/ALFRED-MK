@@ -26,7 +26,7 @@ async fn work_that_outlives_its_connection_is_told_on_the_next_one() {
     r.hold.open();
     r.settle().await;
     assert_eq!(r.replies(), []); // the new connection knows nothing of the call
-    assert_eq!(r.texts(), ["[Background Task Result] convert: File converted."]);
+    assert_eq!(r.texts(), [rig::late("convert: File converted.")]);
     r.finish();
 }
 

@@ -23,6 +23,10 @@ pub struct Prompt {
     pub ttl_s: f64,
     pub tools_allowed: bool,
     pub needs_awake: bool,
+    /// Goes out with the text, in the same turn.
+    pub image: Option<Vec<u8>>,
+    /// It answers a question about the screen: nothing of it reaches the memory.
+    pub private: bool,
 }
 impl Prompt {
     pub fn announce(text: impl Into<String>) -> Self {
@@ -34,6 +38,8 @@ impl Prompt {
             ttl_s: 120.0,
             tools_allowed: false,
             needs_awake: false,
+            image: None,
+            private: false,
         }
     }
     pub fn tagged(tag: &str, text: impl Into<String>) -> Self {
@@ -58,6 +64,10 @@ impl Prompt {
     }
     pub fn needs_awake(mut self) -> Self {
         self.needs_awake = true;
+        self
+    }
+    pub fn private(mut self, on: bool) -> Self {
+        self.private = on;
         self
     }
 }

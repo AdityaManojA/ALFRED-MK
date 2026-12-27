@@ -7,6 +7,9 @@ use crate::dispatch::Ticket;
 use crate::session::Task;
 use crate::state::{SendKind, Turn};
 
+/// A stopped tool that still runs after this cannot be stopped, and the user hears of it.
+const STOP_GRACE_S: f64 = 2.0;
+
 /// The whole utterance is an order to stop, his name and politeness aside.
 fn is_stop(heard: &str, name: &str) -> bool {
     let words = |s: &str| -> Vec<String> {
@@ -59,13 +62,29 @@ impl Task {
     /// Speech and work.
     pub async fn stop_all(&mut self) {
         self.interrupt();
-        self.background.drain(..).for_each(|t| drop(t.stop()));
+        self.background.iter().for_each(|t| drop(t.stop()));
         let mut stopped = false;
         for call in self.calls.iter_mut().filter(|c| c.reply.is_none()) {
             call.reply = call.ticket.as_ref().and_then(Ticket::stop);
+            call.due = f64::INFINITY;
+            self.background.extend(call.ticket.take());
             stopped = true;
         }
+        self.background.retain(Ticket::running);
+        self.stop_check = (!self.background.is_empty()).then(|| self.now() + STOP_GRACE_S);
         self.answer_quietly(stopped).await;
+    }
+    /// Not every tool looks whether it was stopped.
+    pub fn check_stopped(&mut self) {
+        self.stop_check = None;
+        let still = self.background.iter().filter(|t| t.running() && t.stopped());
+        let mut names: Vec<String> = still.map(|t| t.name().replace('_', " ")).collect();
+        names.dedup();
+        if !names.is_empty() {
+            let names = names.join(" and ");
+            let text = format!("I stopped waiting for {names}, but could not halt it: it may still finish.");
+            self.core.bus.toast(text, Level::Warn);
+        }
     }
     /// The model gets its answers now, and the tools work on.
     async fn release_tools(&mut self, quiet: bool) {
@@ -114,7 +133,7 @@ impl Task {
             matches!(event, ServerEvent::Audio(_) | ServerEvent::OutputText(_) | ServerEvent::ToolCalls(_));
         if answer
             && !self.discard
-            && self.background.iter().any(Ticket::running)
+            && self.background.iter().any(|t| t.running() && !t.stopped())
             && is_stop(&self.heard, &self.core.config.assistant_name())
         {
             log::info!("stopped by voice");
@@ -138,12 +157,10 @@ impl Task {
         self.barge_until = None;
         self.barge_off = true;
         self.ts.set_watch(false);
-        log::warn!(
-            "voice interruption is off until the restart: a cut-in had no words {}",
-            self.gate.heard()
-        );
+        log::warn!("voice interruption is off: a cut-in had no words {}", self.gate.heard());
         self.core.bus.toast(
-            "I mistook my own voice for yours, so talking over me is off until I restart. Headphones help.",
+            "I mistook my own voice for yours, so talking over me is off for now. Headphones help. \
+             To try again, switch it off and on in Settings.",
             Level::Warn,
         );
     }
@@ -169,6 +186,7 @@ impl Task {
                 return false;
             }
             self.held_from = now;
+            self.held_words = false;
         }
         if part {
             self.held.push(event.clone());
@@ -180,10 +198,17 @@ impl Task {
         let quiet = self.ts.last_speech() + t.overlap_s;
         (!self.held.is_empty()).then(|| quiet.min(self.held_from + t.reply_held_s))
     }
-    /// The user is quiet: it is played. He went on: it is dropped, and the server hears the rest.
+    /// The user is quiet: it is played. He went on with words: it is dropped, and the server hears
+    /// the rest. Sound without words may be noise the server does not hear as him: it waits on until
+    /// he is quiet, the server interrupts, or the whole reply is here and nothing interrupted it.
     pub async fn end_hold(&mut self, now: f64) {
+        let loud = now - self.ts.last_speech() < self.core.tunables.overlap_s;
+        if loud && !self.held_words && !self.held.contains(&ServerEvent::TurnDone) {
+            self.held_from = f64::INFINITY;
+            return;
+        }
         let held = std::mem::take(&mut self.held);
-        if now - self.ts.last_speech() < self.core.tunables.overlap_s {
+        if loud && self.held_words {
             log::info!("a reply over the user was dropped");
             let over = held.contains(&ServerEvent::TurnDone);
             (self.server_turn, self.discard, self.discard_at) = (!over, !over, now);
@@ -194,8 +219,16 @@ impl Task {
         }
     }
 
+    /// It has waited its time, and now it is clear what the sound was.
+    pub async fn judge_hold(&mut self) {
+        let clear = self.held_words || self.held.contains(&ServerEvent::TurnDone);
+        if !self.held.is_empty() && self.held_from == f64::INFINITY && clear {
+            self.end_hold(self.now()).await;
+        }
+    }
+
     // ---- sounds ----
-    /// The user's turn was a noise: the server must not wait for its end.
+    /// The user's turn was a noise, or its words are long over: the server must not wait for its end.
     pub async fn no_words(&mut self) {
         log::info!("a sound without words {}", self.gate.heard());
         if self.gate.no_words() {

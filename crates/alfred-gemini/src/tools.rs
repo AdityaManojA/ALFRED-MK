@@ -202,7 +202,9 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         };
         match later.services.session.get() {
             // not ANNOUNCE, which asks for one short sentence: the answer has up to 80 words
-            Some(session) => session.say(Prompt::tagged("Background Task Result", text)),
+            Some(session) => {
+                session.say(Prompt::tagged("Background Task Result", text).private(later.private))
+            }
             None => later.toast(&text, Level::Info),
         }
     };

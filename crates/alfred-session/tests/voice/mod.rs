@@ -92,7 +92,7 @@ async fn a_long_tool_is_acknowledged_and_the_mic_opens() {
     r.hold.open();
     r.settle().await;
     r.advance(1.0).await;
-    assert_eq!(r.texts().last().unwrap(), "[Background Task Result] long: done");
+    assert_eq!(r.texts().last().unwrap(), &rig::late("long: done"));
     r.finish();
 }
 
@@ -292,7 +292,16 @@ async fn talking_over_him_cuts_him_off_only_when_it_is_on() {
             r.mic.feed(0.1, 20);
             r.mic.feed_pcm(&shout, 0.9, 10);
             r.settle().await;
-            assert_eq!(r.speaker.count("flush"), before, "off until the restart");
+            assert_eq!(r.speaker.count("flush"), before, "off for now");
+            r.set("voice_interrupt", false.into()).await;
+            r.set("voice_interrupt", true.into()).await;
+            r.reply([Ev::Audio(pcm())]).await;
+            r.push([Ev::Audio(pcm())]).await;
+            let before = r.speaker.count("flush");
+            r.mic.feed(0.1, 20);
+            r.mic.feed_pcm(&shout, 0.9, 10);
+            r.settle().await;
+            assert_eq!(r.speaker.count("flush"), before + 1, "switched off and on: it listens again");
         }
         r.finish();
     }
@@ -346,11 +355,18 @@ async fn a_used_up_quota_keeps_handle_and_features_and_is_told_once() {
 async fn a_refused_live_model_falls_back_once() {
     let refused = LinkClosed { code: Some(1008), reason: "model is not supported".into() };
     let setup = Rig::new().config("model_live", "gemini-4-live".into());
-    setup.link.state().fail_connect.push_back(refused);
+    setup.link.state().fail_connect.extend([refused.clone(), refused]);
     let r = setup.start().await;
     r.advance(1.0).await;
     let models: Vec<_> = r.link.state().setups.iter().map(|s| (s.model.clone(), s.tier)).collect();
-    assert_eq!(models, [("models/gemini-4-live".into(), 0), (LIVE_MODEL.into(), 0)]);
+    assert_eq!(
+        models,
+        [("models/gemini-4-live".into(), 0), ("models/gemini-4-live".into(), 1), (LIVE_MODEL.into(), 0)]
+    );
     assert!(r.link.connected());
+    r.set("model_live", "gemini-5-live".into()).await;
+    r.set("model_live", "gemini-4-live".into()).await;
+    let last = r.link.state().setups.last().map(|s| (s.model.clone(), s.tier));
+    assert_eq!(last, Some(("models/gemini-4-live".into(), 0)), "chosen again: tried again");
     r.finish();
 }

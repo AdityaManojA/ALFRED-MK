@@ -1,5 +1,6 @@
 //! Session rules 1-10 against the fake link, fake audio and tokio's paused clock.
 mod fake_link;
+mod jobs;
 mod late;
 mod recorded;
 mod rig;
@@ -294,7 +295,7 @@ async fn a_tool_over_its_time_is_answered_and_its_result_told_later() {
     r.settle().await;
     assert!(r.texts().is_empty()); // the model is still in its turn
     r.reply([Ev::Audio(pcm())]).await;
-    assert_eq!(r.texts(), ["[Background Task Result] build: Build finished."]);
+    assert_eq!(r.texts(), [rig::late("build: Build finished.")]);
     r.finish();
 }
 

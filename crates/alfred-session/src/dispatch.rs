@@ -36,8 +36,8 @@ impl ToolReply {
 
 pub type Done = Box<dyn FnOnce(ToolReply) + Send>;
 pub type MakeCtx = Box<dyn Fn() -> ToolCtx + Send + Sync>;
-/// (tool, text) of a result that came after its timeout or its connection.
-pub type OnLate = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// (tool, result, private) of a result that came after its timeout or its connection.
+pub type OnLate = Arc<dyn Fn(&str, ToolResult, bool) + Send + Sync>;
 
 pub enum Started {
     Refused(ToolReply),
@@ -84,6 +84,15 @@ impl Ticket {
     pub fn stop(&self) -> Option<ToolReply> {
         self.cancel();
         self.give_up().map(|reply| ToolReply { text: STOPPED.into(), ..reply })
+    }
+    pub fn stopped(&self) -> bool {
+        self.job.ctx.cancel.is_set()
+    }
+    pub fn private(&self) -> bool {
+        self.job.ctx.private
+    }
+    pub fn name(&self) -> &str {
+        &self.job.call.name
     }
     pub fn running(&self) -> bool {
         !matches!(*self.job.phase.lock(), Phase::Over)
@@ -321,7 +330,9 @@ impl Dispatcher {
             }),
             (Phase::Waiting(done), None) => done(ToolReply::plain("Cancelled.", SILENT)),
             // Nobody is told about a cancelled call.
-            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_set() => (self.on_late)(name, &r.text),
+            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_set() => {
+                (self.on_late)(name, r, job.ctx.private);
+            }
             _ => {}
         }
     }

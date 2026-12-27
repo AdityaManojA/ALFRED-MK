@@ -6,9 +6,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+
+use crate::tool::Cancel;
+
+/// How often a cancellable child is looked at.
+const CANCEL_STEP: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cmd {
@@ -66,6 +71,11 @@ pub trait Proc: Send + Sync {
     /// Never fails: missing program (or empty argv) = 127, timeout = 124 with err "timeout"
     /// (the child's process group is killed), any other OS error = 126.
     fn run(&self, cmd: &Cmd) -> ProcResult;
+    /// For a long child: it is killed as after a timeout once `cancel` is set.
+    fn run_until(&self, cmd: &Cmd, cancel: &Cancel) -> ProcResult {
+        let _ = cancel;
+        self.run(cmd)
+    }
     /// Detached, no pipes. The pid, or 0 on failure.
     fn spawn(&self, cmd: &Cmd) -> u32;
     /// Absolute path of a program, or None. Searches PATH plus /opt/homebrew/bin,
@@ -141,6 +151,47 @@ impl RealProc {
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
         Ok(c)
     }
+    fn finish(&self, cmd: &Cmd, cancel: Option<&Cancel>) -> ProcResult {
+        let started = self.command(cmd).and_then(|mut c| {
+            let input = if cmd.stdin.is_empty() { Stdio::null() } else { Stdio::piped() };
+            c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        });
+        let mut child = match started {
+            Ok(c) => c,
+            Err(e) => return could_not_start(e),
+        };
+        let pid = child.id();
+        let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+        if let Some(mut pipe) = child.stdin.take() {
+            let bytes = cmd.stdin.clone();
+            // A child may exit without reading its input.
+            std::thread::spawn(move || drop(pipe.write_all(&bytes)));
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let status = child.wait();
+            let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+            let _ = tx.send(match status {
+                Ok(s) => {
+                    ProcResult { code: exit_code(s), out, err: String::from_utf8_lossy(&err).into_owned() }
+                }
+                Err(e) => failed(126, e),
+            });
+        });
+        let limit = Duration::try_from_secs_f64(cmd.timeout_s.max(0.0)).unwrap_or(Duration::MAX);
+        let started = Instant::now();
+        loop {
+            let left = limit.saturating_sub(started.elapsed());
+            let step = if cancel.is_some() { left.min(CANCEL_STEP) } else { left };
+            if let Ok(done) = rx.recv_timeout(step) {
+                return done;
+            }
+            if step == left || cancel.is_some_and(Cancel::is_set) {
+                kill_tree(pid);
+                return failed(124, "timeout");
+            }
+        }
+    }
 }
 impl Default for RealProc {
     fn default() -> Self {
@@ -182,37 +233,10 @@ fn kill_tree(pid: u32) {
 }
 impl Proc for RealProc {
     fn run(&self, cmd: &Cmd) -> ProcResult {
-        let started = self.command(cmd).and_then(|mut c| {
-            let input = if cmd.stdin.is_empty() { Stdio::null() } else { Stdio::piped() };
-            c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        });
-        let mut child = match started {
-            Ok(c) => c,
-            Err(e) => return could_not_start(e),
-        };
-        let pid = child.id();
-        let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-        if let Some(mut pipe) = child.stdin.take() {
-            let bytes = cmd.stdin.clone();
-            // A child may exit without reading its input.
-            std::thread::spawn(move || drop(pipe.write_all(&bytes)));
-        }
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let status = child.wait();
-            let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-            let _ = tx.send(match status {
-                Ok(s) => {
-                    ProcResult { code: exit_code(s), out, err: String::from_utf8_lossy(&err).into_owned() }
-                }
-                Err(e) => failed(126, e),
-            });
-        });
-        let limit = Duration::try_from_secs_f64(cmd.timeout_s.max(0.0)).unwrap_or(Duration::MAX);
-        rx.recv_timeout(limit).unwrap_or_else(|_| {
-            kill_tree(pid);
-            failed(124, "timeout")
-        })
+        self.finish(cmd, None)
+    }
+    fn run_until(&self, cmd: &Cmd, cancel: &Cancel) -> ProcResult {
+        self.finish(cmd, Some(cancel))
     }
     fn spawn(&self, cmd: &Cmd) -> u32 {
         let started = self
@@ -254,7 +278,6 @@ fn runnable(path: &Path) -> bool {
 #[cfg(all(test, unix, feature = "testkit"))]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn sh(script: &str) -> Cmd {
         Cmd::new(["/bin/sh", "-c", script])
@@ -294,6 +317,19 @@ mod tests {
         assert_eq!(p.run(&sh(&script).timeout(0.05)), failed(124, "timeout"));
         assert!(start.elapsed().as_secs() < 5);
         assert!(!p.run(&sh(&format!("sleep 0.6; test -e '{}'", mark.display()))).ok());
+    }
+
+    #[test]
+    fn a_cancelled_child_is_killed_and_an_uncancelled_one_ends_by_itself() {
+        let (p, cancel) = (RealProc::new(), Cancel::default());
+        assert_eq!(p.run_until(&sh("sleep 0.25; echo ok"), &cancel).text(), "ok\n");
+        let (stop, start) = (cancel.clone(), Instant::now());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stop.set();
+        });
+        assert_eq!(p.run_until(&sh("sleep 30").timeout(60.0), &cancel).code, 124);
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]

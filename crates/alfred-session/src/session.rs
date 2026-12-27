@@ -96,7 +96,9 @@ pub(crate) struct Task {
     pub fresh: bool,
     pub key_saved: bool,
     /// The live model of the user that the server did not accept.
-    refused_model: Option<String>,
+    pub refused_model: Option<String>,
+    /// The feature tier went down for that model, not for the usual one.
+    pub tier_lent: bool,
     /// He was told that the quota is used up.
     pub quota_told: bool,
     /// The resume handle: memory only, never on disk.
@@ -122,9 +124,13 @@ pub(crate) struct Task {
     pub serial: u64,
     /// Answered already, and still at work.
     pub background: Vec<Ticket>,
+    /// When to look whether what the user stopped has ended.
+    pub stop_check: Option<f64>,
     /// A reply that began while the user was speaking, and since when it waits.
     pub held: Vec<ServerEvent>,
     pub held_from: f64,
+    /// Words of the user came since then.
+    pub held_words: bool,
     /// Since then what the model says is about something the user stopped.
     pub muted_at: f64,
     /// The user talked over him; without words until then it was his echo.
@@ -153,6 +159,8 @@ pub(crate) struct Task {
     pub private: bool,
     /// That reply is over: what the user says next is not private.
     pub private_over: bool,
+    /// Since then the conversation is about a late result, and the user has not spoken.
+    pub telling: Option<f64>,
     pub summaries: u32,
     // shutdown
     pub bye: Option<Bye>,
@@ -197,6 +205,8 @@ impl Task {
             confirm,
             registry: registry.clone(),
             attached: Mutex::default(),
+            private: false.into(),
+            tx: tx.clone(),
         });
         let make = contexts.clone();
         let dispatcher = Dispatcher::new(
@@ -232,6 +242,7 @@ impl Task {
             fresh: false,
             key_saved: false,
             refused_model: None,
+            tier_lent: false,
             quota_told: false,
             handle: None,
             stash: vec![],
@@ -249,8 +260,10 @@ impl Task {
             calls: VecDeque::new(),
             serial: 0,
             background: vec![],
+            stop_check: None,
             held: vec![],
             held_from: 0.0,
+            held_words: false,
             muted_at: f64::INFINITY,
             barge_until: None,
             barge_off: false,
@@ -267,6 +280,7 @@ impl Task {
             lines: vec![],
             private: false,
             private_over: false,
+            telling: None,
             summaries: 0,
             bye: None,
             quit: false,
@@ -436,6 +450,7 @@ impl Task {
             self.discard_ends(),
             self.held_ends(),
             self.barge_until,
+            self.stop_check,
             self.outbox.held_until(self.now()),
             self.bye.as_ref().map(|b| b.until),
         ]
@@ -460,6 +475,9 @@ impl Task {
         }
         if self.barge_until.is_some_and(|at| at <= now) {
             self.false_cut_in();
+        }
+        if self.stop_check.is_some_and(|at| at <= now) {
+            self.check_stopped();
         }
         if self.held_ends().is_some_and(|at| at <= now) {
             self.end_hold(now).await;
@@ -561,6 +579,12 @@ impl Task {
         }));
     }
 
+    /// The usual model keeps its features.
+    pub fn return_tier(&mut self) {
+        if std::mem::take(&mut self.tier_lent) {
+            self.policy.tier = 0;
+        }
+    }
     /// The user's choice, unless the server refused it.
     fn live_model(&self) -> Option<String> {
         self.core.config.model("live").filter(|m| self.refused_model.as_ref() != Some(m))
@@ -627,8 +651,9 @@ impl Task {
         let on_late = self.contexts.on_late();
         for c in self.calls.drain(..) {
             match (c.reply, c.ticket) {
-                (Some(r), _) if r.result.is_some() && r.scheduling != Some("SILENT") => {
-                    on_late(&c.call.name, &r.text);
+                (Some(r), ticket) if r.result.is_some() && r.scheduling != Some("SILENT") => {
+                    let private = ticket.is_some_and(|t| t.private());
+                    on_late(&c.call.name, r.result.unwrap_or_default(), private);
                 }
                 (None, Some(ticket)) => {
                     drop(ticket.give_up());
@@ -651,11 +676,18 @@ impl Task {
             && !self.policy.lived(now)
             && let Some(model) = self.live_model()
         {
-            log::warn!("live.model_refused {model}");
-            self.core.bus.toast(format!("{model} did not accept me, so I use my usual model."), Level::Warn);
-            self.refused_model = Some(model);
-            self.fresh = true; // the handle belongs to that model
-            kind = FailureKind::ServerRefresh; // the usual model keeps its features
+            if self.policy.tier == 0 {
+                self.tier_lent = true; // it may only dislike a feature: once more with fewer
+            } else {
+                log::warn!("live.model_refused {model}");
+                self.core
+                    .bus
+                    .toast(format!("{model} did not accept me, so I use my usual model."), Level::Warn);
+                self.refused_model = Some(model);
+                self.fresh = true; // the handle belongs to that model
+                kind = FailureKind::ServerRefresh;
+                self.return_tier();
+            }
         }
         let mut d = self.policy.on_closed(kind, now);
         if kind == FailureKind::Quota {

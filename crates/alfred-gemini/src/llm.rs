@@ -75,8 +75,9 @@ impl Gemini {
         }
     }
 
-    /// The user's model first, then the ladder; without those that rest.
-    fn usable(&self, job: &str, ladder: &[&str], search: bool) -> Vec<String> {
+    /// The user's model first, then the ladder; without those that rest. The flag: there is none, and
+    /// quotas are why.
+    fn usable(&self, job: &str, ladder: &[&str], search: bool) -> (Vec<String>, bool) {
         let mut all: Vec<String> = self.config.model(job).into_iter().collect();
         all.extend(
             ladder.iter().filter(|m| !all.iter().any(|a| a == *m)).map(|m| m.to_string()).collect::<Vec<_>>(),
@@ -89,15 +90,19 @@ impl Gemini {
         };
         let warm: Vec<_> = all.iter().filter(|m| rest(m).is_none()).cloned().collect();
         if !warm.is_empty() {
-            return warm;
+            return (warm, false);
         }
-        let rests = all.iter().filter_map(|m| Some((rest(m)?, m.clone())));
-        let Some(((until, why), model)) = rests.min_by(|a, b| a.0.0.total_cmp(&b.0.0)) else { return vec![] };
+        let rests: Vec<_> = all.iter().filter_map(|m| Some((rest(m)?, m.clone()))).collect();
+        let is = |r: &((f64, Why), String), of: &[Why]| of.contains(&r.0.1);
+        let quota = rests.iter().any(|r| is(r, &[Why::Quota, Why::Day]))
+            && !rests.iter().any(|r| is(r, &[Why::Busy]));
+        let first = rests.into_iter().min_by(|a, b| a.0.0.total_cmp(&b.0.0));
+        let Some(((until, why), model)) = first else { return (vec![], false) };
         if until - now <= NEARLY_S {
-            return vec![model];
+            return (vec![model], false);
         }
         limits.trouble = Some(self.trouble_text(why, until));
-        vec![]
+        (vec![], quota)
     }
     fn trouble_text(&self, why: Why, until: f64) -> String {
         let left = until - self.clock.mono();
@@ -135,9 +140,9 @@ impl Gemini {
         let (mut quota, mut other) = (false, false);
         self.limits.lock().trouble = None;
         let started = self.clock.mono();
-        let models = self.usable(job, ladder, search);
+        let (models, quota_only) = self.usable(job, ladder, search);
         if models.is_empty() {
-            return (None, true); // everything rests: no request, so no more quota is spent
+            return (None, quota_only); // everything rests: no request, so no more quota is spent
         }
         for model in models {
             // a rung that used the whole deadline timed out; do not double the wait
@@ -229,8 +234,12 @@ impl Llm for Gemini {
         self.limits.lock().trouble.clone()
     }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
-        if self.clock.mono() < self.limits.lock().search_closed_until {
-            return None;
+        {
+            let mut limits = self.limits.lock();
+            if self.clock.mono() < limits.search_closed_until {
+                limits.trouble = Some(self.trouble_text(Why::Quota, limits.search_closed_until));
+                return None;
+            }
         }
         let (text, no_quota) = self.run(
             query,
@@ -456,6 +465,10 @@ mod tests {
         assert_eq!(asked(&bed), SEARCH);
         assert_eq!(g.search("news", 20.0), None);
         assert!(asked(&bed).is_empty()); // no call at all
+        g.limits.lock().trouble = None; // a good answer to something else came in between
+        assert_eq!(g.search("news", 20.0), None);
+        let said = "The Gemini quota is used up for the moment. Try again in about 15 minutes.";
+        assert_eq!(g.trouble().as_deref(), Some(said));
         says(&bed, FAST[0], "plain"); // grounding's quota does not rest the text ladder
         assert_eq!(text(&g).as_deref(), Some("plain"));
         assert_eq!(asked(&bed), FAST[..1]);
@@ -473,6 +486,19 @@ mod tests {
             assert_eq!(g.search("x", 20.0), None);
             assert_eq!(asked(&bed), want);
         }
+    }
+
+    #[test]
+    fn an_overload_does_not_close_the_search() {
+        let (bed, g) = bed();
+        fails(&bed, SEARCH, 503, "{}");
+        assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, SEARCH.len()));
+        bed.time.advance(5.0);
+        assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, 0));
+        assert!(g.trouble().is_some_and(|t| t.contains("overloaded")));
+        bed.time.advance(30.0);
+        says(&bed, SEARCH[0], "back");
+        assert_eq!(g.search("x", 20.0).as_deref(), Some("back"));
     }
 
     #[test]

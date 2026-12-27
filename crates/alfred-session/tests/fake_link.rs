@@ -23,6 +23,8 @@ pub struct State {
     /// The next text or sound may cut the model off (the user typed it or talks over him).
     pub allow_barge_in: bool,
     pub connected: bool,
+    /// Sound is no speech to it: it never takes it for the user cutting in.
+    pub noise: bool,
     /// connect() never answers.
     pub hang: bool,
     generating: bool,
@@ -46,6 +48,7 @@ impl State {
     fn judge(&mut self, msg: ClientMsg) {
         let after_tool = matches!(self.sent.last(), Some(ClientMsg::ToolResponse { .. }));
         let barge = match &msg {
+            ClientMsg::Audio(_) if self.noise => false,
             ClientMsg::Audio(_) | ClientMsg::Text(_) | ClientMsg::Frame(_) => self.generating,
             ClientMsg::Image { .. } => self.generating && !after_tool,
             ClientMsg::ToolResponse { id, .. } => {

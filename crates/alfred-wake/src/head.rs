@@ -12,7 +12,7 @@ use crate::voiceprint::{RATE, restrict, rms};
 
 const FILE: &str = "wake_head.json";
 /// Fewer clips of other talk than this teach too little: every voice would wake him.
-const MIN_OTHER: usize = 20;
+pub const MIN_OTHER: usize = 20;
 /// Quiet around a clip: the model looks back 1.3 s.
 const BEFORE: usize = 2 * RATE;
 const AFTER: usize = RATE;
@@ -142,19 +142,23 @@ fn samples(paths: &Paths, kind: &str) -> Vec<Vec<i16>> {
     files.iter().filter_map(|f| read_wav(f)).collect()
 }
 
-/// Learns from the enrolment clips and the kept samples. None: too few samples of other talk.
-pub fn learn(paths: &Paths, clips: &[Vec<i16>]) -> Res<Option<Head>> {
+/// The kept clips of other talk. None: too few to learn from.
+pub fn other_talk(paths: &Paths) -> Option<Vec<Vec<i16>>> {
     let other = samples(paths, "negative");
     if other.len() < MIN_OTHER {
         log::info!("wake.head not trained: {} clips of other talk", other.len());
-        return Ok(None);
+        return None;
     }
+    Some(other)
+}
+/// Learns from the enrolment clips and the kept samples.
+pub fn learn(paths: &Paths, clips: &[Vec<i16>], other: &[Vec<i16>]) -> Res<Head> {
     let mut model = WakeModel::load(paths)?;
     let (mut wake, mut talk) = (vec![], vec![]);
     for clip in clips.iter().chain(&samples(paths, "positive")) {
         wake.extend(heard(&mut model, clip)?);
     }
-    for clip in &other {
+    for clip in other {
         talk.extend(listen(&mut model, clip)?.0);
     }
     if wake.is_empty() {
@@ -163,7 +167,7 @@ pub fn learn(paths: &Paths, clips: &[Vec<i16>]) -> Res<Option<Head>> {
     let head = Head::train(&wake, &talk);
     head.save(paths)?;
     log::info!("wake.head trained wake={} other={}", wake.len(), talk.len());
-    Ok(Some(head))
+    Ok(head)
 }
 
 #[cfg(test)]
@@ -199,8 +203,7 @@ mod tests {
     #[test]
     fn without_other_talk_nothing_is_learned() {
         let bed = TestBed::new();
-        assert_eq!(learn(&bed.core.paths, &[vec![1000; RATE]]).unwrap(), None);
-        assert_eq!(Head::load(&bed.core.paths), None);
+        assert_eq!(other_talk(&bed.core.paths), None);
     }
 
     /// Five folds over the real clips. Prints counts only: they are people's voices.

@@ -380,9 +380,9 @@ mod tests {
         for (model, language) in [
             (alfred_core::link::LIVE_MODEL.to_owned(), None),
             (alfred_core::link::LIVE_MODEL.to_owned(), Some("en".to_owned())),
-            (model("gemini-2.5-flash-native-audio-latest"), None),
-            (model("gemini-3.8-live"), None),
-            (model("gemini-4-live"), None),
+            (model("gemini-2.5-flash-native-audio-latest"), Some("en".to_owned())),
+            (model("gemini-3.8-live"), Some("en".to_owned())),
+            (model("gemini-4-live"), Some("en".to_owned())),
         ] {
             let name = format!("{model} {language:?}");
             let s = LinkSetup { api_key: api_key.clone(), model, language, resume_handle: None, ..full() };

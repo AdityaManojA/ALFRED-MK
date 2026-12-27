@@ -43,7 +43,7 @@ fn rig(threads: bool, tools: Vec<(Tool, Run)>) -> Rig {
             made.lock().push(fresh.clone());
             fresh
         }),
-        Arc::new(move |n, t| told.lock().push((n.into(), t.into()))),
+        Arc::new(move |n, r, _| told.lock().push((n.into(), r.text))),
     );
     Rig { d, runs, ctxs, late, ids: AtomicU64::new(1), bed }
 }

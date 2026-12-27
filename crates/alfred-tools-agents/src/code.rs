@@ -106,6 +106,9 @@ fn unfence(text: &str) -> &str {
 fn generate(ctx: &ToolCtx, prompt: String) -> Res<String> {
     let llm = ctx.services.llm.need()?;
     let text = llm.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
+    if ctx.cancel.is_set() {
+        bail!("Stopped."); // before anything is saved or asked
+    }
     let code = unfence(&text);
     if code.is_empty() {
         return Err(llm_failed(&*llm, "I could not generate that code right now."));

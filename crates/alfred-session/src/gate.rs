@@ -228,6 +228,9 @@ impl Gate {
         let closed = verdict == Verdict::Send && !open;
         let mut cap = if view.connecting { self.t.mic_backlog_connecting } else { self.t.mic_backlog };
         if verdict == Verdict::Watch {
+            if !open {
+                return m.forget(); // the talk key is up: this is not for him
+            }
             m.open_until = None;
             m.remember(pcm, self.t.wake_preroll_blocks);
             if view.gate.model_turn && !m.cut && m.barge.next(rms(pcm), self.meter.out_rms(), rms_at(floor)) {
@@ -461,6 +464,22 @@ mod tests {
         hear(&time, &g, (0..200).map(room));
         g.set_ptt_held(true);
         assert!(hear(&time, &g, [0.06]).ends_with('L')); // a whisper
+    }
+
+    #[test]
+    fn with_the_talk_key_up_nobody_cuts_in() {
+        for held in [false, true] {
+            let (time, g) = with(true, Tunables::default());
+            let open = g.view.lock().gate;
+            g.meter.set_out_rms(3000.0);
+            g.set_ptt_held(held);
+            g.set(GateView { model_turn: true, watch: true, ..open });
+            for amp in [200; 100].into_iter().chain([3000; 10]) {
+                time.advance(0.032);
+                g.on_chunk(&[amp; 4], 0.5);
+            }
+            assert_eq!(kinds(&g), if held { "C" } else { "" });
+        }
     }
 
     #[test]

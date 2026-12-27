@@ -61,6 +61,12 @@ pub(crate) enum Cmd {
     QuitSeen,
     Drained,
     ToolDone(u64, dispatch::ToolReply),
+    /// A result that missed its timeout, its turn or its connection. `private`: of a screen question.
+    Late {
+        name: String,
+        result: alfred_core::ToolResult,
+        private: bool,
+    },
     DuckDone,
     SummaryDone,
 }

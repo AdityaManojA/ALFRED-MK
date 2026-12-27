@@ -335,3 +335,26 @@ fn run_other_interpreters_refusals_and_auto() {
     bed.llm.reply("new");
     assert!(auto("add logging").starts_with("[CONFIRMATION_PENDING]"));
 }
+
+#[test]
+fn a_stopped_job_saves_nothing_and_asks_nothing() {
+    let bed = bed();
+    allow(&bed);
+    std::fs::write(desktop(&bed).join("old.py"), "old").unwrap();
+    bed.proc.on(&["claude"], REPLY);
+    let ctx = bed.ctx();
+    ctx.cancel.set(); // while the model or Claude was at work
+    let write = |path: &str| json!({"action": "write", "description": "x", "output_path": path});
+    for (tool, args) in [
+        ("code_helper", write("new.py")),
+        ("code_helper", write("old.py")),
+        ("ask_claude", json!({"request": "x"})),
+        ("dev_agent", json!({"description": "x"})),
+    ] {
+        bed.llm.reply("print('new')");
+        assert_eq!(bed.registry.call(tool, args, &ctx, 4000).text, "Stopped.", "{tool}");
+    }
+    assert!(!desktop(&bed).join("new.py").exists());
+    assert_eq!(std::fs::read_to_string(desktop(&bed).join("old.py")).unwrap(), "old");
+    assert!(!bed.core.paths.data_file("claude_session.json").exists());
+}

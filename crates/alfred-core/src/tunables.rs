@@ -29,6 +29,8 @@ pub struct Tunables {
     /// A sound without words ends the user's turn after this long; a loud one after the second.
     pub no_words_s: f64,
     pub no_words_loud_s: f64,
+    /// So does a sound that goes on this long after its last words, or four times this long in all.
+    pub utterance_cap_s: f64,
     /// A reply that starts this soon after the user's last word is held for up to the second.
     pub overlap_s: f64,
     pub reply_held_s: f64,
@@ -95,6 +97,7 @@ impl Default for Tunables {
             user_quiet_s: 0.25,
             no_words_s: 6.0,
             no_words_loud_s: 30.0,
+            utterance_cap_s: 30.0,
             overlap_s: 0.35,
             reply_held_s: 0.6,
             barge_words_s: 3.0,
@@ -144,6 +147,7 @@ impl Tunables {
             &mut t.user_quiet_s,
             &mut t.no_words_s,
             &mut t.no_words_loud_s,
+            &mut t.utterance_cap_s,
             &mut t.reply_held_s,
             &mut t.barge_words_s,
             &mut t.prompt_turn_cap_s,

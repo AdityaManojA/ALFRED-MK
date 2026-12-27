@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use alfred_core::proc::Cmd;
+use alfred_core::proc::{Cmd, ProcResult};
 use alfred_core::store::{atomic_write_json, read_json};
 use alfred_core::tool::{Scheduling, boolean, plain, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, bail, json, user};
@@ -46,6 +46,15 @@ fn cmd(argv: Vec<String>, timeout_s: f64) -> Cmd {
     Cmd::new(argv).timeout(timeout_s).env_remove("ANTHROPIC_API_KEY").env_remove("ANTHROPIC_AUTH_TOKEN")
 }
 
+/// Ends the child when the user stops the job.
+fn run(ctx: &ToolCtx, cmd: &Cmd) -> Res<ProcResult> {
+    let done = ctx.core.proc.run_until(cmd, &ctx.cancel);
+    if ctx.cancel.is_set() {
+        bail!("Stopped.");
+    }
+    Ok(done)
+}
+
 /// The CLI. An app started at sign-in gets a bare PATH, so the install places are tried
 /// (which() already covers Homebrew and /usr/local).
 fn exe(ctx: &ToolCtx) -> Res<String> {
@@ -76,7 +85,7 @@ fn connector_tools(ctx: &ToolCtx, exe: &str) -> Res<BTreeSet<String>> {
         // shortcut: Proc cannot stop at the first event, so this is one short "hi" turn a
         // day; upgrade if Proc gains a streaming call.
         let argv = [exe, "-p", "hi", "--output-format", "stream-json", "--verbose"];
-        let done = ctx.core.proc.run(&cmd(argv.map(str::to_owned).into(), 60.0));
+        let done = run(ctx, &cmd(argv.map(str::to_owned).into(), 60.0))?;
         let init = done
             .text()
             .lines()
@@ -139,7 +148,7 @@ pub(crate) fn run_claude(
     if !resume.is_empty() {
         argv.extend(["--resume".to_owned(), resume.to_owned()]);
     }
-    let done = ctx.core.proc.run(&cmd(argv, TIMEOUT_S.into()).cwd(cwd));
+    let done = run(ctx, &cmd(argv, TIMEOUT_S.into()).cwd(cwd))?;
     match done.code {
         127 => bail!("Claude Code is not installed on this PC."),
         124 => bail!("Claude did not finish within {} minutes.", TIMEOUT_S / 60),

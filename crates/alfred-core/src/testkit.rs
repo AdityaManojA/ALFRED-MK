@@ -614,6 +614,7 @@ impl TestBed {
             cancel: Cancel::default(),
             attached_file: None,
             call_tool: None,
+            private: false,
         }
     }
     /// The whole result of one tool call.

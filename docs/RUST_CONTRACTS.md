@@ -4471,12 +4471,21 @@ ignored; an array without `items` in the spec file must be `strings(..)`.
 
 - `gate.rs` learns the noise floor of the room; `speech_level` is only its lowest value. A mic opened
   by noise alone closes again after `no_words_s`.
-- Interrupt, a spoken "stop" and the talk key also cancel running tools. A tool that runs longer than
-  `long_ack_s` is acknowledged, the mic opens, and its result comes later as a prompt.
-- A reply that would start over the user's voice is held for `reply_held_s`.
+- Stop, Esc, an orb click while he speaks or thinks, and a spoken "stop" cancel running tools. The talk
+  key and typed text only cut his speech: the tools work on in the background. So does manual sleep.
+- A tool that may take longer than `tool_timeout_s` is acknowledged after `long_ack_s`, the mic opens,
+  and its whole `ToolResult` (picture included) comes later as a prompt of its own. Its text is fenced
+  as data, and until the user speaks the model may only call the tools in `READS` (`turn.rs`).
+- A stopped tool that still runs after 2 s is told as a toast, and the same call is refused until it
+  has ended. Long tools look at `ctx.cancel`; long children run through `Proc::run_until`.
+- `ToolCtx::private` and `Prompt::private`: the job belongs to a question about the screen, so the turn
+  that tells its result stays out of the memory too.
+- A reply that would start over the user's voice is held for `reply_held_s`. It is dropped only when
+  words came; sound alone makes it wait for quiet or for the end of the reply.
+- A user turn ends `utterance_cap_s` after its last words while sound goes on, or after four times that.
 - New settings: `text_only`, `voice_interrupt`, `duck_while_listening` (all off), `language`, and
   `model_live`, `model_fast`, `model_smart`, `model_steps`, `model_search` (empty: automatic).
 - `VoiceSampleRequested` plays a sample of a voice, kept in `data/voice_samples`.
-- `LinkSetup.language` is a hint for the transcription. A live model that is refused falls back to
-  the default one.
+- `LinkSetup.language` is a hint for the transcription. A live model that is refused is
+  tried once more with fewer features, then the default one is used until the choice changes.
 - A used-up live quota is a toast and the status text: without the link he cannot speak.

@@ -8,7 +8,7 @@ use alfred_core::bus::{Event, EventKind};
 use alfred_core::{Core, ErrorKind, Res, Services, bail};
 use parking_lot::Mutex;
 
-use crate::head::{Head, learn};
+use crate::head::{Head, MIN_OTHER, learn, other_talk};
 use crate::voiceprint::{RATE, Voiceprint, check_sample};
 
 const CLIPS: usize = 8;
@@ -69,7 +69,7 @@ impl Enrolment {
 
     fn run(&self) {
         match self.flow() {
-            Ok(()) => self.say(CLIPS, "Voice profile saved.".into(), true, true),
+            Ok(end) => self.say(CLIPS, end, true, true),
             Err(e) if e.kind == ErrorKind::User => self.say(0, e.say, true, false),
             Err(e) => {
                 log::error!("voice enrolment failed: {e}");
@@ -78,7 +78,8 @@ impl Enrolment {
         }
     }
 
-    fn flow(&self) -> Res<()> {
+    /// How it ended, for the user.
+    fn flow(&self) -> Res<String> {
         let Some(mic) = self.services.audio_in.get().filter(|m| m.is_open()) else {
             bail!("The microphone is off. Unmute or wake me, then try again.");
         };
@@ -102,14 +103,22 @@ impl Enrolment {
             }
         }
         self.voice.enrol(&self.core.config.user_name(), &clips)?;
+        // the profile is good without the wake layer, but he hardly wakes then
+        let missing = "Voice profile saved. I could not learn the wake word";
+        let Some(other) = other_talk(&self.core.paths) else {
+            return Ok(format!("{missing}: I need {MIN_OTHER} recordings of other talk."));
+        };
         self.say(CLIPS, "Learning how you say it. This can take a minute.".into(), false, false);
-        // the profile is good without it
-        match learn(&self.core.paths, &clips) {
-            Ok(None) => {}
-            Ok(head) => *self.head.lock() = head,
-            Err(e) => log::warn!("wake.head not trained: {e}"),
-        }
-        Ok(())
+        Ok(match learn(&self.core.paths, &clips, &other) {
+            Ok(head) => {
+                *self.head.lock() = Some(head);
+                "Voice profile saved.".into()
+            }
+            Err(e) => {
+                log::warn!("wake.head not trained: {e}");
+                format!("{missing}.")
+            }
+        })
     }
 
     /// One whole clip, or None when the microphone did not deliver it in time.
@@ -202,10 +211,11 @@ mod tests {
     #[test]
     fn records_every_clip_and_saves() {
         let (bed, got) = run(&vec![clip(0.6, 2000, 1); CLIPS], true); // longer than needed: cut
-        assert_eq!(numbers(&got), [1, 2, 3, 4, 5, 6, 7, 8, 8, 8]);
+        assert_eq!(numbers(&got), [1, 2, 3, 4, 5, 6, 7, 8, 8]);
         assert_eq!(got[0].1, "Sample 1 of 8. Say 'Hey Alfred' now.");
-        assert_eq!(got[9], (8, "Voice profile saved.".into(), true, true));
-        assert!(got[..9].iter().all(|s| !s.2 && !s.3));
+        let end = "Voice profile saved. I could not learn the wake word: I need 20 recordings of other talk.";
+        assert_eq!(got[8], (8, end.into(), true, true));
+        assert!(got[..8].iter().all(|s| !s.2 && !s.3));
         assert!(bed.core.paths.voice_profiles_dir().join("bruce.json").is_file());
     }
 
@@ -215,12 +225,12 @@ mod tests {
         let mut clips = vec![good; CLIPS + 1];
         clips[1] = quiet.clone();
         let (_, got) = run(&clips, true);
-        assert_eq!(numbers(&got), [1, 2, 2, 3, 4, 5, 6, 7, 8, 8, 8]);
+        assert_eq!(numbers(&got), [1, 2, 2, 3, 4, 5, 6, 7, 8, 8]);
         assert_eq!(
             got[2].1,
             "I could not hear that. Speak up a little. Sample 2 of 8. Say 'Hey Alfred' now."
         );
-        assert!(got[3].1.starts_with("Sample 3") && got[10].3);
+        assert!(got[3].1.starts_with("Sample 3") && got[9].3);
         let (_, got) = run(&vec![quiet; 5], true);
         assert_eq!(numbers(&got), [1, 1, 1, 0]);
         assert_eq!(got[3], (0, "I could not hear that. Speak up a little.".into(), true, false));

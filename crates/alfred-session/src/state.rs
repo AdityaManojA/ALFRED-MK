@@ -32,7 +32,7 @@ pub enum Deadline {
     HoldOver,
     PromptCap,
     StaleTurn,
-    /// The sound that opened the user's turn had no words in it.
+    /// The sound that opened the user's turn had no words in it, or they stopped coming.
     NoWords,
     Sleep,
 }
@@ -91,6 +91,8 @@ pub struct TurnState {
     /// Sound opened the user's turn then, and whether it is loud enough to be nothing but speech.
     sound_at: Option<f64>,
     clear: bool,
+    /// When the last words of the user came.
+    words_at: f64,
     /// Model audio reached the speaker this turn.
     audio: bool,
     /// (when, output latency): the speaker ran dry before the turn completed.
@@ -136,6 +138,7 @@ impl TurnState {
             cut: false,
             sound_at: None,
             clear: false,
+            words_at: 0.0,
             audio: false,
             drained: None,
             draining: false,
@@ -211,6 +214,7 @@ impl TurnState {
     pub fn on_user_transcript(&mut self, now: f64) {
         self.reply_over = false;
         self.last_user = Some(now);
+        self.words_at = now;
         if !self.heard {
             self.heard = true;
             self.epoch += 1;
@@ -228,6 +232,7 @@ impl TurnState {
         self.heard = true;
         self.prompt_tools = true;
         self.last_user = Some(now);
+        self.words_at = now;
         self.last_event = now;
         self.wake(now);
         self.turn = Turn::User;
@@ -279,6 +284,9 @@ impl TurnState {
         if self.model_turn() {
             let tail = self.audio.then_some(now + self.t.out_latency_s);
             self.end_turn(now, tail);
+            self.cut = true;
+        } else if now < self.echo_until {
+            self.echo_until = self.echo_until.min(now + self.t.out_latency_s); // his last words still fade
             self.cut = true;
         }
     }
@@ -500,9 +508,15 @@ impl TurnState {
             // The dispatcher answers within this time.
             let tool = if self.turn == Turn::Tool { t.tool_timeout_s } else { 0.0 };
             out.push((self.last_event + playing.max(tool) + t.stale_turn_s, Deadline::StaleTurn));
-            if let Some(at) = self.sound_at.filter(|_| self.turn == Turn::User && !self.heard && !self.held) {
-                let wait = if self.clear { t.no_words_loud_s } else { t.no_words_s };
-                out.push((at + wait, Deadline::NoWords));
+            if let Some(at) = self.sound_at.filter(|_| self.turn == Turn::User && !self.held) {
+                let end = match (self.heard, self.clear) {
+                    (true, _) => {
+                        (at.max(self.words_at) + t.utterance_cap_s).min(at + 4.0 * t.utterance_cap_s)
+                    }
+                    (false, true) => at + t.no_words_loud_s,
+                    (false, false) => at + t.no_words_s,
+                };
+                out.push((end, Deadline::NoWords));
             }
         } else if self.awake && self.wake_enabled && !self.held && self.prompt_at.is_none() {
             let quiet = self.quiet_since + t.auto_sleep_s;
