@@ -155,7 +155,7 @@ fn keys(step: &Value) -> String {
 }
 
 /// Window text is untrusted: it must not walk the job into a shell.
-fn refuse_shell(want: &str, current: &str) -> Res<()> {
+pub(crate) fn refuse_shell(want: &str, current: &str) -> Res<()> {
     let name = want.to_lowercase();
     if SHELLS.contains(&name.strip_suffix(".app").unwrap_or(&name)) && name != current.to_lowercase() {
         return Err(AlfredError::needs_user(format!(
@@ -256,7 +256,13 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     point.told(&said);
     said
 }
-fn in_app(args: &Args, ctx: &ToolCtx, ax: &dyn AxDriver, goal: &str, point: &Pointing) -> Res<String> {
+pub(crate) fn in_app(
+    args: &Args,
+    ctx: &ToolCtx,
+    ax: &dyn AxDriver,
+    goal: &str,
+    point: &Pointing,
+) -> Res<String> {
     if !ax.trusted() {
         return Err(AlfredError::needs_user(ax.permission_hint()));
     }

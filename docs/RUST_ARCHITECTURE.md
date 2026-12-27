@@ -1,6 +1,6 @@
 # Alfred in Rust: Architecture
 
-Alfred is a macOS-first voice assistant: wake word "Alfred", a live Gemini voice session, 86 tools
+Alfred is a macOS-first voice assistant: wake word "Alfred", a live Gemini voice session, 87 tools
 and one minimal grey frosted window. This is the design of the Rust version. The exact APIs,
 file formats and rules are in `docs/RUST_CONTRACTS.md`. The behaviour is that of the Python remake
 (`spec/python-docs/`, source in the sibling checkout `Alfred-Mark-XI`).
@@ -51,13 +51,13 @@ section 5, without a body). The risky choices are proven by `tests/spike.rs` in 
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark and card once, with a PASS line for each, `--notch-demo` = the same for the capsule at the notch, `--browser-task` = one job from the shell, `--point` = one ring from the shell, `--drill` = test sentences for the voice model, `--screen-mode` = screen mode from a drawn line to the question, `--shortcut` = how a shortcut is read and what clashes, `--import-memory` = facts of an older Alfred, `--camera-grab <n>` = camera child. |
+| `src/main.rs` | Argument handling: none = the app, `--check`, `--tools` = print the tool names, `--overlay-demo` = every on-screen mark and card once, with a PASS line for each, `--notch-demo` = the same for the capsule at the notch, `--browser-task` = one job from the shell, `--delegate` = one divided task from the shell, `--point` = one ring from the shell, `--drill` = test sentences for the voice model, `--screen-mode` = screen mode from a drawn line to the question, `--shortcut` = how a shortcut is read and what clashes, `--import-memory` = facts of an older Alfred, `--camera-grab <n>` = camera child. |
 | `src/check.rs` | `--check`: build everything, start nothing, run the models, print a pass/fail table; the comparison with spec/legacy_tools.json. |
-| `src/task_cli.rs` | `--browser-task` and `--point`: their arguments, the run, and the proxy that keeps a test run inside one browser window. |
+| `src/task_cli.rs` | `--browser-task`, `--delegate` and `--point`: their arguments, the run, and the proxy that keeps a test run inside one browser window. |
 | `src/drill_cli.rs` | `--drill`: puts the cases of `spec/drill/` to the real voice model as text, for a made-up user, with canned tool results; `spec/drill/judge.py` scores the results. |
 | `src/wiring.rs` | Builds `Core`, picks the platform, runs every `install` inside `catch_unwind`. |
 | `src/lifecycle.rs` | Builds the session; start and stop order, SIGINT/SIGTERM, the second-quit rule. |
-| `tests/app.rs` | The whole backend against fakes: all 86 tools equal to the legacy schema, a conversation, setup, quitting, and ten simulated idle minutes without a process, a request or a new thread. |
+| `tests/app.rs` | The whole backend against fakes: all 87 tools equal to the legacy schema, a conversation, setup, quitting, and ten simulated idle minutes without a process, a request or a new thread. |
 | `tests/guards.rs` | Source checks: single seams, no file over 800 lines, no `todo!`, no persona words or loop phrases in tool sources. |
 
 ## 3. Crates
@@ -89,7 +89,7 @@ dependencies only for macOS.
 | alfred-tools-comms | `lib`; `imap`; `smtp`; `gmail`; `message`; `meeting` | imap, lettre, mailparse, rustls, regex, scraper |
 | alfred-tools-files | `lib`; `control`; `search`; `storage`; `desktop`; `process` file_processor; `office` docx, pptx, xlsx, pdf text | image, calamine, zip, quick-xml, pdf-extract, sysinfo, regex |
 | alfred-tools-computer | `lib`; `settings`; `actions` the action table and aliases; `control`; `windows`; `open_app` | regex |
-| alfred-tools-agents | `lib`; `browser`; `browser_task`; `app_task`; `claude` the CLI runner; `code`; `show` pointing at things on the screen; `cards` diagrams, charts and lists for it; `meaning` which of the places that carry the words is meant; `skills` how-to notes | regex, url |
+| alfred-tools-agents | `lib`; `browser`; `browser_task`; `app_task`; `claude` the CLI runner; `code`; `show` pointing at things on the screen; `cards` diagrams, charts and lists for it; `meaning` which of the places that carry the words is meant; `skills` how-to notes; `delegate` a task divided into parents and children, with `plan` what is asked for and taken and `worker` one sub-agent | regex, url |
 | alfred-tools-system | `lib`; `status`; `processes`; `icon`; `games`; `clipboard`; `routines` | sysinfo, serde_norway, regex |
 | alfred-ui | `lib` run; `app` eframe app; `window` header, caption, input bar, footer; `orb`; `frost`; `video` picture area and transport bar; `tray`; `hotkey` the global shortcuts; `tap` those with the right Command key (event tap, needs Accessibility); `marks` drawings over all apps: `scene` what is up, `draw` pixel cells and places, `mac` click-through panels that exist only while a mark is up, `cards` the cards and what the mouse does to them, `sheets` what is on a card, `flow` the layout of a diagram, `mac_cards` one panel for each card, `mac_demo` the cards of the demo, `orb` the orb beside the pointer with its bubble and the pills, `jobs` the panel of running jobs, `mac_orb` the small panels of both, `mac_orb_demo` their demo, `notch` the capsule at the notch, `mac_notch` its two panels, `mac_notch_demo` its demo, `ask` screen mode and the box to type in | alfred-ui-kit, eframe, egui, raw-window-handle, image, rfd, tray-icon, global-hotkey, Windows: window-vibrancy, mac: objc2, block2, dispatch2, objc2-app-kit, -core-graphics, -foundation, -core-foundation, -application-services, libc |
 | alfred-ui-panels | `lib` overlays(); `toasts`; `pills`; `content`; `image_view`; `confirm`; `settings`; `shortcuts` the recorder rows; `setup`; `permissions` the panel and the notice at the start; `memory` what Alfred remembers; `guide` the first start | alfred-ui-kit, egui, image, rfd |
@@ -112,7 +112,7 @@ dependencies only for macOS.
 | alfred-tools-comms (3) | gmail_manager, send_message, meeting_notes |
 | alfred-tools-files (5) | file_controller, search_documents, storage_report, desktop_control, file_processor |
 | alfred-tools-computer (4) | computer_settings, computer_control, window_manager, open_app |
-| alfred-tools-agents (8) | browser_control, browser_task, app_task, ask_claude, code_helper, dev_agent, show_on_screen, skills |
+| alfred-tools-agents (9) | browser_control, browser_task, app_task, ask_claude, code_helper, dev_agent, show_on_screen, skills, delegate_task |
 | alfred-tools-system (8) | system_status, system_monitor, process_manager, update_app_icon, game_updater, clipboard_manager, clipboard_history, protocol_engine |
 
 ## 4. Threads

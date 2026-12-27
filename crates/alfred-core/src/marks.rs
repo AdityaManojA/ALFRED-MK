@@ -264,16 +264,23 @@ pub struct Pointing<'a> {
     ctx: &'a ToolCtx,
     used: Cell<bool>,
     job: Option<Working<'a>>,
+    end: Cell<JobEnd>,
 }
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self {
-        Self { ctx, used: Cell::new(false), job: None }
+        Self { ctx, used: Cell::new(false), job: None, end: Cell::new(JobEnd::Failed) }
     }
     /// Of a job of many steps: its panel shows the same words.
     pub fn job(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self {
-        Self { ctx, used: Cell::new(false), job: Some(Working::steps(ctx, name, goal)) }
+        let (used, end) = (Cell::new(false), Cell::new(JobEnd::Failed));
+        Self { ctx, used, job: Some(Working::steps(ctx, name, goal)), end }
+    }
+    /// How the job ended, for the one it is a part of.
+    pub fn ended(&self) -> JobEnd {
+        self.end.get()
     }
     pub fn ends(&self, end: JobEnd) {
+        self.end.set(end);
         self.job.iter().for_each(|j| j.ends(end));
     }
     pub fn told(&self, answer: &Res<String>) {

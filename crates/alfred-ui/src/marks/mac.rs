@@ -59,8 +59,7 @@ pub(crate) struct Host {
     watch: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 impl Host {
-    /// Main thread only. `photographed`: screenshots show the marks (the demo); ALFRED_MARKS_PHOTO=1
-    /// in the environment does the same, for tests.
+    /// Main thread only. `photographed`: screenshots show the marks (the demo, ALFRED_MARKS_PHOTO=1).
     pub(crate) fn start(core: &Arc<Core>, photographed: bool) -> Option<Self> {
         MainThreadMarker::new()?;
         let photographed = photographed || std::env::var_os("ALFRED_MARKS_PHOTO").is_some_and(|v| v == "1");
@@ -75,6 +74,7 @@ impl Host {
             EventKind::ConfirmRequested,
             EventKind::ConfirmClosed,
             EventKind::Job,
+            EventKind::JobParts,
         ];
         let hand_off = move |e: &Event| {
             let _ = tell.send(e.clone());

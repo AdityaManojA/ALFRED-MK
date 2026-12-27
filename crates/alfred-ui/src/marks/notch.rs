@@ -1,12 +1,12 @@
 //! The capsule at the notch: where it goes, what it says and what the mouse does to it. Pure.
 use alfred_core::bus::{Event, Link, Role, State};
-use alfred_core::job::JobEnd;
+use alfred_core::job::{JobEnd, Part};
 use alfred_core::marks::{MarkOp, plain_line};
 use alfred_ui_kit::theme;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, LIT, Prim};
-use super::orb::{doing, meter, sign};
+use super::orb::{doing, meter, part_sign, sign};
 use super::scene::{Ink, THROUGH_S, wrap};
 use super::sheets::Measure;
 use crate::window::{View, status_word};
@@ -25,6 +25,8 @@ const SIZE: f32 = 12.0;
 const WIDEST: f32 = 420.0;
 const LINE_H: f32 = 26.0;
 const OPEN: Vec2 = vec2(318.0, 116.0);
+/// One part of a divided job in it.
+const PART: f32 = 18.0;
 const PAD: f32 = 15.0;
 /// The most characters of the line.
 const LINE: usize = 80;
@@ -84,6 +86,7 @@ struct Job {
     title: String,
     /// Only a job of many steps has one, and can be stopped.
     step: Option<String>,
+    parts: Vec<(String, Part)>,
     /// Stop was confirmed; it ends as soon as the step it is in lets it.
     stopping: bool,
 }
@@ -201,6 +204,9 @@ impl Capsule {
                 (self.through, self.own, self.open) = (now + THROUGH_S, true, false);
             }
             Event::Job { id, name, title, step, end } => self.job(*id, (name, title), step, *end, now),
+            Event::JobParts { id, parts } => {
+                self.jobs.iter_mut().filter(|j| j.id == *id).for_each(|j| j.parts.clone_from(parts));
+            }
             _ => {}
         }
         if self.view.is_muted() != muted {
@@ -240,7 +246,7 @@ impl Capsule {
                 if step.is_some() {
                     self.say(&title, now);
                 }
-                self.jobs.push(Job { id, title, step: step.clone(), stopping: false });
+                self.jobs.push(Job { id, title, step: step.clone(), parts: vec![], stopping: false });
             }
             (None, Some(_)) => {}
         }
@@ -254,6 +260,9 @@ impl Capsule {
     /// The newest job that can be stopped, else the newest tool.
     fn current(&self) -> Option<&Job> {
         self.jobs.iter().rev().find(|j| j.step.is_some()).or(self.jobs.last())
+    }
+    fn parts(&self) -> &[(String, Part)] {
+        self.current().map_or(&[], |j| &j.parts)
     }
     pub(crate) fn speaks(&self) -> bool {
         self.view.state == State::Speaking
@@ -292,9 +301,12 @@ impl Capsule {
             self.over = (on, if rests { f64::INFINITY } else { now });
         }
     }
+    fn wants_open(&self) -> Vec2 {
+        OPEN + vec2(0.0, self.parts().len() as f32 * PART)
+    }
     fn wants(&self, hangs: bool, measure: Measure) -> Vec2 {
         if self.open {
-            return OPEN;
+            return self.wants_open();
         }
         if let Some((text, _)) = &self.line {
             return vec2((measure(text, SIZE, false) + 3.0 * PAD).min(WIDEST), LINE_H);
@@ -352,7 +364,7 @@ impl Capsule {
         let asks = self.pressed.is_some_and(|p| self.stoppable().is_some_and(|j| j.id == p.0));
         let stop = if asks { "Sure?" } else { "Stop" };
         let mute = if self.view.is_muted() { "Unmute mic" } else { "Mute mic" };
-        let (wide, top) = ((OPEN.x - 2.0 * PAD - 12.0) / 3.0, body.min.y + OPEN.y - 36.0);
+        let (wide, top) = ((OPEN.x - 2.0 * PAD - 12.0) / 3.0, body.min.y + self.wants_open().y - 36.0);
         let left = body.center().x - OPEN.x / 2.0 + PAD;
         let mut i = -1.0;
         [(Key::Stop, stop), (Key::Mute, mute), (Key::Open, "Open ALFRED")].map(|(key, word)| {
@@ -428,6 +440,18 @@ impl Capsule {
             ink.text(pos2(left, top + 34.0), fit(&first, wide, measure), SIZE, theme::TEXT, false);
             let colour = if self.jobs.is_empty() { theme::TEXT } else { theme::TEXT_MED };
             ink.text(pos2(left, top + 52.0), fit(&second, wide, measure), SIZE, colour, false);
+            for (n, (title, part)) in self.parts().iter().enumerate() {
+                let y = top + 72.0 + n as f32 * PART;
+                part_sign(
+                    &mut ink,
+                    pos2(left + 6.0, y + 7.0),
+                    *part,
+                    false,
+                    if self.still { 0.0 } else { now },
+                );
+                let room = wide - 21.0;
+                ink.text(pos2(left + 21.0, y), fit(title, room, measure), SIZE, theme::TEXT, false);
+            }
             for (key, r, word) in self.keys(body) {
                 let on = key != Key::Stop || self.stops();
                 let lit = on && r.contains(pointer);

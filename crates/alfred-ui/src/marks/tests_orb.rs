@@ -1,5 +1,5 @@
 use alfred_core::bus::{Event, Role, State};
-use alfred_core::job::JobEnd;
+use alfred_core::job::{JobEnd, Part};
 use alfred_core::marks::{Body, Mark, MarkOp};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
@@ -349,6 +349,32 @@ fn the_panel_shows_step_and_time_and_stop_names_the_job() {
     jobs.event(&job(8, "app_task", None, Some(JobEnd::Done)), 70.0);
     assert!(jobs.next(71.0).is_some_and(|s| s > 1.5), "nothing turns any more");
     assert_eq!((jobs.next(74.0), jobs.place(SCREEN, &[]).is_none()), (None, true));
+}
+
+#[test]
+fn a_divided_job_shows_its_parts_and_they_make_room_for_themselves() {
+    let mut jobs = Jobs::default();
+    jobs.event(&job(7, "delegate_task", Some("2 of 4: Compare them"), None), 0.0);
+    jobs.event(&job(8, "app_task", Some("Starting"), None), 0.0);
+    let was = jobs.place(SCREEN, &[]).unwrap();
+    let parts =
+        [("Find prices", Part::Ended(JobEnd::Done)), ("Read reviews", Part::Works), ("Pick", Part::Waits)];
+    let parts = parts.map(|(t, p)| (t.to_owned(), p)).to_vec();
+    jobs.event(&Event::JobParts { id: 7, parts }, 1.0);
+    let at = jobs.place(SCREEN, &[]).unwrap();
+    assert!(at.height() > was.height() + 45.0 && at.min == was.min);
+    let shown = texts(&jobs.paint(2.0, at, &measure));
+    let all = "2 working|0:02|Task|2 of 4: Compare them|Stop|Find prices|Read reviews|Pick|0:02|App job|Starting|Stop";
+    assert_eq!(shown, all);
+    let button = jobs.button(at, 2.0).unwrap();
+    assert_eq!(
+        (jobs.press(at, button, 2.0), jobs.press(at, button, 3.0)),
+        (None, Some(Event::StopJob { id: 7 }))
+    );
+    // over: nothing turns any more, also in a part that was cut off
+    jobs.event(&job(7, "delegate_task", Some("Stopped."), Some(JobEnd::Stopped)), 4.0);
+    jobs.event(&job(8, "app_task", None, Some(JobEnd::Done)), 4.0);
+    assert!(jobs.next(4.5).is_some_and(|s| s > 1.0));
 }
 
 #[test]

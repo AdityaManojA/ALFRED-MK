@@ -12,7 +12,7 @@ use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
 const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch-demo | --browser-task GOAL [options] | --point TARGET [options]
-              | --drill [options] | --screen-mode FILE X,Y X,Y ... | --shortcut KEYS | --import-memory FILE]
+              | --delegate GOAL [--plan-only] | --drill [options] | --screen-mode FILE X,Y X,Y ... | --shortcut KEYS | --import-memory FILE]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -28,6 +28,9 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch
                --start-url URL      the page to begin on
                --browser NAME       safari, chrome, brave or edge
                --window ID          stay in the only tab of the browser window with this AppleScript id
+  --delegate GOAL [--plan-only]
+             divide a task into parts and work through them, as delegate_task does, or only print the
+             plan. No window is open, so nothing that needs a Yes happens; the trace goes to stderr.
   --point TARGET
              point at TARGET in the app in front, as show_on_screen does, and print as JSON what was
              chosen, where, and what else fits. ALFRED_MARKS_PHOTO=1 lets screenshots see the marks.
@@ -77,6 +80,18 @@ fn main() {
             }),
             None => usage(),
         },
+        ["--delegate", goal, ref rest @ ..] if matches!(rest, [] | ["--plan-only"]) => {
+            with_boot(real(), |boot, _| match task_cli::delegate(boot, goal, !rest.is_empty()) {
+                Ok(said) => {
+                    say(&format!("{}\n", said.trim_end()));
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            })
+        }
         ["--point", ref job @ ..] => match task_cli::parse_point(job) {
             Some(job) => with_boot(pinned(job.window), |boot, _| match task_cli::point(boot, job) {
                 Ok(found) => {

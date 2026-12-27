@@ -1,6 +1,6 @@
 //! The capsule at the notch: geometry, what it shows and what a click does.
 use alfred_core::bus::{Event, Level, Link, Role, State};
-use alfred_core::job::JobEnd;
+use alfred_core::job::{JobEnd, Part};
 use alfred_core::marks::MarkOp;
 use egui::{Pos2, Rect, pos2, vec2};
 
@@ -313,4 +313,19 @@ fn wide_letters_end_where_the_room_ends() {
     c.open = true;
     c.hover(true, ON, 1.0);
     check(&mut c, 2);
+}
+
+#[test]
+fn the_parts_of_a_divided_job_are_in_the_drop_down_above_the_keys() {
+    let mut c = capsule(&[state(State::Idle), job(Some("2 of 4: Compare them"), None)]);
+    c.open = true;
+    c.hover(true, ON, 5.0);
+    let (was, _) = c.step(6.0, &notched(), &measure);
+    let parts = [("Find prices", Part::Ended(JobEnd::Done)), ("Read reviews", Part::Works)];
+    c.event(&Event::JobParts { id: 7, parts: parts.map(|(t, p)| (t.to_owned(), p)).to_vec() }, 6.0);
+    let (body, _) = c.step(7.0, &notched(), &measure);
+    assert_eq!(body.height(), was.height() + 36.0);
+    assert!(c.keys(body).iter().all(|k| body.contains_rect(k.1) && k.1.min.y > was.max.y - 36.0));
+    let shown = words(&mut c, 7.0);
+    assert!(shown.contains("Find the invoice|2 of 4: Compare them|Find prices|Read reviews|Stop"), "{shown}");
 }

@@ -57,6 +57,7 @@ impl Host {
             EventKind::ConfigChanged,
             EventKind::Marks,
             EventKind::Job,
+            EventKind::JobParts,
             EventKind::Interrupt,
         ];
         let hand_off = move |e: &Event| {

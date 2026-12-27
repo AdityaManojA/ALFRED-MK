@@ -174,6 +174,7 @@ mod tests {
     use super::super::mac_cards::png;
     use super::super::orb::{Companion, Look};
     use super::*;
+    use alfred_core::job::Part;
     use alfred_ui_kit::theme;
     use egui::Color32;
 
@@ -254,5 +255,18 @@ mod tests {
         jobs.event(&second("The note Invoice is in Notes.", Some(JobEnd::Done)), 60.0);
         let at = jobs.place(screen, &[]).unwrap();
         keep("jobs", &jobs.paint(61.0, at, &text_width), at);
+        let mut jobs = Jobs::default();
+        let step = Some("2 of 4: Compare the three laptops".into());
+        let title = "Compare three laptops, pick one and write me a note".into();
+        jobs.event(&Event::Job { id: 3, name: "delegate_task".into(), title, step, end: None }, 0.0);
+        let parts = [
+            ("Find the prices of all three", Part::Ended(JobEnd::Done)),
+            ("Read what reviews say of each of them", Part::Works),
+            ("Look up the battery life", Part::Ended(JobEnd::Failed)),
+            ("Weigh them against each other", Part::Waits),
+        ];
+        jobs.event(&Event::JobParts { id: 3, parts: parts.map(|(t, p)| (t.to_owned(), p)).to_vec() }, 0.0);
+        let at = jobs.place(screen, &[]).unwrap();
+        keep("parts", &jobs.paint(61.0, at, &text_width), at);
     }
 }

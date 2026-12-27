@@ -212,6 +212,11 @@ pub trait Search: Send + Sync {
     /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
     fn web(&self, query: &str, mode: &str) -> Res<String>;
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
+    /// The words of a public web page.
+    fn page(&self, url: &str) -> Res<String> {
+        let _ = url;
+        Err(AlfredError::unsupported())
+    }
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MailItem {
@@ -351,6 +356,15 @@ macro_rules! bag {
             pub fn loaded(&self) -> Vec<(&'static str, bool)> {
                 vec![$( (stringify!($name), self.$name.cell.get().is_some()) ),*]
             }
+            /// The same services with another brain: what a job asks can be counted, and refused.
+            pub fn with_llm(&self, llm: Arc<dyn Llm>) -> Self {
+                let own = Self { ext: RwLock::new(self.ext.read().clone()), ..Self::default() };
+                own.llm.set(llm);
+                $( if let Some(v) = self.$name.get().filter(|_| own.$name.get().is_none()) {
+                    own.$name.set(v);
+                } )*
+                own
+            }
         }
     };
 }
@@ -375,6 +389,8 @@ bag! {
     link: dyn crate::link::LinkFactory = "The live link",
     prompt: dyn PromptBuilder = "The system prompt",
     devices: dyn crate::audio::AudioDevices = "The device list",
+    // All tools, for a tool that uses others. Filled when the registry is complete.
+    tools: crate::tool::Registry = "The tool list",
 }
 impl Services {
     /// A concrete service for tools of the same crate (e.g. Spotify, FocusSessions). Never used
@@ -406,6 +422,9 @@ mod tests {
         s.llm.set(Arc::new(FakeLlm::default())); // ignored
         assert_eq!(s.loaded().into_iter().filter(|l| l.1).collect::<Vec<_>>(), [("llm", true)]);
         assert!(s.ext::<FakeSession>().is_err());
+        s.session.set(Arc::new(FakeSession::default()));
+        let (own, llm) = (s.with_llm(Arc::new(FakeLlm::default())), s.llm.get().unwrap());
+        assert!(own.session.get().is_some() && !Arc::ptr_eq(&own.llm.get().unwrap(), &llm));
         let own = Arc::new(FakeSession::default());
         s.put_ext(own.clone());
         assert!(Arc::ptr_eq(&s.ext::<FakeSession>().unwrap(), &own));

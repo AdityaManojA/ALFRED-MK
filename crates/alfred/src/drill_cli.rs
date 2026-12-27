@@ -275,7 +275,7 @@ mod tests {
     fn the_shipped_cases_can_be_asked() {
         let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/drill/cases.jsonl");
         let cases = rows(&spec.into()).unwrap();
-        assert_eq!((cases.len(), cases.iter().filter(|c| c.b("smoke")).count()), (138, 25));
+        assert_eq!((cases.len(), cases.iter().filter(|c| c.b("smoke")).count()), (141, 25));
         for case in &cases {
             history(&case["context"]["before"]).unwrap();
             assert!(!case.s("user_says").is_empty() && case["results"].is_object(), "{}", case["id"]);

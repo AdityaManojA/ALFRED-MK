@@ -20,6 +20,14 @@ pub enum JobEnd {
     Failed,
 }
 
+/// How far one part of a divided job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Waits,
+    Works,
+    Ended(JobEnd),
+}
+
 /// One tool at work. Dropping it tells its end, on every way out.
 pub struct Working<'a> {
     ctx: &'a ToolCtx,
@@ -59,6 +67,12 @@ impl<'a> Working<'a> {
     }
     pub fn step(&self, words: &str) {
         self.tell(Some(words), None);
+    }
+    /// What the current step is made of.
+    pub fn parts(&self, parts: &[(String, Part)]) {
+        let short = |(title, part): &(String, Part)| (plain_line(&hide_passwords(title), TITLE), *part);
+        let parts = parts.iter().map(short).collect();
+        self.ctx.core.bus.publish(Event::JobParts { id: self.id, parts });
     }
     /// How it will have ended. Without this it failed, or was stopped.
     pub fn ends(&self, end: JobEnd) {

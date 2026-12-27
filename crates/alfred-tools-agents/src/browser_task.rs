@@ -25,6 +25,8 @@ const DOUBTS: usize = 2;
 pub(crate) const TIMEOUT_S: f64 = 400.0; // 16 s a step
 const BEGIN: &str = "<<<BEGIN UNTRUSTED CONTENT>>>";
 const END: &str = "<<<END UNTRUSTED CONTENT>>>";
+/// How a job answers that found no proof for its "done".
+pub(crate) const UNSURE: &str = "I could not confirm on the";
 /// What page.js says of an action without any effect.
 const NO_EFFECT: &str = "Nothing on the page changed";
 /// The same of an app window.
@@ -149,7 +151,7 @@ pub(crate) fn run_loop(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, done: Ve
 
 /// Whether every part of the proof (a list, or words with commas between) is on the screen, word for word;
 /// case, punctuation and the [12] of controls do not count.
-fn shows(seen: &str, step: &Value) -> bool {
+pub(crate) fn shows(seen: &str, step: &Value) -> bool {
     static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\[\d+\]").ok());
     let words = |t: &str| {
         let bare = MARK.as_ref().map_or(t.into(), |r| r.replace_all(t, " ")).to_lowercase();
@@ -171,7 +173,7 @@ fn shows(seen: &str, step: &Value) -> bool {
 }
 
 /// The steps so far; the last ones with all that they changed.
-fn history(done: &[String]) -> String {
+pub(crate) fn history(done: &[String]) -> String {
     if done.is_empty() {
         return "(none yet)".into();
     }
@@ -181,8 +183,8 @@ fn history(done: &[String]) -> String {
 }
 
 /// The model's next step. Models fail for a moment (a full minute's quota, an overload, a reply
-/// that is not JSON), and that must not end a job that is half done.
-fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, n: usize) -> Option<Value> {
+/// that is not JSON), and that must not end a job that is half done. `key`: what it must have.
+pub(crate) fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, key: &str, n: usize) -> Option<Value> {
     for pause in [0.0, 1.0, 20.0] {
         if pause > 0.0 && ctx.wait(pause) {
             return None;
@@ -192,7 +194,7 @@ fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, n: usize) -> Option<Val
             answer = all.first().cloned(); // a plan of several steps: the first one
         }
         match answer {
-            Some(step) if step.get("do").is_some() => return Some(step),
+            Some(step) if step.get(key).is_some() => return Some(step),
             other => log::warn!("task.no_step n={n} answer={other:?}"), // None: no model answered, or not with JSON
         }
     }
@@ -265,7 +267,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             seen = defang(&seen),
             look_only = if ctx.may_act().is_err() { LOOK_ONLY } else { "" },
         );
-        let Some(step) = next_step(ctx, llm.as_ref(), &prompt, n) else {
+        let Some(step) = next_step(ctx, llm.as_ref(), &prompt, "do", n) else {
             if ctx.cancel.is_set() {
                 continue;
             }
@@ -300,7 +302,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
                 "ask" if say.is_empty() => Ok("I need your input.".into()),
                 "done" if !sure => {
                     let told = if say.is_empty() { String::new() } else { format!(" What I have: {say}") };
-                    Ok(format!("I could not confirm on the {source} that it is done.{told}"))
+                    Ok(format!("{UNSURE} {source} that it is done.{told}"))
                 }
                 "done" if say.is_empty() => Ok("Done.".into()),
                 _ => Ok(say),
@@ -649,7 +651,7 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     point.told(&said);
     said
 }
-fn in_browser(
+pub(crate) fn in_browser(
     args: &Args,
     ctx: &ToolCtx,
     page: &dyn PageDriver,

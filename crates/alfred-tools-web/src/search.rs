@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use alfred_core::net::Req;
 use alfred_core::services::{Ask, Llm, NewsItem, Search};
 use alfred_core::text::squeeze;
-use alfred_core::{Core, Res, Services, Value, json};
+use alfred_core::{Core, Res, Services, Value, bail, json};
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
@@ -15,6 +15,7 @@ pub(crate) const CACHE_S: f64 = 900.0;
 const DDG_BOUND_S: f64 = 6.0;
 const GROUND_BOUND_S: f64 = 20.0;
 const PAGE_MAX: usize = 2_000_000;
+const PAGE_BOUND_S: f64 = 10.0;
 // DuckDuckGo serves its plain page only to something that looks like a browser.
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -104,6 +105,38 @@ impl Search for WebSearch {
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>> {
         Ok(news::headlines(self, &squeeze(query), max_results))
     }
+
+    fn page(&self, url: &str) -> Res<String> {
+        // shortcut: a public name that leads to a private address gets through, resolve it first if pages
+        // from there ever matter
+        let public =
+            Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https")).is_some_and(|u| {
+                let local = [".local", ".localhost", ".internal", ".lan", ".arpa"];
+                let name = u.domain().map(|d| d.trim_end_matches('.').to_lowercase());
+                name.is_some_and(|d| d.contains('.') && !local.iter().any(|l| d.ends_with(l)))
+            });
+        if !public {
+            bail!("I only read public web pages.");
+        }
+        let req = Req::get(url).header("user-agent", BROWSER_UA).timeout(PAGE_BOUND_S).max_bytes(PAGE_MAX);
+        let text = page_text(&self.core.net.text(&req)?);
+        if text.is_empty() {
+            bail!("That page has no text without a browser.");
+        }
+        Ok(text)
+    }
+}
+
+/// What a page says, without its scripts.
+fn page_text(page: &str) -> String {
+    let doc = Html::parse_document(page);
+    let hidden = |name: &str| matches!(name, "script" | "style" | "noscript" | "template" | "head");
+    let said = doc.tree.root().descendants().filter_map(|node| {
+        let text = node.value().as_text()?;
+        let shows = !node.ancestors().any(|a| a.value().as_element().is_some_and(|e| hidden(e.name())));
+        shows.then_some(&**text)
+    });
+    squeeze(&said.collect::<Vec<_>>().join(" "))
 }
 
 pub(crate) fn host(url: &str) -> String {
@@ -204,6 +237,19 @@ mod tests {
         assert_eq!(s.web("mars", "search").unwrap(), "");
         bed.net.on_text("duckduckgo", PAGE);
         assert!(s.web("mars", "search").unwrap().starts_with("Mars:"));
+    }
+
+    #[test]
+    fn a_public_page_is_read_without_its_scripts() {
+        let (bed, s) = bed();
+        let page = "<title>T</title><style>p{}</style><p>Opens at <b>9</b></p><script>steal()</script>";
+        bed.net.on_text("museum.test", page);
+        assert_eq!(s.page("https://museum.test/hours").unwrap(), "Opens at 9");
+        for own in
+            ["http://127.0.0.1/", "http://localhost/", "http://router.local/", "http://[::1]/", "file:///etc"]
+        {
+            assert_eq!(s.page(own).unwrap_err().say, "I only read public web pages.", "{own}");
+        }
     }
 
     #[test]

@@ -81,8 +81,8 @@ show the intended results; port the cases that still mean something.
     JavaScript are encoded with `serde_json::to_string`.
 15. Log with the `log` macros: `log::info!("tool.done name={name} ms={ms}")`. No `println!`. Never
     log prompt text, message bodies, addresses or secrets. Two exceptions, both owner-only files:
-    the conversation goes to chat.log through `logging::chat`, and browser_task and app_task trace
-    their goal, steps and page addresses in alfred.log (with ALFRED_DEBUG=1 or --browser-task also
+    the conversation goes to chat.log through `logging::chat`, and browser_task, app_task and delegate_task
+    trace their goal, steps and page addresses in alfred.log (with ALFRED_DEBUG=1 or --browser-task also
     the text the model saw). Neither may hold a password field's text.
 16. OS code sits behind `#[cfg(target_os = "...")]`; the other branch compiles and answers
     `AlfredError::unsupported()`. Never `compile_error!`. alfred-platform-mac and alfred-mac-drivers
@@ -922,6 +922,8 @@ events! {
     /// A tool is at work. title and step: what it is for and what it does now, only for a job of many
     /// steps, which StopJob can cancel. end: it is over, and how; step is then what it answered.
     Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
+    /// The parts of what a job does now, all of them each time one of them changes.
+    JobParts { id: u64, parts: Vec<(String, crate::job::Part)> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)
@@ -1036,6 +1038,9 @@ impl Meter {
 
 `Registry::call` tells of every tool; `browser_task` and `app_task` also tell their steps, through
 `Pointing::job`. A tick means that the tool gave no error, not that its answer is a good one.
+`delegate_task` has the one panel for all its sub-agents and tells their state with `Working::parts`; a
+sub-agent gets its tools from `services.tools`, a brain that counts (`Services::with_llm`) and a cancel
+flag of the tree, and never `delegate_task`.
 Stop is `Cancel::stop`: unlike a call the server takes back, a job that ends after its timeout is still
 reported.
 
@@ -2485,6 +2490,8 @@ pub trait Search: Send + Sync {
     /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
     fn web(&self, query: &str, mode: &str) -> Res<String>;
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
+    /// The words of a public web page.
+    fn page(&self, url: &str) -> Res<String> { /* see the source */ }
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MailItem {
@@ -2645,6 +2652,8 @@ bag! {
     link: dyn crate::link::LinkFactory = "The live link",
     prompt: dyn PromptBuilder = "The system prompt",
     devices: dyn crate::audio::AudioDevices = "The device list",
+    // All tools, for a tool that uses others. Filled when the registry is complete.
+    tools: crate::tool::Registry = "The tool list",
 }
 impl Services {
     /// A concrete service for tools of the same crate (e.g. Spotify, FocusSessions). Never used

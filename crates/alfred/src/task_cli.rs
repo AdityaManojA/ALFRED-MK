@@ -1,4 +1,4 @@
-//! `alfred --browser-task` and `alfred --point`: one job from the shell, with the real services.
+//! `alfred --browser-task`, `alfred --delegate` and `alfred --point`: one job from the shell, with the real services.
 use std::sync::Arc;
 
 use alfred_core::bus::{Event, EventKind};
@@ -26,13 +26,29 @@ pub fn parse(args: &[&str]) -> Option<(Map<String, Value>, Option<u64>)> {
     Some((job, window))
 }
 
-/// Runs the job on this thread. The trace goes to stderr as well as to the log.
-pub fn run(boot: Boot, job: Map<String, Value>) -> String {
-    let core = &boot.core;
-    let config = core.config.clone();
-    if let Err(e) = logging::setup(&core.paths, Arc::new(move || config.secret_values()), true) {
+/// The trace goes to stderr as well as to the log.
+fn trace(boot: &Boot) {
+    let config = boot.core.config.clone();
+    if let Err(e) = logging::setup(&boot.core.paths, Arc::new(move || config.secret_values()), true) {
         log::warn!("no trace on stderr: {e}");
     }
+}
+/// One delegate_task, or only its plan. No window is open, so what needs a Yes is refused.
+pub fn delegate(boot: Boot, goal: &str, plan_only: bool) -> Res<String> {
+    trace(&boot);
+    let ctx = ctx(&boot);
+    if plan_only {
+        return alfred_tools_agents::plan_text(&ctx, goal);
+    }
+    let tools = Arc::new(boot.registry);
+    ctx.services.tools.set(tools.clone());
+    let said = tools.call("delegate_task", json!({"goal": goal}), &ctx, ctx.core.tunables.result_cap_chars);
+    if said.failed { Err(alfred_core::AlfredError::user(said.text)) } else { Ok(said.text) }
+}
+/// Runs the job on this thread.
+pub fn run(boot: Boot, job: Map<String, Value>) -> String {
+    trace(&boot);
+    let core = &boot.core;
     boot.registry.call("browser_task", Value::Object(job), &ctx(&boot), core.tunables.result_cap_chars).text
 }
 fn ctx(boot: &Boot) -> ToolCtx {

@@ -1,7 +1,7 @@
 //! The orb beside the pointer, its bubble and the pills of tools at work. Pure. It is drawn in points
 //! from the middle of the orb, so the picture stays the same while only its panel moves.
 use alfred_core::bus::{Event, Role, State};
-use alfred_core::job::JobEnd;
+use alfred_core::job::{JobEnd, Part};
 use alfred_ui_kit::theme;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
@@ -59,6 +59,7 @@ pub(super) fn doing(tool: &str) -> Option<(String, String)> {
         "show_on_screen" | "go_to_sleep" | "shutdown_alfred" | "clear_chat" | "random_pick" => return None,
         "browser_task" => ("Working in", "the browser"),
         "app_task" => ("Working in", "an app"),
+        "delegate_task" => ("Working on", "several parts"),
         "web_search" => ("Searching", "the web"),
         "screen_process" | "screen_find" => ("Reading", "the screen"),
         "browser_control" => ("Using", "the browser"),
@@ -301,7 +302,7 @@ impl Companion {
             return;
         }
         // Of these the steps tell more than the tool: they know how it ended.
-        let twice = !steps && matches!(name, "browser_task" | "app_task");
+        let twice = !steps && matches!(name, "browser_task" | "app_task" | "delegate_task");
         if twice || self.pills.iter().any(|p| p.id == id) {
             return;
         }
@@ -648,6 +649,18 @@ pub(super) fn sign(ink: &mut Ink, at: Pos2, end: Option<JobEnd>, now: f64) {
         Some(JobEnd::Stopped) => {
             let all: Vec<Cell> = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (i, j))).collect();
             put(&all, theme::PRI_DIM);
+        }
+    }
+}
+/// The sign of one part of a divided job, once the job is `over` too: a dot while it waits.
+pub(super) fn part_sign(ink: &mut Ink, at: Pos2, part: Part, over: bool, now: f64) {
+    match part {
+        Part::Works if !over => sign(ink, at, None, now),
+        Part::Works => sign(ink, at, Some(JobEnd::Stopped), now),
+        Part::Ended(end) => sign(ink, at, Some(end), now),
+        Part::Waits => {
+            let (x, y) = draw::cell(at);
+            ink.cells(vec![(x, y)], LIT, theme::PRI_DIM, false);
         }
     }
 }

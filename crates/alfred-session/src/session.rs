@@ -224,6 +224,7 @@ impl Task {
     ) -> Self {
         let Boot { core, services, platform, confirm, registry, .. } = boot;
         let (registry, t) = (Arc::new(registry), core.tunables.clone());
+        services.tools.set(registry.clone());
         let contexts = Arc::new(ContextFactory {
             core: core.clone(),
             services: services.clone(),

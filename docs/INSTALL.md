@@ -168,8 +168,8 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 
   From the checkout: `cargo run -p alfred -- --check`.
 - **Read the log.** `~/.alfred/logs/alfred.log` holds what Alfred did and what went wrong. Settings
-  whose names contain `key`, `secret`, `token` or `password` are never written to it. For browser_task
-  and app_task it has every step. `~/.alfred/logs/chat.log` has the conversation and the tool calls.
+  whose names contain `key`, `secret`, `token` or `password` are never written to it. For browser_task,
+  app_task and delegate_task it has every step. `~/.alfred/logs/chat.log` has the conversation and the tool calls.
   Only you can read these files; delete them whenever you like.
 - **Try one browser job from the shell.** `alfred --browser-task "GOAL" --tab current` prints every
   step; `alfred --help` lists the options.

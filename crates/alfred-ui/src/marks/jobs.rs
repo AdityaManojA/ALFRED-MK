@@ -1,17 +1,19 @@
 //! The panel of jobs with many steps, at the top right: what each does now, for how long, and Stop. Pure.
 use alfred_core::bus::Event;
-use alfred_core::job::JobEnd;
+use alfred_core::job::{JobEnd, Part};
 use alfred_core::marks::plain_line;
 use alfred_ui_kit::theme;
 use egui::{Pos2, Rect, pos2, vec2};
 
 use super::draw::{self, CELL, Prim};
-use super::orb::{plate, sign};
+use super::orb::{part_sign, plate, sign};
 use super::scene::{FADE_S, Ink, Scene, part};
 use super::sheets::Measure;
 
 const WIDE: f32 = 300.0;
 const ROW: f32 = 60.0;
+/// One part of a divided job, under its row.
+const PART: f32 = 18.0;
 /// Above several rows: how many still work.
 const HEAD: f32 = 24.0;
 /// A finished job stays this long, and longer when it has something to open.
@@ -28,6 +30,7 @@ struct Row {
     title: String,
     /// What it does now; at the end what it answered.
     step: String,
+    parts: Vec<(String, Part)>,
     born: f64,
     end: Option<(JobEnd, f64)>,
     /// When Stop was pressed for the first time.
@@ -42,6 +45,9 @@ impl Row {
     fn hold(&self) -> f64 {
         if self.opens() { OPEN_S } else { HOLD_S }
     }
+    fn tall(&self) -> f32 {
+        ROW + if self.parts.is_empty() { 0.0 } else { self.parts.len() as f32 * PART + 9.0 }
+    }
     fn button(&self, row: Rect, now: f64) -> Option<(Rect, &'static str)> {
         let word = match self.end {
             Some(_) if self.opens() => "Open",
@@ -50,7 +56,8 @@ impl Row {
             None => "Stop",
             Some(_) => return None,
         };
-        let button = Rect::from_min_max(row.max - vec2(63.0, 30.0), row.max - vec2(9.0, 6.0));
+        let end = pos2(row.max.x, row.min.y + ROW - CELL);
+        let button = Rect::from_min_max(end - vec2(63.0, 30.0), end - vec2(9.0, 6.0));
         Some((draw::snap(button), word))
     }
 }
@@ -63,6 +70,9 @@ pub(crate) struct Jobs {
 }
 impl Jobs {
     pub(crate) fn event(&mut self, event: &Event, now: f64) {
+        if let Event::JobParts { id, parts } = event {
+            self.rows.iter_mut().filter(|r| r.id == *id).for_each(|r| r.parts.clone_from(parts));
+        }
         let Event::Job { id, name, title, step, end } = event else { return };
         if let Some(row) = self.rows.iter_mut().find(|r| r.id == *id) {
             if let Some(step) = step {
@@ -72,10 +82,24 @@ impl Jobs {
                 (row.step, row.end) = (step.clone().unwrap_or_default(), Some((*end, now)));
             }
         } else if let (Some(step), None) = (step, end) {
-            let kind = if name == "app_task" { "App job" } else { "Browser job" };
+            let kind = match name.as_str() {
+                "app_task" => "App job",
+                "delegate_task" => "Task",
+                _ => "Browser job",
+            };
             let title = if title.is_empty() { kind.into() } else { title.clone() };
             let (step, pressed) = (step.clone(), f64::NEG_INFINITY);
-            self.rows.push(Row { id: *id, title, step, born: now, end: None, pressed, stopping: false });
+            let parts = vec![];
+            self.rows.push(Row {
+                id: *id,
+                title,
+                step,
+                parts,
+                born: now,
+                end: None,
+                pressed,
+                stopping: false,
+            });
         }
     }
     /// Drops what is over; seconds until the picture changes, None while there is none.
@@ -94,7 +118,7 @@ impl Jobs {
     }
     /// None while there is no job. On the other side when something there is pointed at.
     pub(crate) fn place(&self, screen: Rect, pointed: &[Rect]) -> Option<Rect> {
-        let size = vec2(WIDE, self.head() + self.rows.len() as f32 * ROW);
+        let size = vec2(WIDE, self.head() + self.rows.iter().map(Row::tall).sum::<f32>());
         let at = |x: f32| draw::inside(size, pos2(x, screen.min.y + 42.0), screen);
         let right = at(screen.max.x - 12.0 - WIDE);
         let left = at(screen.min.x + 12.0);
@@ -123,7 +147,9 @@ impl Jobs {
         if self.rows.len() > 1 { HEAD } else { 0.0 }
     }
     fn row(&self, at: Rect, i: usize) -> Rect {
-        Rect::from_min_size(at.min + vec2(0.0, self.head() + i as f32 * ROW), vec2(at.width(), ROW - CELL))
+        let above: f32 = self.rows[..i].iter().map(Row::tall).sum();
+        let size = vec2(at.width(), self.rows[i].tall() - CELL);
+        Rect::from_min_size(at.min + vec2(0.0, self.head() + above), size)
     }
     /// A click at `p` on the panel at `at`: what to tell the others.
     pub(crate) fn press(&mut self, at: Rect, p: Pos2, now: f64) -> Option<Event> {
@@ -191,12 +217,19 @@ impl Jobs {
             };
             let button = row.button(r, now);
             let end = button.map_or(r.max.x - 15.0, |b| b.0.min.x - 9.0);
-            let room = Rect::from_min_max(r.min + vec2(15.0, 32.0), pos2(end, r.max.y - 6.0));
+            let room = Rect::from_min_max(r.min + vec2(15.0, 32.0), pos2(end, r.min.y + ROW - CELL - 6.0));
             line(&mut ink, room, step, colour, false);
             if let Some((b, word)) = button {
                 ink.slab(b, ink.left, true);
                 let at = b.center() - vec2(measure(word, 12.0, true) / 2.0, 7.5);
                 ink.text(at, word.into(), 12.0, theme::DARK, true);
+            }
+            for (n, (title, part)) in row.parts.iter().enumerate() {
+                let top = r.min.y + ROW - CELL + n as f32 * PART;
+                let turn = if self.still { 0.0 } else { now };
+                part_sign(&mut ink, pos2(r.min.x + 21.0, top + 7.0), *part, row.end.is_some(), turn);
+                let room = Rect::from_min_max(pos2(r.min.x + 36.0, top), pos2(r.max.x - 15.0, top + PART));
+                line(&mut ink, room, title, theme::TEXT, false);
             }
         }
         ink.out

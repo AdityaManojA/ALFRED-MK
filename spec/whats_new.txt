@@ -15,3 +15,4 @@
 - Permissions page: what macOS allows, with a repair button for each.
 - Alfred points at things on your screen and works in tabs that are already open.
 - Alfred is written in Rust now: one program, no Python.
+- Tasks with several parts: Alfred makes a plan, hands the parts to helpers, checks each goal and only then goes on. The panel shows how far it is.

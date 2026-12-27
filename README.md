@@ -41,7 +41,7 @@ window; it keeps the tools and the files of the Python versions.
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
   it to the menu bar icon.
-- **Tools.** 86 tools, grouped as in the architecture document:
+- **Tools.** 87 tools, grouped as in the architecture document:
 
 | Group | Tools |
 |---|---|
@@ -58,7 +58,7 @@ window; it keeps the tools and the files of the Python versions.
 | Communication | `gmail_manager`, `send_message`, `meeting_notes` |
 | Files | `file_controller`, `search_documents`, `storage_report`, `desktop_control`, `file_processor` |
 | Computer | `computer_settings`, `computer_control`, `window_manager`, `open_app` |
-| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen`, `skills` |
+| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen`, `skills`, `delegate_task` |
 | System and clipboard | `system_status`, `system_monitor`, `process_manager`, `update_app_icon`, `game_updater`, `clipboard_manager`, `clipboard_history`, `protocol_engine` |
 
 Ask in your own words; the names above are what the model calls. Some tools exist only where
@@ -73,6 +73,11 @@ native-app driver are macOS only.
   A black capsule at the notch (under the menu bar where there is none) shows whether he listens,
   thinks, speaks or works. Point at it for the current job, Stop, the microphone and the window.
   Settings > "Capsule at the notch" turns it off.
+- **Tasks with several parts.** Give Alfred a task that has separate parts ("compare three laptops, pick
+  one and write me a note about it"). He makes a plan of goals, hands the work of each goal to helpers,
+  checks it, and only then goes on to the next goal. The panel shows the goal, its parts and Stop. At
+  most two helpers work at once, and only one at a time uses the browser, an app or changes files.
+  `alfred --delegate "..." --plan-only` prints a plan without doing anything.
   Cards (diagrams, charts, timelines, checklists, sources) can be moved, resized, pinned and saved as a
   picture to `~/Pictures/Alfred`.
 - **Shortcuts** (Settings > Keys; they work while another app is in front). *Draw on the screen

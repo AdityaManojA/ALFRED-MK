@@ -1246,5 +1246,16 @@
     "behavior": null,
     "scheduling": null,
     "description": "How-to notes in the user's skills folder: list them, load one to follow it, or save how a job was done after a Yes on screen."
+  },
+  "delegate_task": {
+    "params": {
+      "goal": "STRING"
+    },
+    "required": [
+      "goal"
+    ],
+    "behavior": "NON_BLOCKING",
+    "scheduling": null,
+    "description": "Divides one big task into parts, gives them to helpers and works through them in order, in the background, with a check after each. For a task with several separate parts that build on each other ('compare three laptops, pick one and write me a note about it', 'research X, then make a plan'). Not for one step or one site or app: use that tool directly."
   }
 }

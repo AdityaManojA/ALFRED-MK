@@ -146,6 +146,8 @@ events! {
     /// A tool is at work. title and step: what it is for and what it does now, only for a job of many
     /// steps, which StopJob can cancel. end: it is over, and how; step is then what it answered.
     Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
+    /// The parts of what a job does now, all of them each time one of them changes.
+    JobParts { id: u64, parts: Vec<(String, crate::job::Part)> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)

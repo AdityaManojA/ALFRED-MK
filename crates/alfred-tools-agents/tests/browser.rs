@@ -60,6 +60,7 @@ fn install_registers_every_tool_with_its_legacy_schema() {
             "browser_control",
             "browser_task",
             "code_helper",
+            "delegate_task",
             "dev_agent",
             "show_on_screen",
             "skills"

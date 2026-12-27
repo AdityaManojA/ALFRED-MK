@@ -146,6 +146,7 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
 
 #[cfg(test)]
 mod tests {
+    use alfred_core::job::Part;
     use objc2::AnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext};
     use objc2_core_graphics::CGContext;
@@ -207,6 +208,9 @@ mod tests {
             step: Some("Clicking Download".into()),
             end: None,
         };
+        let parts =
+            [("Find the prices of all three", Part::Ended(JobEnd::Done)), ("Read reviews", Part::Works)];
+        let parts = Event::JobParts { id: 1, parts: parts.map(|(t, p)| (t.to_owned(), p)).to_vec() };
         let reply = Event::Transcript {
             role: Role::Alfred,
             text: "The invoice is in the side panel, under Billing. Open the last month and press Download."
@@ -224,6 +228,7 @@ mod tests {
                 ("working", false, vec![job.clone()]),
                 ("reply", false, vec![state(State::Idle), reply.clone()]),
                 ("open-job", true, vec![state(State::Thinking), job.clone()]),
+                ("open-parts", true, vec![state(State::Idle), job.clone(), parts.clone()]),
                 ("open-reply", true, vec![state(State::Speaking), reply.clone()]),
             ] {
                 let mut c = Capsule::new();
