@@ -88,7 +88,15 @@ fn another_song_than_the_one_asked_for_is_told() {
         "Asked for theme song from Obsession; the closest was Derezzed by Daft Punk, which is playing now.";
     assert_eq!((out.text.as_str(), out.silent, out.quiet_s), (want, false, 15.0));
     assert!(play("the song Derezzed by DAFT punk").silent && !play("Derezzed remix").silent);
-    assert!(super::holds("Don't Stop Me Now by Queen", "dont stop me now"));
+    for (found, asked) in [
+        ("Don't Stop Me Now by Queen", "dont stop me now"),
+        ("Halo by Beyoncé", "Halo Beyonce"),
+        ("Bohemian Rhapsody by Queen", "songs by Queen"),
+        ("Discovery by Daft Punk", "Daft Punk Discovery album"),
+        ("Jazz Classics", "jazz playlist"),
+    ] {
+        assert!(super::holds(found, asked), "{asked}");
+    }
 }
 
 #[test]

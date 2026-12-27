@@ -39,6 +39,8 @@ pub struct FakePage {
     pub place: Mutex<Option<Spot>>,
     /// What `bits` reads; `place` finds each where it is.
     pub bits: Mutex<Vec<Bit>>,
+    /// The page has a clock: no two looks at it are alike.
+    pub clock: Mutex<bool>,
     /// So many of several bits are out of view.
     pub hidden: Mutex<usize>,
 }
@@ -80,7 +82,10 @@ impl PageDriver for FakePage {
     }
     fn snapshot(&self, _: &str) -> Res<PageSnap> {
         self.log.did("snapshot", String::new())?;
-        let text = self.text.lock().clone();
+        let mut text = self.text.lock().clone();
+        if *self.clock.lock() {
+            text += &format!(" {} seconds", self.log.calls().len());
+        }
         Ok(PageSnap {
             url: "https://a.test/".into(),
             title: "A".into(),

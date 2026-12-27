@@ -358,8 +358,15 @@ fn front(ctx: &ToolCtx, named: &str) -> Res<String> {
 }
 
 fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
-    let action = args.choice("action", &["point", "card", "clear"], "point");
-    let action = action.unwrap_or_else(|_| "point".into()); // "mark", "show", "highlight"
+    let action = args.choice("action", &["point", "card", "clear"], "point").or_else(|e| {
+        let meant = match args.str("action").to_lowercase().replace([' ', '-'], "_").as_str() {
+            "mark" | "show" | "highlight" => "point",
+            "hide" | "remove" | "dismiss" | "clear_all" => "clear",
+            "show_card" => "card",
+            _ => return Err(e),
+        };
+        Ok(meant.to_owned())
+    })?;
     if action == "clear" {
         marks::clear(ctx, "");
         return Ok("The screen is clear.".into());

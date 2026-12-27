@@ -1,5 +1,5 @@
 //! weather_report, air_quality.
-use alfred_core::geo::{best_place, local_zone, split_city};
+use alfred_core::geo::{best_place, split_city, whose};
 use alfred_core::net::Req;
 use alfred_core::tool::{Args, Tool, ToolCtx, string};
 use alfred_core::{Registry, Res, bail};
@@ -27,7 +27,10 @@ pub fn register(reg: &mut Registry) {
              the air', 'when is sunset', 'do I need an umbrella or sunscreen'.",
             air_quality,
         )
-        .param("city", string("The user's own city when none is named."))
+        .param(
+            "city",
+            string("City with its country: 'Valencia, Spain'. The user's own city when none is named."),
+        )
         .required(&["city"]),
     );
 }
@@ -52,31 +55,26 @@ fn meteo(ctx: &ToolCtx, host: &str, path: &str, params: &[(&str, String)]) -> Re
     Ok(data)
 }
 
-/// The city named, else the configured one, else the one in memory.
-fn city(a: &Args, ctx: &ToolCtx) -> Res<String> {
+/// The city named, else the configured one, else the one in memory; and the zone for best_place.
+fn city(a: &Args, ctx: &ToolCtx) -> Res<(String, String)> {
     let named = a.str("city");
-    if !HERE.contains(&named.to_lowercase().as_str()) {
-        return Ok(named);
+    let named = if HERE.contains(&named.to_lowercase().as_str()) { "" } else { &named };
+    let memory = || ctx.services.memory.get()?.get("identity", "city");
+    let saved = ["city", "default_city"].into_iter().map(|key| ctx.core.config.str(key));
+    let saved = saved.into_iter().find(|c| !c.is_empty()).or_else(memory).unwrap_or_default();
+    let (city, zone) = whose(named, saved.trim());
+    if city.is_empty() {
+        bail!("For which city?");
     }
-    for key in ["city", "default_city"] {
-        let value = ctx.core.config.str(key);
-        if !value.is_empty() {
-            return Ok(value);
-        }
-    }
-    let memory = ctx.services.memory.get();
-    match memory.and_then(|m| m.get("identity", "city")).map(|c| c.trim().to_owned()) {
-        Some(c) if !c.is_empty() => Ok(c),
-        _ => bail!("For which city?"),
-    }
+    Ok((city, zone))
 }
 
 /// (coordinates for the forecast calls, "Name, Country")
-fn locate(ctx: &ToolCtx, city: &str) -> Res<([(&'static str, String); 3], String)> {
+fn locate(ctx: &ToolCtx, (city, zone): &(String, String)) -> Res<([(&'static str, String); 3], String)> {
     let (name, region) = split_city(city);
     let params = [("name", name.to_owned()), ("count", "10".to_owned())];
     let found = meteo(ctx, "geocoding-api", "search", &params)?;
-    let Some(hit) = best_place(&found, region, &local_zone()) else {
+    let Some(hit) = best_place(&found, region, zone) else {
         bail!("I could not find '{city}'.");
     };
     let (Some(lat), Some(lon)) = (hit["latitude"].as_f64(), hit["longitude"].as_f64()) else {

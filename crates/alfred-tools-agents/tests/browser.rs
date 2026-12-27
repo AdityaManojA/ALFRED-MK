@@ -390,12 +390,32 @@ fn a_step_that_always_ends_the_same_is_stopped() {
     if !MAC {
         return;
     }
+    let (open, fill) =
+        (json!({"do": "click", "ref": 5}), json!({"do": "type", "ref": 5, "text": "Option 2"}));
+    for (clock, steps, looks) in
+        [(false, vec![fill.clone()], 6), (true, vec![fill.clone()], 6), (true, vec![open, fill], 9)]
+    {
+        let (bed, page, _) = bed();
+        *page.clock.lock() = clock;
+        replies(&bed, &steps.iter().cycle().take(20).cloned().collect::<Vec<_>>());
+        let said = task(&bed, "x");
+        assert!(said.starts_with("I got stuck"), "{said}");
+        assert_eq!(page.log.calls().iter().filter(|c| c.starts_with("type_text")).count(), 3);
+        assert_eq!(asked(&bed).len(), looks);
+    }
+}
+
+#[test]
+fn going_back_to_a_list_between_its_entries_is_no_circle() {
+    if !MAC {
+        return;
+    }
     let (bed, page, _) = bed();
-    replies(&bed, &vec![json!({"do": "type", "ref": 5, "text": "Option 2"}); 10]);
-    let said = task(&bed, "x");
-    assert!(said.starts_with("I got stuck"), "{said}");
-    assert_eq!(page.log.calls().iter().filter(|c| c.starts_with("type_text")).count(), 3);
-    assert_eq!(asked(&bed).len(), 6);
+    let list = json!({"do": "goto", "url": "https://a.test/"});
+    let steps = (1..=6).flat_map(|n| [list.clone(), json!({"do": "click", "ref": n})]);
+    replies(&bed, &steps.chain([json!({"do": "done", "say": "All six."})]).collect::<Vec<_>>());
+    assert_eq!(task(&bed, "x"), "All six.");
+    assert_eq!(page.log.calls().iter().filter(|c| c.starts_with("goto")).count(), 6);
 }
 
 #[test]

@@ -202,9 +202,16 @@ fn one_match_is_ringed_with_its_caption() {
     assert_eq!(ax.log.calls(), ["bits Notes|false", "place [0]"]);
     assert_eq!(sent(&bed), ["clear show/", "show/mark ring Format", "show/caption First, open Format."]);
 
-    // made-up words for the action and the look
+    // other words for the action, and a made-up look
     show(&bed, json!({"action": "mark", "target": "format", "style": "flash"}));
     assert_eq!(sent(&bed)[3..], ["clear show/", "show/mark ring Format"]);
+    bed.events.lock().clear();
+    assert_eq!(show(&bed, json!({"action": "remove", "target": "format"})), "The screen is clear.");
+    let card = json!({"action": "show card", "title": "Steps", "lines": ["One"]});
+    assert_eq!(show(&bed, card), "The card is on the screen.");
+    let said = show(&bed, json!({"action": "explode", "target": "format"}));
+    assert_eq!(said, "Unknown action 'explode'. Use one of: point, card, clear.");
+    assert!(!sent(&bed).iter().any(|m| m.contains("ring")));
     bed.events.lock().clear();
 
     ax.spots.lock()[0].via = "File > Export…".into();

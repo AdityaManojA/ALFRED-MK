@@ -7,8 +7,17 @@ pub fn split_city(city: &str) -> (&str, &str) {
     (name.trim(), rest.trim())
 }
 
+/// What to look up, and the time zone for best_place. The user's own city, named or not, is the saved
+/// one and most likely near this computer; any other city they name is the best known of that name.
+pub fn whose(named: &str, saved: &str) -> (String, String) {
+    if named.is_empty() || named.to_lowercase() == split_city(saved).0.to_lowercase() {
+        return (saved.to_owned(), local_zone());
+    }
+    (named.to_owned(), String::new())
+}
+
 /// Of the hits of Open-Meteo's geocoder: the one in the region or country named; when none is named,
-/// one in the time zone of this computer; else the best known.
+/// one in the time zone given; else the best known.
 /// shortcut: a region is matched by its full name or its country's code, not a state abbreviation such
 /// as "TX"; those get the best-known place, keep a table of them if that turns up
 pub fn best_place<'a>(found: &'a Value, region: &str, zone: &str) -> Option<&'a Value> {
@@ -54,5 +63,15 @@ mod tests {
         );
         assert_eq!(split_city(" Paris , Texas "), ("Paris", "Texas"));
         assert_eq!(split_city("Paris"), ("Paris", ""));
+    }
+
+    #[test]
+    fn only_the_users_own_city_is_looked_for_near_this_computer() {
+        let own = |city: &str| (city.to_owned(), local_zone());
+        assert_eq!(whose("", "Valencia, Spain"), own("Valencia, Spain"));
+        assert_eq!(whose("valencia", "Valencia, Spain"), own("Valencia, Spain"));
+        assert_eq!(whose("London", "Toronto"), ("London".into(), String::new()));
+        assert_eq!(whose("Valencia, Venezuela", "Valencia, Spain").1, "");
+        assert_eq!(whose("London", ""), ("London".into(), String::new()));
     }
 }

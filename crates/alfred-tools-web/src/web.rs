@@ -66,9 +66,14 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
     };
     let search = ctx.services.search.need()?;
     // headlines cannot answer these, and the model asks for news all the same
-    let asks =
-        |w: &str| w != "WHO" && ["when", "where", "who", "why", "date"].contains(&w.to_lowercase().as_str());
-    let news = mode == "news" && !query.split_whitespace().any(asks);
+    let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let asks = |(i, w): (usize, &&str)| match w.to_lowercase().as_str() {
+        "when" | "where" | "why" => true,
+        "who" => *w == "who" || i == 0 && *w == "Who", // not the WHO, nor Doctor Who
+        "date" => i == 0 || !words[i - 1].eq_ignore_ascii_case("to"), // not "up to date"
+        _ => false,
+    };
+    let news = mode == "news" && !words.iter().enumerate().any(asks);
     let text = search.web(&asked, if news { "news" } else { "search" })?;
     if text.is_empty() {
         return Ok(format!("I found nothing on the web for {query}."));
@@ -191,12 +196,19 @@ pub(crate) mod tests {
         assert_eq!(asked[3].0, "Compare Pixel 9, iPhone 16 in terms of price. Give specific facts.");
         assert_eq!(asked[4], ("x".into(), "search".into()));
         drop(asked);
-        bed.call("web_search", json!({"query": "When did the bridge fall", "mode": "news"}));
-        bed.call("web_search", json!({"query": "WHO report", "mode": "news"}));
-        assert_eq!(
-            search.asked.lock()[5..].iter().map(|a| a.1.as_str()).collect::<Vec<_>>(),
-            ["search", "news"]
-        );
+        for (query, mode) in [
+            ("When did the bridge fall", "search"),
+            ("bridge collapse, when?", "search"),
+            ("bridge collapse date?", "search"),
+            ("when's the election", "search"),
+            ("Who won the election", "search"),
+            ("WHO report", "news"),
+            ("Doctor Who news", "news"),
+            ("up to date news on Ukraine", "news"),
+        ] {
+            bed.call("web_search", json!({"query": query, "mode": "news"}));
+            assert_eq!(search.asked.lock().last().unwrap().1, mode, "{query}");
+        }
     }
 
     #[test]

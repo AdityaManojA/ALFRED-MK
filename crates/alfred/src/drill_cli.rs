@@ -34,7 +34,6 @@ pub struct Job {
     smoke: bool,
     limit: Option<usize>,
     out: Option<PathBuf>,
-    cases: Option<PathBuf>,
 }
 pub fn parse(args: &[&str]) -> Option<Job> {
     let (mut job, mut args) = (Job::default(), args.iter());
@@ -48,7 +47,6 @@ pub fn parse(args: &[&str]) -> Option<Job> {
             "--only" => job.only = value.split(',').map(|id| id.trim().to_owned()).collect(),
             "--limit" => job.limit = Some(value.parse().ok()?),
             "--out" => job.out = Some(value.into()),
-            "--cases" => job.cases = Some(value.into()),
             _ => return None,
         }
     }
@@ -103,7 +101,7 @@ pub fn run(boot: Boot, job: &Job) -> Res<String> {
         folder().join(format!("results-{}.jsonl", core.clock.now().format("%Y%m%d-%H%M%S")))
     });
     let done = if out.exists() { rows(&out)? } else { vec![] };
-    let mut cases = rows(&job.cases.clone().unwrap_or_else(|| spec.join("cases.jsonl")))?;
+    let mut cases = rows(&spec.join("cases.jsonl"))?;
     cases.retain(|c| job.wants(c) && !done.iter().any(|d| d["id"] == c["id"]));
     cases.truncate(job.limit.unwrap_or(usize::MAX));
 
@@ -267,7 +265,7 @@ mod tests {
         assert!(job.wants(&case("screen-07", true)) && job.wants(&case("browser-02", true)));
         assert!(!job.wants(&case("screen-07", false)) && !job.wants(&case("browser-03", true)));
         assert_eq!(parse(&[]), Some(Job::default()));
-        for bad in [&["--limit"][..], &["--limit", "many"], &["--what", "x"]] {
+        for bad in [&["--limit"][..], &["--limit", "many"], &["--cases", "x"]] {
             assert!(parse(bad).is_none(), "{bad:?}");
         }
     }

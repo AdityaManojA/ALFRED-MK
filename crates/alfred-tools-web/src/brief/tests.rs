@@ -192,6 +192,21 @@ fn flags_and_city_sources() {
 }
 
 #[test]
+fn a_lesser_known_place_is_told_with_its_country() {
+    let bed = bed_at(8);
+    weather_plans(&bed);
+    bed.net.on_json(
+        "geocoding-api.open-meteo.com",
+        json!({"results": [
+            {"name": "London", "country": "United Kingdom", "latitude": 51.5, "longitude": -0.1},
+            {"name": "London", "country": "Canada", "latitude": 43.0, "longitude": -81.2}]}),
+    );
+    let said = |city: &str| bed.call("daily_brief", json!({"city": city}));
+    assert!(said("London").contains("In London it is"));
+    assert!(said("London, Canada").contains("In London, Canada, it is"));
+}
+
+#[test]
 fn empty_or_unconfigured_mail() {
     for (mail, want) in [(FakeMail(0, true), true), (FakeMail(3, false), false)] {
         let bed = bed_at(8);

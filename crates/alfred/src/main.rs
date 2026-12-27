@@ -41,7 +41,6 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
                --only ID,ID         only these; a name without its number (screen) takes the group
                --limit N            at most N cases
                --out FILE           where the results go; cases that are in it already are skipped
-               --cases FILE         other cases
 ";
 
 fn main() {

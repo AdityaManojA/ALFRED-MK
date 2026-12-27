@@ -10,7 +10,7 @@ use crate::browser::{pick, tab_lines, web_url};
 use crate::show::{key_words, ring_on};
 
 const MAX_STEPS: usize = 25;
-/// So many times the same step on the same page with the same result is going round in circles.
+/// So many times the same step, with nothing new from any step in between, is going round in circles.
 const SAME: usize = 3;
 pub(crate) const TIMEOUT_S: f64 = 400.0; // 16 s a step
 const BEGIN: &str = "<<<BEGIN UNTRUSTED CONTENT>>>";
@@ -157,8 +157,9 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
     let mut last = String::new();
     // steps that had no effect, with what was seen then; and how often one of them came again in a row
     let (mut useless, mut stuck) = (vec![], 0);
-    // what the last steps were, what was seen then and what came of them
-    let mut acted: Vec<((Value, String), String)> = vec![];
+    // the steps and what came of them, whatever else moved on the page; and how many of the last ones
+    // only repeated an earlier one (going back to a list between its entries is no circle)
+    let (mut acted, mut old): (Vec<(Value, String)>, usize) = (vec![], 0);
     for n in 1..=MAX_STEPS {
         if ctx.cancel.is_set() {
             let after = if last.is_empty() { String::new() } else { format!(" after {} steps", n - 1) };
@@ -224,13 +225,13 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let mut same = step.clone();
         same.as_object_mut().map(|s| s.remove("note"));
         let tried = (same, seen);
-        let round = acted.len() >= SAME && acted.iter().rev().take(SAME).all(|a| a.0 == tried && a.1 == last);
+        let round = old + 1 >= SAME && acted.iter().filter(|a| a.0 == tried.0).count() >= SAME;
         let result = if round || useless.contains(&tried) {
             stuck += 1;
             if stuck == 3 {
                 return Ok(last_note("I got stuck: I found no other way to go on", &last));
             }
-            Err(user!("not done again: this step had no effect on the same page before. Do something else"))
+            Err(user!("not done again: this step brought nothing new before. Do something else"))
         } else {
             stuck = 0;
             job.act(&verb, &step)
@@ -242,10 +243,14 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
             Err(e) => format!("failed: {e}"), // one bad step must not end the job
         };
+        // the other steps are made to be repeated
+        if stuck == 0 && matches!(verb.as_str(), "click" | "type" | "select" | "goto") {
+            let did = (tried.0.clone(), last.clone());
+            old = if acted.contains(&did) { old + 1 } else { 0 };
+            acted.push(did);
+        }
         if round || no_effect && stuck == 0 && !matches!(verb.as_str(), "key" | "wait") {
             useless.push(tried);
-        } else if matches!(verb.as_str(), "click" | "type" | "select" | "goto") {
-            acted.push((tried, last.clone())); // the other steps are made to be repeated
         }
         done.push(format!("{n}. {} -> {}", head(&step.to_string(), 300), last));
     }

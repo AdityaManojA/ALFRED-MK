@@ -73,12 +73,36 @@ fn title(row: &Row) -> String {
     name.clone()
 }
 
+/// "é" -> 'e'. shortcut: Latin letters only; other scripts must be written alike, use the
+/// unicode-normalization crate if that turns up
+fn bare(c: char) -> char {
+    const LETTERS: [(char, &str); 14] = [
+        ('a', "àáâãäåāăą"),
+        ('c', "çćč"),
+        ('d', "ďđ"),
+        ('e', "èéêëēėęě"),
+        ('g', "ğ"),
+        ('i', "ìíîïīįı"),
+        ('l', "ł"),
+        ('n', "ñńň"),
+        ('o', "òóôõöøōő"),
+        ('r', "ř"),
+        ('s', "śşšș"),
+        ('t', "ťțţ"),
+        ('u', "ùúûüūůű"),
+        ('y', "ýÿ"),
+    ];
+    LETTERS.iter().find(|(_, all)| all.contains(c)).map_or(c, |(plain, _)| *plain)
+}
+
 /// Whether every word asked for is in what was found.
 fn holds(found: &str, asked: &str) -> bool {
-    const SMALL: [&str; 12] =
-        ["a", "an", "and", "by", "from", "in", "music", "of", "on", "some", "song", "the"];
+    const SMALL: [&str; 20] = [
+        "a", "an", "and", "by", "from", "in", "music", "of", "on", "some", "song", "the", "album", "albums",
+        "play", "playlist", "songs", "track", "tracks", "artist",
+    ];
     let words = |t: &str| -> Vec<String> {
-        let low = t.to_lowercase().replace(['\'', '’'], "");
+        let low: String = t.to_lowercase().replace(['\'', '’'], "").chars().map(bare).collect();
         low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
     };
     let found = words(found);

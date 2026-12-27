@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use alfred_core::geo::{best_place, local_zone, split_city};
+use alfred_core::geo::{best_place, split_city, whose};
 use alfred_core::net::Req;
 use alfred_core::store::JsonExt;
 use alfred_core::text::{commas, parse_date};
@@ -161,21 +161,18 @@ fn greeting(ctx: &ToolCtx, now: NaiveDateTime) -> String {
     format!("{part}{name}. It is {}", day_name(now.date()))
 }
 
-fn city(args: &Args, ctx: &ToolCtx) -> String {
+/// The city, and the zone for best_place.
+fn city(args: &Args, ctx: &ToolCtx) -> (String, String) {
     let memory = || {
         let m = ctx.services.memory.get()?;
         m.get("identity", "city").filter(|c| !c.is_empty()).or_else(|| m.get("identity", "location"))
     };
-    [args.str("city"), ctx.core.config.str("city"), ctx.core.config.str("default_city")]
-        .into_iter()
-        .find(|c| !c.is_empty())
-        .or_else(memory)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
+    let saved = [ctx.core.config.str("city"), ctx.core.config.str("default_city")];
+    let saved = saved.into_iter().find(|c| !c.is_empty()).or_else(memory).unwrap_or_default();
+    whose(&args.str("city"), saved.trim())
 }
 
-fn weather(ctx: &ToolCtx, city: &str) -> Res<String> {
+fn weather(ctx: &ToolCtx, city: &str, zone: &str) -> Res<String> {
     let key = format!("brief_weather:city={}", city.to_lowercase());
     if let Some(Value::String(hit)) = ctx.core.cache.get(&key) {
         return Ok(hit);
@@ -184,7 +181,7 @@ fn weather(ctx: &ToolCtx, city: &str) -> Res<String> {
     let req =
         Req::get("https://geocoding-api.open-meteo.com/v1/search").query("name", name).query("count", 10);
     let found = ctx.core.net.json(&req.timeout(4.0))?;
-    let Some(place) = best_place(&found, region, &local_zone()) else { return Ok(String::new()) };
+    let Some(place) = best_place(&found, region, zone) else { return Ok(String::new()) };
     let req = Req::get("https://api.open-meteo.com/v1/forecast")
         .query("latitude", &place["latitude"])
         .query("longitude", &place["longitude"])
@@ -203,7 +200,11 @@ fn weather(ctx: &ToolCtx, city: &str) -> Res<String> {
         return Ok(String::new());
     };
     let sky = SKY.iter().find(|(c, _)| code as i64 <= *c).map_or("unsettled", |(_, w)| w);
-    let name = if place.s("name").is_empty() { city } else { place.s("name") };
+    let mut name = if place.s("name").is_empty() { city } else { place.s("name") }.to_owned();
+    // not the place most people mean: he must be able to hear which one it is
+    if *place != found["results"][0] && !place.s("country").is_empty() {
+        name += &format!(", {},", place.s("country"));
+    }
     let round = |x: f64| x.round_ties_even() as i64;
     let mut text = format!(
         "In {name} it is {} degrees and {sky}, with a high of {} and a low of {}",
@@ -322,14 +323,14 @@ fn gather(jobs: Vec<Section>, workers: &dyn Workers, bound_s: f64) -> Vec<String
 fn daily_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let now = ctx.core.clock.now();
     let today = now.date();
-    let city = if args.bool("include_weather", true) { city(args, ctx) } else { String::new() };
+    let (city, zone) = if args.bool("include_weather", true) { city(args, ctx) } else { Default::default() };
     let mut jobs: Vec<Section> = vec![];
     let mut add = |name, job: Read| {
         let ctx = ctx.clone();
         jobs.push((name, Box::new(move || job(&ctx))));
     };
     if !city.is_empty() {
-        add("weather", Box::new(move |c| weather(c, &city)));
+        add("weather", Box::new(move |c| weather(c, &city, &zone)));
     }
     if args.bool("include_email", true) {
         add("mail", Box::new(mail));
