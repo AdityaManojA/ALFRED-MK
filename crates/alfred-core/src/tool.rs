@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::boot::Core;
 use crate::bus::{Event, Level};
 use crate::confirm::Confirm;
+use crate::job::{JobEnd, Working};
 use crate::platform::{Perm, Platform};
 use crate::services::{Prompt, Services};
 use crate::{AlfredError, ErrorKind, Res, bail};
@@ -423,7 +424,13 @@ impl Registry {
         if !missing.is_empty() {
             return format!("Missing: {}.", missing.join(", ")).into();
         }
-        let mut out = match catch_unwind(AssertUnwindSafe(|| (tool.f)(&args, ctx))) {
+        let job = Working::tool(ctx, name);
+        let ran = catch_unwind(AssertUnwindSafe(|| (tool.f)(&args, ctx)));
+        if matches!(ran, Ok(Ok(_))) {
+            job.ends(JobEnd::Done);
+        }
+        drop(job);
+        let mut out = match ran {
             Ok(Ok(r)) => r,
             Ok(Err(AlfredError { kind: ErrorKind::Internal, say })) => {
                 log::error!("tool {name} failed: {say}");

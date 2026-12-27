@@ -35,6 +35,9 @@ const TOGGLES: [&str; 11] = [
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
 
+/// It shows only while the marks on the screen are on.
+const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
+
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 /// Shows a folder dialog starting at a path and hands over the answer later, on any thread.
 pub(crate) type PickFolder = Box<dyn Fn(&Core, PathBuf, Picked)>;
@@ -154,6 +157,7 @@ impl SettingsSheet {
         self.flags = TOGGLES.map(|k| (k, config.flag(k))).into();
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
+        self.texts.insert("pointer_orb", config.str("pointer_orb"));
         for key in ["input_device", "output_device"] {
             self.texts.insert(key, config.str(key));
         }
@@ -447,6 +451,7 @@ impl SettingsSheet {
         Self::section(ui, "Window");
         self.toggle(ui, "Frosted background", "ui_frosted");
         self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
+        self.choice(ui, "Orb beside the pointer", "pointer_orb", &ORB.map(|(t, v)| (t.into(), v.into())));
         self.toggle(ui, "Start at login", "start_at_login");
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });

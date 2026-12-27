@@ -70,6 +70,8 @@ pub(crate) struct Scene {
     pub(crate) gone: Vec<String>,
     /// Until then clicks go through the cards.
     through: f64,
+    /// Where the panel of the running jobs is; no card goes there.
+    pub(crate) panel: Option<Rect>,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {
@@ -293,6 +295,11 @@ impl Scene {
         if let Some(c) = self.cursor.as_mut().filter(|c| which(&c.id)) {
             c.until = c.until.min(now);
         }
+    }
+    /// What is pointed at now.
+    pub(crate) fn pointed(&self, now: f64) -> Vec<Rect> {
+        let up = self.shown.iter().filter(|s| s.until > now && !s.is_card());
+        up.filter_map(|s| place_of(&s.mark)).map(rect).collect()
     }
     pub(crate) fn heard(&self, now: f64) -> bool {
         self.shown.iter().any(|s| s.id == HEARD && s.until > now)

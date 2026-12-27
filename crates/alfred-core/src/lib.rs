@@ -8,6 +8,7 @@ pub mod config;
 pub mod confirm;
 pub mod error;
 pub mod guard;
+pub mod job;
 pub mod link;
 pub mod logging;
 pub mod marks;

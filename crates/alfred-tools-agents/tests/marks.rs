@@ -119,6 +119,29 @@ fn a_failed_or_stopped_job_clears_its_marks_and_a_stopped_step_does_not_happen()
     assert_eq!(sent(&bed).last().unwrap(), "clear task/");
 }
 
+/// The Stop button of the job panel: an event, no more.
+#[test]
+fn stop_on_the_panel_ends_the_job_before_its_next_step() {
+    let (bed, _, ax) = bed("Notes");
+    let bus = bed.core.bus.clone();
+    let stop = move |e: &Event| match e {
+        Event::Job { id, step: Some(s), .. } if s.starts_with("Pressing") => {
+            bus.publish(Event::StopJob { id: *id });
+        }
+        _ => {}
+    };
+    bed.core.bus.subscribe(&[EventKind::Job], Arc::new(stop)).forever();
+    let said = app(&bed, &[json!({"do": "press", "ref": 1}), json!({"do": "press", "ref": 2})]);
+    assert!(said.starts_with("Stopped after 1 steps"), "{said}");
+    assert!(!ax.log.calls().contains(&"press 2".to_owned()));
+    let told = bed.seen(EventKind::Job).into_iter().filter_map(|e| match e {
+        Event::Job { step, end, .. } => Some(end.map_or(step.unwrap_or_default(), |e| format!("{e:?}"))),
+        _ => None,
+    });
+    // The tool as a whole, its job, and both their ends.
+    assert_eq!(told.collect::<Vec<_>>(), ["", "Starting", "Pressing a control", "Stopped", "Done"]);
+}
+
 #[test]
 fn with_the_setting_off_nothing_is_sent_looked_up_or_waited_for() {
     let (bed, page, ax) = bed("Notes");

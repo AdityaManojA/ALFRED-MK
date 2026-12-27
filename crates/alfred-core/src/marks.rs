@@ -2,6 +2,7 @@
 use std::cell::Cell;
 
 use crate::bus::{Event, EventKind};
+use crate::job::{JobEnd, Working};
 use crate::text::elide;
 use crate::tool::Cancel;
 use crate::{Core, Res, ToolCtx, bail};
@@ -237,10 +238,18 @@ pub fn clear(ctx: &ToolCtx, group: &str) {
 pub struct Pointing<'a> {
     ctx: &'a ToolCtx,
     used: Cell<bool>,
+    job: Option<Working<'a>>,
 }
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self {
-        Self { ctx, used: Cell::new(false) }
+        Self { ctx, used: Cell::new(false), job: None }
+    }
+    /// Of a job of many steps: its panel shows the same words.
+    pub fn job(ctx: &'a ToolCtx, name: &'a str) -> Self {
+        Self { ctx, used: Cell::new(false), job: Some(Working::steps(ctx, name)) }
+    }
+    pub fn ends(&self, end: JobEnd) {
+        self.job.iter().for_each(|j| j.ends(end));
     }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool {
@@ -253,6 +262,9 @@ impl<'a> Pointing<'a> {
             return Ok(());
         }
         self.used.set(true);
+        if let Some(job) = &self.job {
+            job.step(&plain_line(words, CAPTION));
+        }
         put(self.ctx, "task/caption", caption(words), 20.0);
         let Some(mark) = mark else {
             clear(self.ctx, "task/ring");

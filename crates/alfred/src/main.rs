@@ -17,7 +17,7 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
   --check    build everything without a window, microphone or connection, and print what works
   --tools    print the names of the voice tools
   --overlay-demo
-             show every on-screen mark, card and card control once (30 s), without a microphone or connection
+             show every on-screen mark, card and card control once, then the orb and a job (50 s; ALFRED_DEMO=orb: only those, 20 s), without a microphone or connection
   --browser-task GOAL
              run one browser_task without a window, microphone or conversation; the trace goes to
              stderr, the answer to stdout. Options:

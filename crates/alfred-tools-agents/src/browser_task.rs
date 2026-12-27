@@ -1,4 +1,5 @@
 //! browser_task, and the step loop it shares with app_task.
+use alfred_core::job::JobEnd;
 use alfred_core::logging::hide_passwords;
 use alfred_core::marks::Pointing;
 use alfred_core::platform::PageDriver;
@@ -42,6 +43,8 @@ decline cookies when you can.";
 pub(crate) trait Job {
     fn observe(&mut self) -> Res<String>;
     fn act(&mut self, verb: &str, step: &Value) -> Res<String>;
+    /// How the job will have ended; the screen shows it.
+    fn ends(&self, end: JobEnd);
 }
 
 /// A step's value as text; unlike `plain`, what is to be typed is not trimmed.
@@ -162,7 +165,10 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
         }
         let seen = match job.observe() {
             Ok(seen) => seen,
-            Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
+            Err(e) if e.kind == ErrorKind::NeedsUser => {
+                job.ends(JobEnd::Asks);
+                return Ok(e.say);
+            }
             Err(e) => format!("(could not read the {source}: {e})"),
         };
         log::debug!("task.seen n={n} {seen:?}"); // the page's own words: only when debugging
@@ -210,6 +216,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let verb = text_of(&step, "do", "");
         if verb == "done" || verb == "ask" {
             trace_step(n, &seen, &step, &format!("the model ended the job with {verb}"));
+            job.ends(if verb == "done" { JobEnd::Done } else { JobEnd::Asks });
             let say = text_of(&step, "say", "");
             let fallback = if verb == "done" { "Done." } else { "I need your input." };
             return Ok(if say.is_empty() { fallback.to_owned() } else { say });
@@ -234,7 +241,10 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let no_effect = result.as_ref().map_or(true, |r| r.contains(NO_EFFECT));
         last = match result {
             Ok(result) => result,
-            Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
+            Err(e) if e.kind == ErrorKind::NeedsUser => {
+                job.ends(JobEnd::Asks);
+                return Ok(e.say);
+            }
             Err(e) => format!("failed: {e}"), // one bad step must not end the job
         };
         if no_effect && stuck == 0 && !matches!(verb.as_str(), "key" | "wait") {
@@ -315,6 +325,10 @@ impl Page<'_> {
 }
 
 impl Job for Page<'_> {
+    fn ends(&self, end: JobEnd) {
+        self.point.ends(end);
+    }
+
     fn observe(&mut self) -> Res<String> {
         let s = self.page.snapshot(&self.app)?;
         let mut out = format!("Current page: {}  ({})\nScreen {} of the page.", s.url, s.title, s.at);
@@ -405,13 +419,16 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         _ => done.push(format!("0. {}", page.focus_tab(&app, &tab)?)),
     }
     let start = web_url(&args.str("start_url"))?;
-    let point = Pointing::new(ctx);
+    let point = Pointing::job(ctx, "browser_task");
     if !start.is_empty() {
         point.show(&format!("Opening {}", site(&start)), None)?;
         // saves the first model call when the start is obvious
         done.push(match page.goto(&app, &start) {
             Ok(said) => format!("0. opened {start} -> {said}"),
-            Err(e @ AlfredError { kind: ErrorKind::NeedsUser, .. }) => return Ok(e.say),
+            Err(e @ AlfredError { kind: ErrorKind::NeedsUser, .. }) => {
+                point.ends(JobEnd::Asks);
+                return Ok(e.say);
+            }
             Err(e) => format!("0. opening {start} failed: {e}"),
         });
     }

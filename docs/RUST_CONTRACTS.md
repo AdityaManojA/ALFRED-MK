@@ -283,6 +283,7 @@ pub mod error;
 pub mod guard;
 pub mod link;
 pub mod logging;
+pub mod job;
 pub mod marks;
 pub mod net;
 pub mod paths;
@@ -911,12 +912,17 @@ events! {
     ShuttingDown,
     /// Something to draw on the screen, over all apps.
     Marks { op: crate::marks::MarkOp },
+    /// A tool is at work. step: what it does now, only for a job of many steps, which StopJob can
+    /// cancel. end: it is over, and how.
+    Job { id: u64, name: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
+    /// Cancels the job of this id.
+    StopJob { id: u64 },
     SetMuted { muted: bool },
     ToggleAwake,
     PttHeld { down: bool },
@@ -997,6 +1003,28 @@ impl Meter {
     pub fn set_out(&self, v: f32) {
         self.out.store(v.to_bits(), Ordering::Relaxed)
     }
+}
+```
+
+#### `crates/alfred-core/src/job.rs`
+
+`Registry::call` tells of every tool; `browser_task` and `app_task` also tell their steps, through
+`Pointing::job`. A tick means that the tool gave no error, not that its answer is a good one.
+
+```rust
+//! What the screen is told about a tool at work (`Event::Job`), and the Stop button's way back to it.
+pub enum JobEnd { Done, Asks, Stopped, Failed }
+
+/// One tool at work. Dropping it tells its end, on every way out.
+pub struct Working<'a> { /* see the source */ }
+impl<'a> Working<'a> {
+    /// A tool without steps.
+    pub fn tool(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    /// A job of many steps; Event::StopJob cancels it.
+    pub fn steps(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    pub fn step(&self, words: &str) { /* see the source */ }
+    /// How it will have ended. Without this it failed, or was stopped.
+    pub fn ends(&self, end: JobEnd) { /* see the source */ }
 }
 ```
 
@@ -1205,6 +1233,9 @@ pub struct Pointing<'a> {
 }
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self { /* see the source */ }
+    /// Of a job of many steps: its panel shows the same words.
+    pub fn job(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    pub fn ends(&self, end: JobEnd) { /* see the source */ }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool { /* see the source */ }
     /// Says what comes next and points at it; then waits until the eye is there. Without a mark

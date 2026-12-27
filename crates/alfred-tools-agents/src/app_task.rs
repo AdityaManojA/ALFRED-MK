@@ -1,4 +1,5 @@
 //! app_task.
+use alfred_core::job::JobEnd;
 use alfred_core::marks::Pointing;
 use alfred_core::platform::AxDriver;
 use alfred_core::tool::string;
@@ -93,6 +94,10 @@ fn number(step: &Value) -> Res<usize> {
 }
 
 impl Job for App<'_> {
+    fn ends(&self, end: JobEnd) {
+        self.point.ends(end);
+    }
+
     fn observe(&mut self) -> Res<String> {
         let s = self.ax.snapshot(&self.app)?;
         let elements = if s.elements.is_empty() { "(none)".into() } else { s.elements.join("\n") };
@@ -147,7 +152,12 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         steps: APP_STEPS,
         rules: "",
     };
-    run_loop(ctx, &brief, &mut App { ctx, ax: ax.as_ref(), app, point: Pointing::new(ctx) }, vec![])
+    run_loop(
+        ctx,
+        &brief,
+        &mut App { ctx, ax: ax.as_ref(), app, point: Pointing::job(ctx, "app_task") },
+        vec![],
+    )
 }
 
 pub(crate) fn register(reg: &mut Registry) {

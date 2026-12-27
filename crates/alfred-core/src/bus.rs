@@ -141,12 +141,17 @@ events! {
     ShuttingDown,
     /// Something to draw on the screen, over all apps.
     Marks { op: crate::marks::MarkOp },
+    /// A tool is at work. step: what it does now, only for a job of many steps, which StopJob can
+    /// cancel. end: it is over, and how.
+    Job { id: u64, name: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
+    /// Cancels the job of this id.
+    StopJob { id: u64 },
     SetMuted { muted: bool },
     ToggleAwake,
     PttHeld { down: bool },

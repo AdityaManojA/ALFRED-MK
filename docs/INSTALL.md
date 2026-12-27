@@ -175,7 +175,7 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 - **See where Alfred would point.** `alfred --point "Export"` rings it in the app in front and prints what
   it chose, where, and what else fits.
 - **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind, every card
-  and every control of a card once, in about 30 seconds. Settings > "Show what Alfred is doing on screen" turns them off.
+  and every control of a card once, then the orb and the job panel, in about 50 seconds (`ALFRED_DEMO=orb`: only those, 20 seconds). Settings > "Show what Alfred is doing on screen" turns them off.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
 - **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in
   Settings.
