@@ -90,6 +90,7 @@ fn each_toggle_round_trips() {
         ("Frosted background", "ui_frosted"),
         ("Show what Alfred is doing on screen", "screen_marks"),
         ("Start at login", "start_at_login"),
+        ("Capsule at the notch", "notch_capsule"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();

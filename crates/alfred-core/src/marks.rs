@@ -222,7 +222,9 @@ fn drawn(core: &Core) -> bool {
 /// Call it right before a click of ALFRED's own at a place on the screen: a card may lie over it, and
 /// would take the click.
 pub fn let_through(core: &Core) {
-    if drawn(core) {
+    // The capsule at the notch takes clicks too, also without the marks.
+    let capsule = core.config.flag("notch_capsule") && core.bus.has_subscribers(EventKind::Marks);
+    if drawn(core) || capsule {
         core.bus.publish(Event::Marks { op: MarkOp::Through });
         core.clock.wait(PART_S, &Cancel::default());
     }

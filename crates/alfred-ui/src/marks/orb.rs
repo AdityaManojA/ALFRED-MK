@@ -54,7 +54,7 @@ pub(crate) fn radius(setting: &str) -> Option<f32> {
     }
 }
 /// What a pill says of a tool, a dim and a bright part; None: it speaks for itself.
-fn doing(tool: &str) -> Option<(String, String)> {
+pub(super) fn doing(tool: &str) -> Option<(String, String)> {
     let (verb, thing) = match tool {
         "show_on_screen" | "go_to_sleep" | "shutdown_alfred" | "clear_chat" | "random_pick" => return None,
         "browser_task" => ("Working in", "the browser"),
@@ -634,7 +634,7 @@ pub(super) fn sign(ink: &mut Ink, at: Pos2, end: Option<JobEnd>, now: f64) {
     }
 }
 /// A small row of bars that follows the microphone.
-fn meter(ink: &mut Ink, at: Pos2, levels: &[f32]) {
+pub(super) fn meter(ink: &mut Ink, at: Pos2, levels: &[f32]) {
     let ((x, y), mut lit, mut dim) = (draw::cell(at), vec![], vec![]);
     for (i, level) in levels.iter().rev().take(12).rev().enumerate() {
         for row in 0..4 {

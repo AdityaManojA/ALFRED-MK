@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::setup::KeyField;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 11] = [
+const TOGGLES: [&str; 12] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -32,6 +32,7 @@ const TOGGLES: [&str; 11] = [
     "ui_frosted",
     "screen_marks",
     "start_at_login",
+    "notch_capsule",
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
 
@@ -452,6 +453,7 @@ impl SettingsSheet {
         self.toggle(ui, "Frosted background", "ui_frosted");
         self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
         self.choice(ui, "Orb beside the pointer", "pointer_orb", &ORB.map(|(t, v)| (t.into(), v.into())));
+        self.toggle(ui, "Capsule at the notch", "notch_capsule");
         self.toggle(ui, "Start at login", "start_at_login");
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });

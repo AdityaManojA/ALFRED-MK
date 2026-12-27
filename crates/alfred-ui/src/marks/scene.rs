@@ -26,7 +26,7 @@ const WORDS_S: f64 = 0.6;
 pub(super) const LINE: f32 = 1.25;
 const HEARD: &str = "heard";
 /// For so long the cards let a click of ALFRED's own through.
-const THROUGH_S: f64 = 1.0;
+pub(super) const THROUGH_S: f64 = 1.0;
 
 pub(super) struct Shown {
     pub(super) id: String,

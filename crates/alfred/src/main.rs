@@ -11,13 +11,15 @@ use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch-demo | --browser-task GOAL [options] | --point TARGET [options]]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
   --tools    print the names of the voice tools
   --overlay-demo
              show every on-screen mark, card and card control once, then the orb and a job (50 s; ALFRED_DEMO=orb: only those, 20 s), without a microphone or connection
+  --notch-demo
+             show the capsule at the notch in each of its states (12 s), without a microphone or connection
   --browser-task GOAL
              run one browser_task without a window, microphone or conversation; the trace goes to
              stderr, the answer to stdout. Options:
@@ -50,7 +52,11 @@ fn main() {
             say(&format!("{}\n", boot.registry.names().join("\n")));
             0
         }),
-        ["--overlay-demo"] => match alfred_ui::overlay_demo(&wiring::core(real())) {
+        ["--overlay-demo" | "--notch-demo"] => match if args[0] == "--notch-demo" {
+            alfred_ui::notch_demo(&wiring::core(real()))
+        } else {
+            alfred_ui::overlay_demo(&wiring::core(real()))
+        } {
             Ok(said) => {
                 say(&said);
                 i32::from(said.contains("FAIL"))

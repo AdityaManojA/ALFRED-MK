@@ -434,7 +434,7 @@ pub(super) fn draw(prim: &Prim) {
         }
     }
 }
-fn ns(r: Rect) -> NSRect {
+pub(super) fn ns(r: Rect) -> NSRect {
     NSRect::new(
         NSPoint::new(r.min.x.into(), r.min.y.into()),
         NSSize::new(r.width().into(), r.height().into()),
@@ -546,11 +546,11 @@ impl Canvas {
         }
     }
 }
-fn unavailable() -> alfred_core::AlfredError {
+pub(super) fn unavailable() -> alfred_core::AlfredError {
     alfred_core::AlfredError::internal("The overlay needs the main thread.")
 }
 /// This process as an app without a Dock icon, for a run without Alfred's window.
-fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
+pub(super) fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();

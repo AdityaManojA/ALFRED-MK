@@ -346,6 +346,7 @@ mod tests {
         bed.registry.call("computer_control", click.clone(), &ctx, 4_000);
         assert_eq!(bed.platform.called().len(), 1);
         bed.core.config.set("screen_marks", false.into()).unwrap();
+        bed.core.config.set("notch_capsule", false.into()).unwrap();
         bed.events.lock().clear();
         say(&bed, click);
         assert_eq!((bed.seen(EventKind::Marks).len(), bed.platform.called().len()), (0, 2));
