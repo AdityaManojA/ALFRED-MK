@@ -30,7 +30,7 @@ fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> St
         );
     }
     let folders = Mutex::new(VecDeque::from(folders));
-    let pick: PickFolder = Box::new(move |_, _, _, done| {
+    let pick: PickFolder = std::rc::Rc::new(move |_, _, _, done| {
         let next = folders.lock().pop_front().unwrap();
         done(next)
     });
@@ -563,8 +563,8 @@ fn the_notes_folder_is_picked_and_cleared() {
     let mut s = sheet_on(bed, &core, vec![None, Some(home), Some(vault.clone())]);
     open(&mut s);
     let mut choose = || {
-        turn(&mut s, "Choose notes folder");
-        s.press("Choose notes folder");
+        turn(&mut s, "Use an existing folder");
+        s.press("Use an existing folder");
         s.settle();
         (
             core.config.str("notes_folder"),
@@ -630,7 +630,7 @@ fn the_folder_dialog_is_awaited_without_a_runtime() {
     let (tx, rx) = mpsc::channel::<std::task::Waker>();
     let waker = std::thread::spawn(move || rx.recv().unwrap().wake());
     let mut asked = false;
-    let answer = block_on(std::future::poll_fn(move |cx| {
+    let answer = crate::wait_for(std::future::poll_fn(move |cx| {
         if std::mem::replace(&mut asked, true) {
             return std::task::Poll::Ready(7);
         }
@@ -709,7 +709,7 @@ fn every_setting_is_on_a_page() {
         "suppress_other_media",
         "video_play_destination",
         "city",
-        "notes_folder", // two buttons on the Data page, and two for each area
+        "notes_folder", // the list of folders on the Data page
         "notes_raw",
         "notes_context",
         "notes_research",

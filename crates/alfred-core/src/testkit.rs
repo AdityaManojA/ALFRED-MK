@@ -408,6 +408,7 @@ impl Platform for FakePlatform {
 pub struct FakeLlm {
     pub trouble: Mutex<Option<String>>,
     pub answered: Mutex<Option<String>>,
+    pub key: Mutex<Option<KeyCheck>>,
     pub asked: Mutex<Vec<String>>,
     pub replies: Mutex<std::collections::VecDeque<Value>>,
 }
@@ -435,6 +436,9 @@ impl Llm for FakeLlm {
     }
     fn answered(&self) -> Option<String> {
         self.answered.lock().clone()
+    }
+    fn check_key(&self, _key: &str) -> KeyCheck {
+        self.key.lock().unwrap_or(KeyCheck::NoAnswer)
     }
 }
 pub struct FakeSession {

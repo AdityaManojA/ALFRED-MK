@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::paths::Paths;
 use crate::{Res, bail};
 
-pub use areas::{Area, AreaFolder};
+pub use areas::{Area, AreaFolder, NEW_NOTES};
 
 #[derive(Clone)]
 pub struct Guard {

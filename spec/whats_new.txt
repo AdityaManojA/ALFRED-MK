@@ -1,6 +1,9 @@
 ## 12.0.0, December 2026
 - Settings are split into pages, and the main window has buttons for common requests.
-- A guide for the first start: your name, permissions, a first try and four questions. Open it again in Settings, You.
+- A guide for the first start: your name, your folders, your Gemini key, every permission, a first try and four questions. Run it again in Settings, Setup.
+- Setup page: what is done, skipped or still to do, with a button for each. While something is left, a quiet line at the bottom of the window says so.
+- Folders: use a notes folder you have, or let Alfred make a new one with its four areas. In the guide and in Settings, Data.
+- Check your Gemini key: Alfred asks Google once and says whether it works, is wrong or has no quota left. In the guide and in Settings, Gemini key.
 - A small orb beside the pointer and a capsule at the notch show what Alfred hears, says and does. Long jobs have a panel with Stop.
 - Diagrams, charts, timelines, checklists and sources as cards on the screen.
 - Right Cmd + Down: draw around something on the screen and ask about it. It is in the menu bar menu too. More shortcuts in Settings, Keys.

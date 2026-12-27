@@ -951,6 +951,8 @@ events! {
     OpenMemory,
     /// page: a name in the settings sheet's list of pages.
     OpenSettingsPage { page: String },
+    /// Something tested what macOS allows: every permission with its state.
+    PermissionsTested { rows: Vec<(crate::platform::Perm, crate::platform::Grant)> },
     /// The first-start guide, from its first step.
     OpenGuide,
     /// Alfred opened the page of the system settings that has the switch for this one, or asked a question
@@ -2454,6 +2456,9 @@ impl Ask {
 }
 /// Web pages that a search came from: (title, address).
 pub type Pages = Vec<(String, String)>;
+/// What Google says about a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck { Works, Wrong, QuotaUsedUp, NoAnswer }
 /// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
 pub trait Llm: Send + Sync {
     fn text(&self, ask: &Ask) -> Option<String>;
@@ -2464,6 +2469,8 @@ pub trait Llm: Send + Sync {
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> { /* see the source */ }
     /// The model that gave the last answer this thread got.
     fn answered(&self) -> Option<String> { None }
+    /// One small call with this key, which need not be the saved one. Never logs it.
+    fn check_key(&self, _key: &str) -> KeyCheck { KeyCheck::NoAnswer }
 }
 pub trait Memory: Send + Sync {
     fn get(&self, category: &str, key: &str) -> Option<String>;
@@ -3678,6 +3685,7 @@ impl Platform for FakePlatform {
 /// Replies are used in order, then None. `asked` keeps the prompts.
 #[derive(Default)]
 pub struct FakeLlm {
+    pub key: Mutex<Option<KeyCheck>>, // the answer of check_key
     pub asked: Mutex<Vec<String>>,
     pub replies: Mutex<std::collections::VecDeque<Value>>,
 }
@@ -4632,6 +4640,20 @@ ignored; an array without `items` in the spec file must be `strings(..)`.
   (`/System/Volumes/Data/Users/..`). Use the path it returns, not the one you passed in.
 - `text::ratio` and `close_matches` equal Python's difflib, including its rule for long texts.
 - The function given to `install_crash_hook` runs on a thread of its own.
+
+### 10.4b The state of the setup (`alfred-core/src/setup.rs`)
+
+`setup::steps(core, grants)` is the only place that decides what is done: the folders, the key and one step for
+each permission of `Platform::permissions`, each `Done`, `Skipped`, `ToDo` or `Unknown` (automation of a closed
+app). `setup::left` counts `Skipped` and `ToDo`. It looks on the disk, so it runs on a worker.
+
+- Folders are done when the notes folder is there and no area that was created or chosen is gone. An area that
+  nobody chose may be missing.
+- `setup::skip` keeps the names of skipped steps in the setting `setup_skipped`; a step that is done later
+  counts as done.
+- Every test of the permissions by a panel publishes `PermissionsTested`; the window counts again then, and
+  when the key or a folder setting changes. It shows "Setup: 2 things left" in the footer.
+- While the guide is under way or about to start, `NeedsSetup{missing_key}` does not open the key panel.
 
 ### 10.5 Third-party crates
 

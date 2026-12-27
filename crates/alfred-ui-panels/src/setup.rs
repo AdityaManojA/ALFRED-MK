@@ -1,12 +1,15 @@
 //! SetupPanel, and the Gemini key field it shares with the settings sheet.
 use std::sync::{Arc, mpsc};
 
-use alfred_core::Core;
 use alfred_core::bus::{Event, EventKind, Subscription};
-use alfred_ui_kit::{Overlay, primary_button};
+use alfred_core::services::KeyCheck;
+use alfred_core::{Core, Services};
+use alfred_ui_kit::{Overlay, primary_button, theme};
 use egui::text_edit::TextEditState;
-use egui::{Align, Align2, Context, Id, Key, Label, Layout, Order, Rect, RichText, TextEdit, Ui};
+use egui::{Align, Align2, Button, Context, Id, Key, Label, Layout, Order, Rect, RichText, TextEdit, Ui};
 
+use crate::guide;
+use crate::guide_art::{FOUND, pixels};
 use crate::{area, dim, heading, keep_order, layer, panel, question_open};
 
 const BAD_KEY: &str = "That does not look like an API key.";
@@ -22,20 +25,30 @@ pub(crate) struct KeyField {
     id: Id,
     text: String,
     saving: bool,
+    checking: bool,
     /// The widget's undo history still holds the key.
     wiped: bool,
-    done: (mpsc::Sender<bool>, mpsc::Receiver<bool>),
+    /// Whether the key was saved, and what to say.
+    done: (mpsc::Sender<(bool, &'static str)>, mpsc::Receiver<(bool, &'static str)>),
 }
 impl KeyField {
     pub fn new(core: &Arc<Core>, id: &str) -> Self {
         let (core, id) = (core.clone(), Id::unique(id));
-        Self { core, id, text: String::new(), saving: false, wiped: false, done: mpsc::channel() }
+        Self {
+            core,
+            id,
+            text: String::new(),
+            saving: false,
+            checking: false,
+            wiped: false,
+            done: mpsc::channel(),
+        }
     }
-    /// Some((saved, what to say)) once, when a save has finished.
+    /// Some((saved, what to say)) once, when a save or a check has finished.
     pub fn logic(&mut self, ctx: &Context) -> Option<(bool, &'static str)> {
         let done = self.done.1.try_iter().last();
-        if let Some(saved) = done {
-            self.saving = false;
+        if let Some((saved, _)) = done {
+            (self.saving, self.checking) = (false, false);
             if saved {
                 self.wipe();
             }
@@ -43,7 +56,7 @@ impl KeyField {
         if std::mem::take(&mut self.wiped) {
             TextEditState::default().store(ctx, self.id);
         }
-        done.map(|saved| (saved, if saved { "Key saved." } else { NOT_SAVED }))
+        done
     }
     pub fn wipe(&mut self) {
         self.text.clear();
@@ -60,32 +73,113 @@ impl KeyField {
             .hint_text("Gemini API key")
             .desired_width(f32::INFINITY)
             .align(egui::Align2::LEFT_CENTER);
-        let response = ui.add_enabled(!self.saving, field);
+        let response = ui.add_enabled(!self.saving && !self.checking, field);
         response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
     }
     /// Saves on a worker and tells the backend. Returns what to say now.
     pub fn save(&mut self, ctx: &Context) -> &'static str {
-        let key = self.text.trim().to_owned();
-        if key.chars().count() < 10 || key.chars().any(char::is_whitespace) {
+        let Some(key) = self.typed() else {
             self.focus(ctx);
             return BAD_KEY;
-        }
+        };
         if !self.saving {
             self.saving = true;
             let (core, tx, ctx) = (self.core.clone(), self.done.0.clone(), ctx.clone());
             let job = move || {
-                let saved = core.config.set("gemini_api_key", key.into());
-                let _ = tx.send(saved.is_ok());
-                match saved {
-                    Ok(()) => core.bus.publish(Event::ApiKeySaved),
-                    Err(e) => log::warn!("settings.key_not_saved {e}"),
-                }
+                let saved = store(&core, key);
+                let _ = tx.send((saved, if saved { "Key saved." } else { NOT_SAVED }));
                 ctx.request_repaint();
             };
             self.core.workers.spawn("save-key", Box::new(job));
         }
         "Saving the key."
     }
+    /// What is in the field, when it can be a key.
+    fn typed(&self) -> Option<String> {
+        let key = self.text.trim();
+        (key.chars().count() >= 10 && !key.chars().any(char::is_whitespace)).then(|| key.to_owned())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+    /// Asks Google once about the key in the field, else about the saved one. One in the field that is
+    /// right is saved. Returns what to say now.
+    fn check(&mut self, ctx: &Context, services: &Arc<Services>) -> &'static str {
+        let typed = self.typed();
+        if typed.is_none() && !self.is_empty() {
+            self.focus(ctx);
+            return BAD_KEY;
+        }
+        let key = typed.clone().unwrap_or_else(|| self.core.config.api_key());
+        if key.is_empty() {
+            self.focus(ctx);
+            return "Paste a key first.";
+        }
+        self.checking = true;
+        let (core, services) = (self.core.clone(), services.clone());
+        let (tx, ctx) = (self.done.0.clone(), ctx.clone());
+        let job = move || {
+            let found = services.llm.get().map_or(KeyCheck::NoAnswer, |llm| llm.check_key(&key));
+            let right = matches!(found, KeyCheck::Works | KeyCheck::QuotaUsedUp);
+            let saved = typed.filter(|_| right).map(|key| store(&core, key));
+            let note = match (found, saved) {
+                (_, Some(false)) => NOT_SAVED,
+                (KeyCheck::Works, Some(true)) => "This key works. It is saved.",
+                (KeyCheck::Works, None) => "This key works.",
+                (KeyCheck::Wrong, _) => "Google does not accept this key. Copy it again, or make a new one.",
+                (KeyCheck::QuotaUsedUp, Some(true)) => {
+                    "This key is right and saved, but its quota is used up for now. Try again later."
+                }
+                (KeyCheck::QuotaUsedUp, None) => {
+                    "This key is right, but its quota is used up for now. Try again later."
+                }
+                (KeyCheck::NoAnswer, _) => "Google gave no answer about this key. Try again in a minute.",
+            };
+            let _ = tx.send((saved == Some(true), note));
+            ctx.request_repaint();
+        };
+        self.core.workers.spawn("check-key", Box::new(job));
+        "Asking Google."
+    }
+    /// The field with all that belongs to it: a step of the guide and the page Gemini key. Returns what to
+    /// say now.
+    pub fn rows(&mut self, ui: &mut Ui, services: &Arc<Services>) -> Option<&'static str> {
+        ui.horizontal(|ui| {
+            if !alfred_core::setup::key_ready(&self.core) {
+                ui.label("There is no key yet.");
+            } else {
+                pixels(ui, &FOUND, theme::WHITE);
+                ui.label("Set");
+                ui.label(dim("A new one replaces it."));
+            }
+        });
+        ui.hyperlink_to(RichText::new("Get a free key from Google").underline(), FREE_KEY);
+        let entered = self.show(ui);
+        let free = !self.saving && !self.checking;
+        let mut note = None;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(free, Button::new("Check")).clicked() {
+                note = Some(self.check(ui.ctx(), services));
+            }
+            if ui.add_enabled(free, Button::new("Save key")).clicked() || (entered && free) {
+                note = Some(self.save(ui.ctx()));
+            }
+        });
+        ui.add(Label::new(dim("Check asks Google once and saves a key that is right.")).wrap());
+        ui.add(Label::new(dim(PRIVACY)).wrap());
+        note
+    }
+}
+/// On a worker. Tells the backend, which then connects.
+fn store(core: &Core, key: String) -> bool {
+    match core.config.set("gemini_api_key", key.into()) {
+        Ok(()) => core.bus.publish(Event::ApiKeySaved),
+        Err(e) => {
+            log::warn!("settings.key_not_saved {e}");
+            return false;
+        }
+    }
+    true
 }
 
 pub struct SetupPanel {
@@ -129,6 +223,9 @@ impl Overlay for SetupPanel {
         }
         for event in self.rx.try_iter() {
             if let Event::NeedsSetup { reason } = event {
+                if reason == "missing_key" && guide::asks_for_key(&self.core) {
+                    continue;
+                }
                 self.reason = match reason.as_str() {
                     "invalid_key" => "Gemini did not accept the saved key. Paste a new one.",
                     _ => "Paste your Gemini API key to get started.",
@@ -191,7 +288,9 @@ mod tests {
     use crate::stage::{NEW_KEY, OLD_KEY, Stage};
     use egui::Event as Input;
 
+    /// The guide is over: before that it asks for the key itself.
     fn needed(s: &mut Stage, reason: &str) {
+        s.bed.core.config.set("guide_step", (-1).into()).unwrap();
         s.bed.core.bus.publish(Event::NeedsSetup { reason: reason.into() });
         s.settle();
     }
@@ -240,7 +339,8 @@ mod tests {
         let mut s = Stage::all();
         // A directory where the file belongs: nothing can be written there.
         std::fs::create_dir_all(s.bed.core.config.path()).unwrap();
-        needed(&mut s, "missing_key");
+        s.bed.core.bus.publish(Event::NeedsSetup { reason: "invalid_key".into() });
+        s.settle();
         s.frame(vec![Input::Paste(NEW_KEY.into())]);
         s.press("Save");
         assert!(s.overlays[7].visible() && s.sees(NOT_SAVED));

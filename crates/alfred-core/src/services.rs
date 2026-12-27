@@ -144,6 +144,16 @@ impl Ask {
 }
 /// Web pages that a search came from: (title, address).
 pub type Pages = Vec<(String, String)>;
+/// What Google says about a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck {
+    Works,
+    Wrong,
+    /// The key is right.
+    QuotaUsedUp,
+    /// No connection, or Google has trouble of its own.
+    NoAnswer,
+}
 /// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
 pub trait Llm: Send + Sync {
     fn text(&self, ask: &Ask) -> Option<String>;
@@ -161,6 +171,10 @@ pub trait Llm: Send + Sync {
     /// The model that gave the last answer this thread got.
     fn answered(&self) -> Option<String> {
         None
+    }
+    /// One small call with this key, which need not be the saved one. Never logs it.
+    fn check_key(&self, _key: &str) -> KeyCheck {
+        KeyCheck::NoAnswer
     }
 }
 /// The error of a tool whose one-shot call gave nothing: the quota when that was it, else `what`.

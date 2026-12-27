@@ -653,3 +653,32 @@ fn the_menu_bar_item_opens_screen_mode() {
     let want = Event::ShortcutPressed { which: Shortcut::Screen };
     assert_eq!(rig.bed.seen(EventKind::ShortcutPressed), [want]);
 }
+
+#[test]
+fn a_quiet_line_says_what_is_left_of_the_setup() {
+    let mut rig = Rig::new();
+    assert!(rig.app.view.setup_line().is_none(), "nobody has looked yet");
+    let tested = |grant| Event::PermissionsTested { rows: vec![(Perm::Camera, grant)] };
+    let shown = |rig: &mut Rig, event| {
+        rig.publish(event);
+        rig.pass(vec![]);
+        rig.app.view.setup_line()
+    };
+    assert_eq!(shown(&mut rig, tested(Grant::Denied)).as_deref(), Some("Setup: 3 things left"));
+    assert_eq!(shown(&mut rig, tested(Grant::Granted)).as_deref(), Some("Setup: 2 things left"));
+    rig.size = MIN_SIZE;
+    (0..2).for_each(|_| rig.pass(vec![]));
+    let footer = Areas::new(Rect::from_min_size(Pos2::ZERO, MIN_SIZE)).footer;
+    assert!(footer.contains_rect(rig.find("Setup: 2 things left").unwrap()));
+    rig.click("Setup: 2 things left");
+    let page = Event::OpenSettingsPage { page: "Setup".into() };
+    assert_eq!(rig.bed.seen(EventKind::OpenSettingsPage), [page]);
+
+    let core = rig.bed.core.clone();
+    core.config.set("gemini_api_key", "test-key".into()).unwrap();
+    let changed = |key: &str| Event::ConfigChanged { keys: vec![key.into()] };
+    assert_eq!(shown(&mut rig, changed("gemini_api_key")).as_deref(), Some("Setup: 1 thing left"));
+    core.config.update(core.guard.create_notes(core.paths.user_home()).unwrap()).unwrap();
+    assert_eq!(shown(&mut rig, changed("notes_folder")), None);
+    assert!(rig.find("Setup: 1 thing left").is_none());
+}

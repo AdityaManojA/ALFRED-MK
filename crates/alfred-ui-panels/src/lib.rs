@@ -1,6 +1,7 @@
 //! Everything that floats over the window.
 mod confirm;
 mod content;
+mod folders;
 mod guide;
 mod guide_art;
 mod image_view;
@@ -14,6 +15,7 @@ mod shortcuts;
 mod stage;
 mod toasts;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use alfred_core::platform::Platform;
@@ -28,6 +30,7 @@ pub fn overlays(
     services: &Arc<Services>,
     platform: &Arc<dyn Platform>,
 ) -> Vec<Box<dyn Overlay>> {
+    let pick: folders::PickFolder = Rc::new(folders::pick_folder);
     vec![
         Box::new(toasts::ToastStrip::new(core)),
         Box::new(pills::StatusPills::new(core)),
@@ -35,11 +38,11 @@ pub fn overlays(
         Box::new(image_view::ImageView::new(core)),
         Box::new(permissions::PermissionNotice::new(core, platform)),
         Box::new(confirm::ConfirmBanner::new(core)),
-        Box::new(settings::SettingsSheet::new(core, services, platform, Box::new(settings::pick_folder))),
+        Box::new(settings::SettingsSheet::new(core, services, platform, pick.clone())),
         Box::new(setup::SetupPanel::new(core)),
         Box::new(permissions::PermissionsPanel::new(core, platform)),
         Box::new(memory::MemoryPanel::new(core, services)),
-        Box::new(guide::Guide::new(core, services, platform)),
+        Box::new(guide::Guide::new(core, services, platform, pick)),
     ]
 }
 
@@ -103,6 +106,24 @@ fn dim(text: impl Into<String>) -> RichText {
     RichText::new(text).color(DIM)
 }
 
+/// Waits on this thread for one future.
+fn wait_for<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut future = std::pin::pin!(future);
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    loop {
+        if let std::task::Poll::Ready(v) = future.as_mut().poll(&mut std::task::Context::from_waker(&waker)) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,7 +136,8 @@ mod tests {
         *s.bed.platform.grants.lock() = Perm::ALL.map(|p| (p, Grant::Denied)).into();
         s.frame(vec![]);
         for e in [
-            Event::NeedsSetup { reason: "missing_key".into() },
+            Event::NeedsSetup { reason: "missing_key".into() }, // the guide
+            Event::NeedsSetup { reason: "invalid_key".into() }, // the key panel
             Event::OpenSettings,
             Event::OpenPermissions { row: None },
             Event::OpenMemory,

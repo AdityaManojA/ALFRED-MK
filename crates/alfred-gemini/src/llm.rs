@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use alfred_core::bus::{Bus, Event};
-use alfred_core::config::Config;
+use alfred_core::config::{Config, LIGHTEST_MODEL};
 use alfred_core::logging::redact;
 use alfred_core::net::{Net, Req, Resp};
-use alfred_core::services::{Ask, Llm, Pages, Tier};
+use alfred_core::services::{Ask, KeyCheck, Llm, Pages, Tier};
 use alfred_core::text::elide;
 use alfred_core::time::Clock;
 use alfred_core::{Core, Value, json};
@@ -15,7 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
 
-use crate::limits::{Why, rest_for, sentence};
+use crate::limits::{Why, key_check, rest_for, sentence};
 
 /// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
 const STEP_TIMEOUT_S: f64 = 12.0;
@@ -268,6 +268,18 @@ impl Llm for Gemini {
     }
     fn answered(&self) -> Option<String> {
         ANSWERED.with_borrow(Clone::clone)
+    }
+    fn check_key(&self, key: &str) -> KeyCheck {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{LIGHTEST_MODEL}:generateContent"
+        );
+        let body = json!({"contents": [{"role": "user", "parts": [{"text": "Hi"}]}],
+                          "generationConfig": {"maxOutputTokens": 1}});
+        let reply = self.net.send(&Req::post(url).header("x-goog-api-key", key).json(body).timeout(15.0));
+        // Neither the reply nor the error is logged: this key is not known to the redaction yet.
+        let found = reply.map_or(KeyCheck::NoAnswer, |r| key_check(r.status, &r.text()));
+        log::info!("llm.key_checked {found:?}");
+        found
     }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
         self.search_pages(query, timeout_s).map(|r| r.0)
@@ -691,6 +703,20 @@ mod tests {
         asked(&bed);
         assert_eq!(g.search("news", 20.0).as_deref(), Some("ok"));
         assert_eq!(asked(&bed), SEARCH[1..2]);
+    }
+
+    #[test]
+    fn a_key_is_checked_with_one_small_call() {
+        let (bed, g) = bed();
+        fails(&bed, &FAST[..1], 400, r#"{"error": {"details": [{"reason": "API_KEY_INVALID"}]}}"#);
+        assert_eq!(g.check_key("typed-key"), KeyCheck::Wrong);
+        let sent = bed.net.sent.lock()[0].clone();
+        assert_eq!(sent.headers, [("x-goog-api-key".to_owned(), "typed-key".to_owned())]);
+        assert_eq!(asked(&bed), FAST[..1], "no backup is asked");
+        bed.net.on_error(FAST[0], "I could not reach it.");
+        assert_eq!(g.check_key("typed-key"), KeyCheck::NoAnswer);
+        says(&bed, FAST[0], "ok");
+        assert_eq!((g.check_key("k"), text(&g).as_deref()), (KeyCheck::Works, Some("ok")), "nothing rests");
     }
 
     #[test]

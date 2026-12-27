@@ -14,7 +14,7 @@ fn an_area_of_the_notes_is_created_and_chosen() {
     publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
     let real = core.guard.areas()[2].path.parent().unwrap().to_owned();
     let path = |name: &str| real.join(name).to_string_lossy().into_owned();
-    assert!(s.sees(&path("research")) && !s.sees("Found") && !s.disabled("Create research folder"));
+    assert!(s.sees(&path("research")) && !s.disabled("Create research folder"));
     s.press("Create research folder");
     s.settle();
     assert!(vault.join("research").is_dir() && s.sees("Found") && s.disabled("Create research folder"));
@@ -68,4 +68,102 @@ fn a_turned_page_comes_to_rest() {
     assert!(s.repaint.is_zero());
     s.settle();
     assert_eq!(s.repaint, std::time::Duration::MAX);
+}
+
+#[test]
+fn a_new_notes_folder_is_made_where_the_user_wants_it() {
+    let bed = TestBed::new();
+    let (core, home) = (bed.core.clone(), bed.core.paths.user_home().to_owned());
+    let mut s = sheet_on(bed, &core, vec![None, Some(home.clone()), Some(home.clone())]);
+    publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
+    assert!(s.sees("Not chosen yet.") && s.sees(&core.paths.home_root().join("skills").to_string_lossy()));
+    s.press("Create a new one");
+    s.settle();
+    assert!(!core.config.exists() && !s.disabled("Create a new one"), "cancelled");
+    s.press("Create a new one");
+    s.settle();
+    let root = home.join(alfred_core::guard::NEW_NOTES);
+    assert!(root.join("projects").is_dir() && s.sees(&core.config.str("notes_folder")));
+    for area in ["raw", "context", "research", "projects"] {
+        assert!(s.disabled(&format!("Create {area} folder")), "{area} is there");
+    }
+    s.press("Create a new one");
+    s.settle();
+    assert!(s.drawn.iter().any(|t| t.starts_with("I could not make Alfred Notes there.")));
+    s.press("Create skills folder");
+    s.settle();
+    assert!(core.paths.home_root().join("skills").is_dir() && s.disabled("Create skills folder"));
+    std::fs::remove_dir_all(&root).unwrap();
+    s.press("Close");
+    publish(&mut s, Event::OpenSettingsPage { page: "Data".into() });
+    assert!(s.sees("This folder is gone, or Alfred may not use it.") && s.grey);
+}
+
+#[test]
+fn a_key_is_checked_and_a_right_one_saved() {
+    use alfred_core::services::KeyCheck::{self, *};
+    let mut s = sheet(|_| {});
+    publish(&mut s, Event::OpenSettingsPage { page: "Gemini key".into() });
+    let config = s.bed.core.config.clone();
+    let check = |s: &mut Stage, says: KeyCheck, words: &str| {
+        *s.bed.llm.key.lock() = Some(says);
+        s.press("Check");
+        s.settle();
+        assert!(s.drawn.iter().any(|t| t.starts_with(words)), "{words} {:?}", s.drawn);
+    };
+    assert!(s.sees("There is no key yet."));
+    check(&mut s, Works, "Paste a key first.");
+    s.frame(vec![Input::Paste(NEW_KEY.into())]); // the field has the keyboard now
+    check(&mut s, Wrong, "Google does not accept this key.");
+    check(&mut s, NoAnswer, "Google gave no answer about this key.");
+    assert!(config.api_key().is_empty() && s.bed.seen(EventKind::ApiKeySaved).is_empty());
+    check(&mut s, QuotaUsedUp, "This key is right and saved, but its quota is used up");
+    assert_eq!((config.api_key().as_str(), s.bed.seen(EventKind::ApiKeySaved).len()), (NEW_KEY, 1));
+    assert!(s.sees("Set") && s.value("Gemini API key").is_empty());
+    check(&mut s, Works, "This key works.");
+    check(&mut s, Wrong, "Google does not accept this key.");
+    assert_eq!(config.api_key(), NEW_KEY, "a check of the saved key changes nothing");
+    assert!(!s.ever_saw(NEW_KEY) && s.grey);
+}
+
+#[test]
+fn the_setup_page_lists_every_step_and_leads_to_it() {
+    let mut s = sheet(|bed| {
+        *bed.platform.grants.lock() = vec![
+            (Perm::Screen, Grant::Granted),
+            (Perm::Camera, Grant::Denied),
+            (Perm::Browser, Grant::Unknown),
+        ];
+        alfred_core::setup::skip(&bed.core.config, &[alfred_core::setup::Step::Folders]).unwrap();
+    });
+    let setup = Event::OpenSettingsPage { page: "Setup".into() };
+    publish(&mut s, setup.clone());
+    s.settle();
+    for text in
+        ["3 things are left.", "Skipped, still to do", "Still to do", "Done", "That app is closed", "Camera"]
+    {
+        assert!(s.sees(text), "{text}");
+    }
+    assert!(s.grey);
+    s.press("Open: Camera");
+    let row = Some(Perm::Camera);
+    assert_eq!(s.bed.seen(EventKind::OpenPermissions), [Event::OpenPermissions { row }]);
+    for (step, control) in [("Your folders", "Use an existing folder"), ("Your Gemini key", "Gemini API key")]
+    {
+        s.press(&format!("Open: {step}"));
+        s.settle();
+        s.rect(control);
+        publish(&mut s, setup.clone());
+        s.settle();
+    }
+    let core = s.bed.core.clone();
+    core.config.set("gemini_api_key", OLD_KEY.into()).unwrap();
+    core.config.update(core.guard.create_notes(core.paths.user_home()).unwrap()).unwrap();
+    s.bed.platform.grants.lock()[1].1 = Grant::Granted;
+    s.bed.time.advance(2.0);
+    s.settle();
+    s.settle();
+    assert!(s.sees("Everything is set up."));
+    s.press("Run the guide again");
+    assert!(s.bed.seen(EventKind::OpenGuide).len() == 1 && !s.overlays[0].visible());
 }

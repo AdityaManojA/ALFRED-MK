@@ -94,8 +94,9 @@ native-app driver are macOS only.
   and changes nothing about what needs a Yes.
 - **Scheduled jobs.** "Every day at 8 sum up the news." One Yes puts it on the schedule; anything in
   it that sends or deletes asks again. Alfred has to be running and online at that time.
-- **First start.** A short guide (name, permissions, a first try, four questions). It goes on after a
-  restart, and Settings > You opens it again. Quiet sound effects are in Settings, off by default.
+- **First start.** A short guide (name, folders, Gemini key, permissions, a first try, four questions). It
+  goes on after a restart. Settings > Setup shows what is done, skipped or still to do, opens each step
+  and runs the guide again; while something is left, a line at the bottom of the window says so. Quiet sound effects are in Settings, off by default.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash) wait for a click on Yes or No. The model cannot answer for you.
 

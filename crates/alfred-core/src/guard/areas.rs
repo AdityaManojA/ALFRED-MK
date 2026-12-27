@@ -1,5 +1,10 @@
 //! The four areas inside the notes folder, and what each is for.
+use serde_json::{Map, Value};
+
 use super::*;
+
+/// The folder Alfred makes for who has none.
+pub const NEW_NOTES: &str = "Alfred Notes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
@@ -94,6 +99,38 @@ impl Guard {
         std::fs::create_dir_all(&path)?;
         self.check_area(area, &path)
     }
+    /// Makes a new notes folder with its four areas in `place`, and gives the settings that choose them. Only
+    /// for a click of the user. A folder that is there already is left alone.
+    pub fn create_notes(&self, place: &Path) -> Res<Map<String, Value>> {
+        let root = self.check_write(&place.join(NEW_NOTES).to_string_lossy())?;
+        if root.symlink_metadata().is_ok() {
+            bail!("There is a folder {NEW_NOTES} already. Choose it with Use an existing folder.");
+        }
+        let mut chosen = Map::new();
+        for area in Area::ALL {
+            let path = root.join(area.name());
+            std::fs::create_dir_all(&path)?;
+            chosen.insert(area.setting().into(), path.to_string_lossy().into());
+        }
+        chosen.insert("notes_folder".into(), root.to_string_lossy().into());
+        Ok(chosen)
+    }
+    /// The settings that make `picked` the notes folder. An area chosen in another folder is forgotten, so
+    /// that the ones in here are found.
+    pub fn choose_notes(&self, picked: &Path) -> Res<Map<String, Value>> {
+        let Some(root) = self.notes_folder(&picked.to_string_lossy()) else {
+            bail!("Alfred cannot use that folder for notes. Choose one inside Documents, for example.");
+        };
+        let (config, mut chosen) = (self.settings(), Map::new());
+        for key in Area::ALL.map(Area::setting) {
+            let saved = config.str(key);
+            if !saved.is_empty() && !inside(&real(Path::new(&saved)), &root) {
+                chosen.insert(key.into(), "".into());
+            }
+        }
+        chosen.insert("notes_folder".into(), root.to_string_lossy().into());
+        Ok(chosen)
+    }
     /// The one part of the notes that may be written in. None until the user created or chose it, and while
     /// the folder is not there.
     pub fn research_folder(&self) -> Option<PathBuf> {
@@ -187,6 +224,35 @@ mod tests {
         assert_eq!((found(&g), &g.areas()[1].path), (vec![true, true, false, false], &papers));
         set(&bed.core.paths.user_home().join("Documents"));
         assert_eq!((g.areas()[1].found, &g.areas()[1].path), (false, &vault.join("context")), "outside");
+    }
+
+    #[test]
+    fn a_new_notes_folder_has_every_area_and_replaces_nothing() {
+        let bed = TestBed::new();
+        let (g, home) = (&bed.core.guard, bed.core.paths.user_home().to_owned());
+        let made = g.create_notes(&home).unwrap();
+        bed.core.config.update(made).unwrap();
+        let root = real(&home.join(NEW_NOTES));
+        assert!(g.areas().iter().all(|a| a.found && a.path == root.join(a.area.name())));
+        assert_eq!(g.research_folder(), Some(root.join("research")), "the user had it made");
+        assert!(g.create_notes(&home).unwrap_err().say.contains("only read there"));
+        bed.core.config.set("notes_folder", "".into()).unwrap();
+        assert!(g.create_notes(&home).unwrap_err().say.contains("already"));
+        for bad in ["Library", ".alfred", ".ssh"] {
+            assert!(g.create_notes(&home.join(bad)).is_err() && !home.join(bad).exists(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn another_notes_folder_forgets_the_areas_of_the_old_one() {
+        let (bed, g, vault) = notes();
+        create(&bed, Area::Research);
+        assert_eq!(g.choose_notes(&vault).unwrap().len(), 1, "the same one again keeps them");
+        let other = bed.core.paths.user_home().join("Documents/Other");
+        std::fs::create_dir_all(other.join("research")).unwrap();
+        bed.core.config.update(g.choose_notes(&other).unwrap()).unwrap();
+        assert!(g.areas()[2].found && g.research_folder().is_none(), "found, and not his to write in");
+        assert!(g.choose_notes(&bed.core.paths.user_home().join("Documents")).is_err());
     }
 
     #[test]

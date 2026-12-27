@@ -8,7 +8,7 @@ use alfred_core::{Core, Res, Value};
 use alfred_ui_kit::{Overlay, primary_button, theme};
 use egui::{Align, Align2, Button, Context, Label, Layout, Order, Rect, RichText, ScrollArea, Ui, vec2};
 
-use crate::{area, dim, heading, keep_order, layer, panel, question_open, toasts};
+use crate::{area, dim, heading, is_open, keep_order, layer, panel, question_open, toasts};
 
 /// While the panel is open and the window active.
 pub(crate) const EVERY_S: f64 = 2.0;
@@ -103,9 +103,12 @@ impl Health {
         if std::mem::replace(&mut self.testing, true) {
             return;
         }
-        let (platform, tx, ctx) = (self.platform.clone(), self.done.0.clone(), ctx.clone());
+        let (core, platform) = (self.core.clone(), self.platform.clone());
+        let (tx, ctx) = (self.done.0.clone(), ctx.clone());
         let job = move || {
-            let _ = tx.send(platform.permissions());
+            let rows = platform.permissions();
+            core.bus.publish(Event::PermissionsTested { rows: rows.clone() });
+            let _ = tx.send(rows);
             ctx.request_repaint();
         };
         self.core.workers.spawn("permissions", Box::new(job));
@@ -141,18 +144,13 @@ impl Health {
     }
 }
 
-pub struct PermissionsPanel {
+/// The rows with their buttons, for the panel and the guide.
+pub(crate) struct PermissionRows {
     core: Arc<Core>,
-    rx: mpsc::Receiver<Event>,
-    _sub: Subscription,
-    layer: egui::LayerId,
     ctx: Context,
-    health: Health,
+    pub health: Health,
     /// What a button did: the sentence to show.
     done: (mpsc::Sender<String>, mpsc::Receiver<String>),
-    open: bool,
-    /// A question lies over it and gets Esc.
-    covered: bool,
     /// The row something failed for, and the passes left that scroll to it: the first ones do not know
     /// the height of the list yet.
     row: Option<Perm>,
@@ -161,27 +159,61 @@ pub struct PermissionsPanel {
     /// A question of macOS may be waiting for its answer.
     busy: bool,
     next: f64,
-    frosted: bool,
 }
-impl PermissionsPanel {
-    pub fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
-        let (rx, _sub) = core.bus.channel(&[EventKind::OpenPermissions]);
+impl PermissionRows {
+    pub(crate) fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
         Self {
             core: core.clone(),
-            rx,
-            _sub,
-            layer: layer(Order::Middle, "permissions"),
             ctx: Context::default(),
             health: Health::new(core, platform),
             done: mpsc::channel(),
-            open: false,
-            covered: false,
             row: None,
             scroll: 0,
             note: String::new(),
             busy: false,
             next: 0.0,
-            frosted: true,
+        }
+    }
+    /// They come into view: test at once, and scroll to `row`.
+    pub(crate) fn open(&mut self, row: Option<Perm>) {
+        (self.row, self.scroll, self.next) = (row, SCROLLS, 0.0);
+        self.note.clear();
+    }
+    pub(crate) fn logic(&mut self, ctx: &Context, shown: bool) {
+        self.ctx = ctx.clone();
+        if let Some(note) = self.done.1.try_iter().last() {
+            (self.note, self.busy, self.next) = (note, false, 0.0);
+        }
+        self.health.logic(ctx, shown);
+        if shown {
+            self.health.keep_testing(ctx, &mut self.next);
+        }
+    }
+    /// At most `height` points; infinite: all there is.
+    pub(crate) fn list(&mut self, ui: &mut Ui, height: f32) {
+        let rows = self.health.rows.clone();
+        let note = match &rows {
+            None => "Checking.",
+            Some(rows) if rows.is_empty() => "This system asks for no permissions.",
+            Some(rows) if self.note.is_empty() && rows.iter().any(|r| r.1.is_missing()) => REPAIR,
+            _ => &self.note,
+        };
+        if !note.is_empty() {
+            ui.add(Label::new(RichText::new(note).color(theme::TEXT)).wrap());
+        }
+        let list = ScrollArea::vertical().id_salt("permissions").auto_shrink([false, height.is_finite()]);
+        list.max_height(height).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (which, grant) in rows.iter().flatten() {
+                let row = ui.scope(|ui| self.row(ui, *which, *grant)).response;
+                if self.scroll > 0 && self.row == Some(*which) {
+                    row.scroll_to_me(None);
+                }
+            }
+        });
+        if self.scroll > 0 && rows.is_some() && !ui.is_sizing_pass() {
+            self.scroll -= 1;
+            ui.ctx().request_repaint();
         }
     }
     /// Runs `job` on a worker; afterwards `said` or what went wrong is shown.
@@ -221,23 +253,43 @@ impl PermissionsPanel {
         ui.add_space(8.0);
     }
 }
+
+pub struct PermissionsPanel {
+    core: Arc<Core>,
+    rx: mpsc::Receiver<Event>,
+    _sub: Subscription,
+    layer: egui::LayerId,
+    rows: PermissionRows,
+    open: bool,
+    /// A question lies over it and gets Esc.
+    covered: bool,
+    frosted: bool,
+}
+impl PermissionsPanel {
+    pub fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
+        let (rx, _sub) = core.bus.channel(&[EventKind::OpenPermissions]);
+        Self {
+            core: core.clone(),
+            rx,
+            _sub,
+            layer: layer(Order::Middle, "permissions"),
+            rows: PermissionRows::new(core, platform),
+            open: false,
+            covered: false,
+            frosted: true,
+        }
+    }
+}
 impl Overlay for PermissionsPanel {
     fn logic(&mut self, ctx: &Context) {
-        self.ctx = ctx.clone();
         for event in self.rx.try_iter() {
             if let Event::OpenPermissions { row } = event {
-                (self.open, self.row, self.scroll, self.next) = (true, row, SCROLLS, 0.0);
-                self.note.clear();
+                self.open = true;
+                self.rows.open(row);
                 self.frosted = self.core.config.flag("ui_frosted");
             }
         }
-        if let Some(note) = self.done.1.try_iter().last() {
-            (self.note, self.busy, self.next) = (note, false, 0.0);
-        }
-        self.health.logic(ctx, self.open);
-        if self.open {
-            self.health.keep_testing(ctx, &mut self.next);
-        }
+        self.rows.logic(ctx, self.open);
         keep_order(ctx, self.layer, self.open);
         self.covered = question_open(ctx);
     }
@@ -262,27 +314,7 @@ impl Overlay for PermissionsPanel {
                             }
                         });
                     });
-                    let rows = self.health.rows.clone();
-                    let note = match &rows {
-                        None => "Checking.",
-                        Some(rows) if rows.is_empty() => "This system asks for no permissions.",
-                        Some(rows) if self.note.is_empty() && rows.iter().any(|r| r.1.is_missing()) => REPAIR,
-                        _ => &self.note,
-                    };
-                    ui.add(Label::new(RichText::new(note).color(theme::TEXT)).wrap());
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        for (which, grant) in rows.iter().flatten() {
-                            let row = ui.scope(|ui| self.row(ui, *which, *grant)).response;
-                            if self.scroll > 0 && self.row == Some(*which) {
-                                row.scroll_to_me(None);
-                            }
-                        }
-                    });
-                    if self.scroll > 0 && rows.is_some() && !ui.is_sizing_pass() {
-                        self.scroll -= 1;
-                        ui.ctx().request_repaint();
-                    }
+                    self.rows.list(ui, f32::INFINITY);
                 });
             });
     }
@@ -303,6 +335,8 @@ pub struct PermissionNotice {
     started: bool,
     missing: Vec<(Perm, Grant)>,
     shown: bool,
+    /// The guide is open and asks for the same.
+    aside: bool,
 }
 impl PermissionNotice {
     pub fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
@@ -316,6 +350,7 @@ impl PermissionNotice {
             started: false,
             missing: vec![],
             shown: false,
+            aside: false,
         }
     }
     /// One text for each missing permission and how it is missing.
@@ -365,10 +400,11 @@ impl Overlay for PermissionNotice {
         if self.rx.try_iter().count() > 0 {
             self.shown = false; // the panel says it all
         }
-        keep_order(ctx, self.layer, self.shown);
+        self.aside = is_open(ctx, Order::Middle, "guide");
+        keep_order(ctx, self.layer, self.visible());
     }
     fn visible(&self) -> bool {
-        self.shown
+        self.shown && !self.aside
     }
     fn show(&mut self, ui: &mut Ui, within: Rect) {
         let width = toasts::WIDTH.min(within.width() - 32.0).max(1.0);

@@ -9,6 +9,8 @@ use std::time::Duration;
 use alfred_core::Core;
 use alfred_core::bus::{Event, EventKind, State, Subscription, VideoCmd};
 use alfred_core::keys::Shortcut;
+use alfred_core::platform::{Grant, Perm};
+use alfred_core::setup;
 use alfred_core::ui::{HostRect, MediaSurface};
 use alfred_ui_kit::{Overlay, UiDeps, primary_button, theme};
 use chrono::Timelike;
@@ -36,6 +38,8 @@ enum Action {
     Menu(String),
     Picked(Option<PathBuf>),
     Emblem(egui::ColorImage),
+    /// How many things of the setup are left.
+    Setup(usize),
 }
 struct Layer {
     id: usize,
@@ -67,6 +71,8 @@ pub(crate) struct App {
     frosted: bool,
     hotkeys: Hotkeys,
     tray: Option<Tray>,
+    /// The last test of the permissions; None before the first one.
+    grants: Option<Vec<(Perm, Grant)>>,
     field: String,
     focus_field: bool,
     picking: bool,
@@ -116,6 +122,7 @@ impl App {
             hotkeys: Hotkeys::new(&core),
             focused: false,
             tray: None,
+            grants: None,
             field: String::new(),
             focus_field: true,
             picking: false,
@@ -260,6 +267,13 @@ impl App {
                     self.frost.again();
                 }
                 self.hotkeys.config_changed(&keys, &self.core.config);
+                if keys.iter().any(|k| k.starts_with("notes_") || k.contains("api_key")) {
+                    self.count_setup(ctx);
+                }
+            }
+            Event::PermissionsTested { rows } => {
+                self.grants = Some(rows);
+                self.count_setup(ctx);
             }
             Event::ShortcutPressed { which: Shortcut::Window } if self.focused && !self.hidden => {
                 self.hide(ctx)
@@ -277,6 +291,16 @@ impl App {
             }
             _ => {}
         }
+    }
+    /// Looks on the disk, so on a worker.
+    fn count_setup(&self, ctx: &Context) {
+        let Some(grants) = self.grants.clone() else { return };
+        let (core, tell, ctx) = (self.core.clone(), self.tell.clone(), ctx.clone());
+        let count = move || {
+            let _ = tell.send(Action::Setup(setup::left(&setup::steps(&core, &grants))));
+            ctx.request_repaint();
+        };
+        self.core.workers.spawn("setup-steps", Box::new(count));
     }
     fn on_action(&mut self, ctx: &Context, action: Action) {
         match action {
@@ -296,6 +320,7 @@ impl App {
                     self.attach(path);
                 }
             }
+            Action::Setup(left) => self.view.setup = left,
             Action::Emblem(image) => {
                 self.orb.emblem = Some(ctx.load_texture("emblem", image, egui::TextureOptions::LINEAR))
             }
@@ -535,6 +560,12 @@ impl App {
         let audio = text(ui, &self.view.audio, small(), theme::TEXT_DIM);
         if !self.view.audio_tip.is_empty() {
             audio.on_hover_text(&self.view.audio_tip);
+        }
+        if let Some(line) = self.view.setup_line() {
+            let line = RichText::new(line).font(small()).color(theme::TEXT_MED);
+            if ui.add(Button::new(line).small().frame(false)).on_hover_text("Open the setup").clicked() {
+                self.publish(Event::OpenSettingsPage { page: "Setup".into() });
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             text(ui, FOOTER_HINT, small(), theme::TEXT_DIM);

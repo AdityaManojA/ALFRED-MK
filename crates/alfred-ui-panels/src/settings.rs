@@ -1,8 +1,8 @@
 //! SettingsSheet: the one settings surface. Read from Config when it opens; every control writes
 //! at once, on a worker. Nothing here calls the backend.
-mod areas;
 mod connections;
 mod pages;
+mod progress;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,7 +11,6 @@ use std::sync::{Arc, mpsc};
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
 use alfred_core::config::{BACKUP_MODELS, LANGUAGES, LIGHTEST_MODEL, VOICES, usual_model};
-use alfred_core::guard::{Area, AreaFolder};
 use alfred_core::keys::Shortcut;
 use alfred_core::platform::Platform;
 use alfred_core::skills::{self, Skill};
@@ -25,6 +24,8 @@ use egui::{
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
+use crate::folders::{Folders, PickFolder};
+use crate::guide_art::{FOUND, HOLLOW, POINT, pixels};
 use crate::setup::KeyField;
 use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
@@ -130,7 +131,7 @@ fn help(key: &str) -> &'static str {
 }
 
 /// Name and rows of each page, in the order of the list on the left. New pages go at the end.
-const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 13] = [
+const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 14] = [
     ("You", SettingsSheet::page_you),
     ("Voice and sound", SettingsSheet::page_voice),
     ("Keys", SettingsSheet::page_keys),
@@ -144,37 +145,10 @@ const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 13] = [
     ("Jobs and focus", SettingsSheet::page_jobs),
     ("Models", SettingsSheet::page_models),
     ("Connections", SettingsSheet::page_connections),
+    ("Setup", SettingsSheet::page_setup),
 ];
 /// Width of the list of pages.
 const SIDE: f32 = 132.0;
-
-type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
-/// Shows a folder dialog with a title, starting at a path, and hands over the answer later, on any thread.
-pub(crate) type PickFolder = Box<dyn Fn(&Core, &str, PathBuf, Picked)>;
-
-/// The system dialog. It must start on the main thread; only the waiting happens on a worker.
-pub(crate) fn pick_folder(core: &Core, title: &str, start: PathBuf, done: Picked) {
-    let dialog = rfd::AsyncFileDialog::new().set_title(title).set_directory(start).pick_folder();
-    let wait = move || done(block_on(dialog).map(|f| f.path().to_owned()));
-    core.workers.spawn("pick-folder", Box::new(wait));
-}
-
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    struct Unpark(std::thread::Thread);
-    impl std::task::Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let mut future = std::pin::pin!(future);
-    let waker = Arc::new(Unpark(std::thread::current())).into();
-    loop {
-        if let std::task::Poll::Ready(v) = future.as_mut().poll(&mut std::task::Context::from_waker(&waker)) {
-            return v;
-        }
-        std::thread::park();
-    }
-}
 
 /// What the workers send back.
 enum Done {
@@ -184,11 +158,8 @@ enum Done {
     /// What to say about the chosen folder; None when the dialog was cancelled.
     /// None: cancelled. Err: what to say.
     Folder(Option<Result<PathBuf, &'static str>>),
-    /// The same for the notes folder.
-    Notes(Option<Result<PathBuf, &'static str>>),
     Skills(Vec<Skill>),
-    Areas(Vec<AreaFolder>),
-    Area(Area, Option<Result<PathBuf, &'static str>>),
+    Steps(alfred_core::setup::Steps),
     Links(alfred_core::Res<Vec<alfred_core::claude::Connection>>),
 }
 
@@ -234,7 +205,8 @@ pub struct SettingsSheet {
     page: usize,
     /// The page drawn last, and since when; None while the sheet is closed.
     shown: Option<(usize, f64)>,
-    areas: Vec<AreaFolder>,
+    folders: Folders,
+    setup: progress::Setup,
     links: connections::Links,
     /// None until the worker has read them.
     skills: Option<Vec<Skill>>,
@@ -259,6 +231,8 @@ impl SettingsSheet {
             core: core.clone(),
             services: services.clone(),
             platform: platform.clone(),
+            folders: Folders::new(core, pick.clone()),
+            setup: progress::Setup::new(core, platform),
             pick,
             rx,
             _sub,
@@ -287,7 +261,6 @@ impl SettingsSheet {
             qr: None,
             page: 0,
             shown: None,
-            areas: vec![],
             links: Default::default(),
             skills: None,
         }
@@ -299,7 +272,7 @@ impl SettingsSheet {
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
         let models = MODELS.iter().map(|m| m.1);
-        let picked = ["input_device", "output_device", "language", "pointer_orb", "notes_folder"];
+        let picked = ["input_device", "output_device", "language", "pointer_orb"];
         for key in picked.into_iter().chain(models).chain(BACKUP_MODELS.map(|b| b.0)) {
             self.texts.insert(key, config.str(key));
         }
@@ -309,7 +282,7 @@ impl SettingsSheet {
         self.enrolling = false; // a run still going disables it again on its next step
         self.devices = None;
         self.links.found = None;
-        self.read_areas();
+        self.folders.refresh();
         self.shortcuts.load();
         self.open = true;
 
@@ -432,9 +405,8 @@ impl SettingsSheet {
 
     fn on_done(&mut self, done: Done) {
         match done {
-            Done::Saved(true) => self.read_areas(), // the notes folder may be another one
-            Done::Areas(all) => self.areas = all,
-            Done::Area(area, answer) => self.on_area(area, answer),
+            Done::Saved(true) => {}
+            Done::Steps(steps) => self.setup.found(steps),
             Done::Links(found) => self.on_links(found),
             Done::Saved(false) => {
                 self.saved.clear(); // so that leaving the field again tries again
@@ -448,14 +420,6 @@ impl SettingsSheet {
             Done::Qr(picture) => {
                 let look = TextureOptions::NEAREST;
                 self.qr = picture.map(|p| self.ctx.load_texture("pairing", p, look));
-            }
-            Done::Notes(answer) => {
-                self.picking = false;
-                match answer {
-                    Some(Ok(folder)) => self.set_notes(folder.to_string_lossy().into_owned()),
-                    Some(Err(note)) => self.note = note,
-                    None => {}
-                }
             }
             Done::Folder(answer) => {
                 self.picking = false;
@@ -599,10 +563,6 @@ impl SettingsSheet {
         Self::section(ui, "Identity");
         self.text(ui, "Assistant name", "assistant_name", "");
         self.text(ui, "Your name", "user_name", "How to address you");
-        if Self::button(ui, "The guide from the first start", "Open guide", true) {
-            self.close();
-            self.core.bus.publish(Event::OpenGuide);
-        }
     }
     fn page_voice(&mut self, ui: &mut Ui) {
         Self::section(ui, "Voice");
@@ -671,18 +631,14 @@ impl SettingsSheet {
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
             self.change_folder();
         }
-        let notes = self.texts.get("notes_folder").cloned().unwrap_or_default();
-        Self::info(
-            ui,
-            if notes.is_empty() { "No notes folder. Alfred only reads what is in it." } else { &notes },
-        );
-        if Self::button(ui, "Your own notes", "Choose notes folder", !self.picking) {
-            self.change_notes();
+        Self::section(ui, "Notes and skills");
+        self.folders.choices(ui);
+        self.folders.list(ui);
+        if self.folders.chosen()
+            && Self::button(ui, "Stop using that notes folder", "Clear notes folder", true)
+        {
+            self.folders.clear();
         }
-        if !notes.is_empty() && Self::button(ui, "Stop using that folder", "Clear notes folder", true) {
-            self.set_notes(String::new());
-        }
-        self.notes_areas(ui);
         Self::section(ui, "Memory");
         if Self::button(ui, "What Alfred remembers", "Memory", true) {
             self.core.bus.publish(Event::OpenMemory);
@@ -713,9 +669,8 @@ impl SettingsSheet {
     }
     fn page_key(&mut self, ui: &mut Ui) {
         Self::section(ui, "API key");
-        let entered = self.key.show(ui);
-        if Self::button(ui, "Replace the Gemini key", "Save key", true) || entered {
-            self.note = self.key.save(ui.ctx());
+        if let Some(note) = self.key.rows(ui, &self.services) {
+            self.note = note;
         }
     }
 }
@@ -735,6 +690,10 @@ impl Overlay for SettingsSheet {
         if let Some((which, combo)) = self.shortcuts.logic(ctx, self.open) {
             self.save(which.setting(), combo.into());
         }
+        if let Some(note) = self.folders.logic(ctx) {
+            self.note = note;
+        }
+        self.setup_logic(ctx);
         keep_order(ctx, self.layer, self.open);
         self.covered = question_open(ctx);
     }

@@ -176,6 +176,8 @@ events! {
     OpenMemory,
     /// page: a name in the settings sheet's list of pages.
     OpenSettingsPage { page: String },
+    /// Something tested what macOS allows: every permission with its state.
+    PermissionsTested { rows: Vec<(crate::platform::Perm, crate::platform::Grant)> },
     /// The first-start guide, from its first step.
     OpenGuide,
     /// Alfred opened the page of the system settings that has the switch for this one, or asked a question

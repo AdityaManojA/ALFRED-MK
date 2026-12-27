@@ -1,6 +1,7 @@
 //! How long a model rests after a refusal, and what the user hears about it. Pure.
 use std::sync::LazyLock;
 
+use alfred_core::services::KeyCheck;
 use regex::Regex;
 
 /// A 429 that names no delay, and a model that is gone.
@@ -47,6 +48,18 @@ pub fn rest_for(status: u16, body: &str, strikes: i32, unix: f64) -> Option<(Why
     (status == 503).then(|| (Why::Busy, (BUSY_S * 2f64.powi(strikes.min(10))).min(BUSY_CAP_S)))
 }
 
+/// What the answer to a small call says about the key it was made with.
+pub fn key_check(status: u16, body: &str) -> KeyCheck {
+    let about_key = ["API_KEY", "API key"].iter().any(|w| body.contains(w));
+    match status {
+        200..400 => KeyCheck::Works,
+        401 | 403 => KeyCheck::Wrong,
+        400 if about_key => KeyCheck::Wrong,
+        429 => KeyCheck::QuotaUsedUp,
+        _ => KeyCheck::NoAnswer,
+    }
+}
+
 /// `clock`: the local time at which it is over.
 pub fn sentence(why: Why, left_s: f64, clock: &str) -> String {
     let wait = match (left_s / 60.0).round() {
@@ -64,6 +77,20 @@ pub fn sentence(why: Why, left_s: f64, clock: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_tells_a_wrong_key_from_a_used_up_one() {
+        for (status, body, want) in [
+            (200, "{}", KeyCheck::Works),
+            (400, "API key not valid. Please pass a valid API key.", KeyCheck::Wrong),
+            (400, "User location is not supported for the API use.", KeyCheck::NoAnswer),
+            (403, "Your API key was reported as leaked.", KeyCheck::Wrong),
+            (429, "RESOURCE_EXHAUSTED", KeyCheck::QuotaUsedUp),
+            (503, "", KeyCheck::NoAnswer),
+        ] {
+            assert_eq!(key_check(status, body), want, "{status} {body}");
+        }
+    }
 
     #[test]
     fn a_refusal_rests_as_long_as_it_says() {

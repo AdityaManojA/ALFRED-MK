@@ -54,6 +54,8 @@ pub(crate) struct View {
     pub audio: String,
     pub audio_tip: String,
     pub file: String,
+    /// How many things of the setup are left.
+    pub setup: usize,
 }
 impl View {
     pub fn new(name: String) -> Self {
@@ -68,7 +70,13 @@ impl View {
             audio: String::new(),
             audio_tip: String::new(),
             file: String::new(),
+            setup: 0,
         }
+    }
+    /// The quiet line about the setup; None when nothing is left.
+    pub fn setup_line(&self) -> Option<String> {
+        let things = if self.setup == 1 { "thing" } else { "things" };
+        (self.setup > 0).then(|| format!("Setup: {} {things} left", self.setup))
     }
     pub fn is_muted(&self) -> bool {
         self.muted || self.state == State::Muted

@@ -88,10 +88,10 @@ Without the app bundle, macOS credits the permissions to the program that starte
 
 ## 4. First start
 
-The first start shows the setup panel: paste the Gemini key and save. The key is
-stored in `config/api_keys.json` in the data folder (section 6). Alfred makes no connection until a
-key is saved. Behind it a guide waits: your name, the permissions, a first try and four questions. It goes on
-where it was after a restart; Settings > You opens it again.
+The first start opens a guide: your name, your folders, the Gemini key, the permissions, a first try and four
+questions. The key is stored in `config/api_keys.json` in the data folder (section 6). Alfred makes no
+connection until a key is saved. The folders and the key can be skipped. The guide goes on where it was after a
+restart; Settings > Setup shows what is left, opens each step and runs the guide again.
 
 To keep the settings and memory of an older install in the **app**, open Settings, choose
 **Change folder** beside **Data folder**, pick the old checkout and restart Alfred.
