@@ -119,6 +119,8 @@ events! {
     CloseImage,
     ConfirmRequested { key: String, title: String, detail: String, timeout_s: f64 },
     ConfirmClosed { key: String, outcome: Outcome },
+    /// After a Yes: the action has run.
+    ConfirmDone { key: String, ok: bool },
     /// reason: "missing_key" | "invalid_key"
     NeedsSetup { reason: String },
     AudioStatus { input: String, output: String, ok: bool, detail: String },

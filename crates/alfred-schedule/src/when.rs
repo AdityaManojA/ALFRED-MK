@@ -18,13 +18,14 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(every\s*day\s+)?at\s+(\d{1,2})(?::(\d{2}))?(?:\s*(a\.?m\.?|p\.?m\.?))?(?:\W|$)")
 });
-static EVERY_DAY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bevery\s*day\b"));
+static EVERY_DAY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bevery\s*(?:day|morning)\b"));
+static MORNING: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bevery\s*morning\b"));
 /// Days and repeats that cannot be stored from a phrase. Taking the clock time alone would fire on
 /// the wrong day.
 static OTHER_DAY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?i)\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|week(?:day|end)s?",
-        r"|every\s+(?:\w+\s+days?|(?:\w+\s+)?(?:minute|hour|morning|afternoon|evening|night|week|month|year)s?)",
+        r"|every\s+(?:\w+\s+(?:day|morning)s?|(?:\w+\s+)?(?:minute|hour|afternoon|evening|night|week|month|year)s?)",
         r"|next\s+(?:week|month|year)|in\s+\w+\s+(?:day|week|month|year)s?",
         r"|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d+",
         r"|\d+(?:st|nd|rd|th)|day\s+after\s+tomorrow|tomorrow\s+(?:afternoon|evening|night))\b"
@@ -42,7 +43,7 @@ pub(crate) fn without_prefix(text: &str) -> String {
     PREFIX.replace(text, "").into_owned()
 }
 
-/// "in N seconds/minutes/hours [and N minutes/seconds]" or "[every day | tomorrow] at H[:MM] [am|pm]"
+/// "in N seconds/minutes/hours [and N minutes/seconds]" or "[every day | every morning | tomorrow] at H[:MM] [am|pm]"
 /// gives (when, "once" | "daily", what is left of the sentence). None when no time is found or the
 /// phrase names a day or repeat this cannot store.
 pub(crate) fn parse_schedule(
@@ -78,6 +79,9 @@ pub(crate) fn parse_schedule(
         }
         if let Some(half) = &half {
             hour = hour % 12 + if half == "pm" { 12 } else { 0 };
+        }
+        if hour >= 12 && MORNING.is_match(text) {
+            return None;
         }
         let end = m.get(4).or_else(|| m.get(3)).or_else(|| m.get(2))?.end();
         let (before, after) = (&text[..m.get(0)?.start()], &text[end..]);
@@ -154,6 +158,7 @@ mod tests {
             ("at 12 am sleep", "2026-03-11T00:00", "once", "sleep"),
             ("at 8:00 AM standup", "2026-03-11T08:00", "once", "standup"),
             ("every day at 8:00 AM take vitamins", "2026-03-11T08:00", "daily", "take vitamins"),
+            ("every morning at 8 sum up the news", "2026-03-11T08:00", "daily", "sum up the news"),
             ("take vitamins at 9:30 every day", "2026-03-10T09:30", "daily", "take vitamins"),
         ] {
             assert_eq!(parse_schedule(phrase, now), Some((at(when), recurrence, rest.into())), "{phrase}");
@@ -169,7 +174,10 @@ mod tests {
             "every Monday at 10 am water the plants",
             "every weekday at 10",
             "every other day at 10 am run",
-            "every morning at 10",
+            "every morning at 8 pm",
+            "every other morning at 8",
+            "every Monday morning at 8",
+            "every evening at 7",
             "every 2 days at 10",
             "at 10 am on the weekend",
             "next week at 10 am",

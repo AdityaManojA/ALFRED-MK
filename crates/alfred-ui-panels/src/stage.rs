@@ -147,6 +147,11 @@ impl Stage {
         }
     }
 
+    /// The user goes to another app, or the window is hidden.
+    pub fn leave(&mut self) {
+        self.focused = false;
+        self.frame(vec![]);
+    }
     /// The user goes to another app and comes back.
     pub fn leave_and_return(&mut self) {
         for focused in [false, true] {

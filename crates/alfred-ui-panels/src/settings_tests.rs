@@ -71,6 +71,7 @@ fn opens_with_every_control_and_closes() {
     assert!(s.overlays[0].wants_escape());
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
     let (mut found, mut root_seen) = ([0; 4], false);
+    let (mut helped, mut hovered) = (std::collections::HashSet::new(), 0);
     for (page, _) in PAGES {
         s.press(page);
         s.settle();
@@ -81,8 +82,27 @@ fn opens_with_every_control_and_closes() {
         }
         assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
         root_seen |= s.sees(&root);
+        let settings =
+            |n: &&crate::stage::Node| matches!(n.role, Role::CheckBox | Role::TextInput | Role::ComboBox);
+        let places: Vec<_> = s.nodes.iter().filter(settings).map(|n| (n.label.clone(), n.rect)).collect();
+        for (label, rect) in places {
+            s.frame(vec![Input::PointerMoved(rect.center())]);
+            (0..10).for_each(|_| s.frame(vec![])); // it comes after a moment
+            helped.extend(HELP.iter().filter(|h| s.drawn.iter().any(|t| t == h.1)).map(|h| h.0));
+            assert_eq!(
+                helped.len(),
+                {
+                    hovered += 1;
+                    hovered
+                },
+                "no help on '{label}'"
+            );
+            s.frame(vec![Input::PointerGone]);
+            s.settle();
+        }
     }
     assert_eq!((found, root_seen), ([TOGGLES.len(), TEXTS.len(), 3, 1], true));
+    assert_eq!(helped.len(), HELP.len());
     s.escape();
     assert!(!s.overlays[0].visible());
     open(&mut s);

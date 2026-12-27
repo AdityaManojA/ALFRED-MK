@@ -1,4 +1,5 @@
 //! Session rules 1-10 against the fake link, fake audio and tokio's paused clock.
+mod asleep;
 mod fake_link;
 mod late;
 mod rig;

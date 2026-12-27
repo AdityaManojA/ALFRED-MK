@@ -1,5 +1,7 @@
 use super::*;
+use crate::permissions::EVERY_S;
 use crate::stage::{NEW_KEY, Stage};
+use alfred_core::bus::State;
 use alfred_core::platform::Perm;
 use egui::{Event as Input, Key};
 
@@ -63,6 +65,14 @@ fn it_goes_on_where_a_restart_ended_it_and_never_comes_back_by_itself() {
     *s.bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Granted)];
     s.bed.time.advance(EVERY_S);
     s.settle();
+    *s.bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Granted), (Perm::Browser, Grant::Unknown)];
+    s.bed.time.advance(EVERY_S);
+    s.settle();
+    let closed = format!("Cannot be checked while that app is closed: {}.", Perm::Browser.label());
+    assert!(s.sees(&closed) && !s.sees("All that Alfred needs is allowed."));
+    *s.bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Granted)];
+    s.bed.time.advance(EVERY_S);
+    s.settle();
     assert!(s.sees("All that Alfred needs is allowed."));
     s.escape();
     s.settle();
@@ -82,4 +92,41 @@ fn an_offline_try_leads_to_the_key() {
     s.settle();
     press(&mut s, "Enter a key");
     assert!(s.overlays[SETUP].visible());
+}
+
+#[test]
+fn a_long_sleep_is_not_offline() {
+    let mut s = Stage::all();
+    *s.bed.session.now.lock() = State::Offline;
+    *s.bed.session.parked.lock() = true;
+    s.bed.core.config.set(STEP, 2.into()).unwrap();
+    s.settle();
+    assert!(s.sees(TRY) && !s.sees("Enter a key"));
+    press(&mut s, "Next");
+    press(&mut s, "Get to know me");
+    assert_eq!(*s.bed.session.actions.lock(), ["wake first conversation"]);
+    assert_eq!(s.bed.session.said.lock()[0].tag, "FIRST_CONVERSATION");
+}
+
+#[test]
+fn in_the_background_the_permissions_are_not_tested_again() {
+    for on_guide in [true, false] {
+        let mut s = Stage::all();
+        *s.bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Denied)];
+        if on_guide {
+            s.bed.core.config.set(STEP, 1.into()).unwrap();
+        } else {
+            publish(&mut s, Event::OpenPermissions { row: None });
+        }
+        s.settle();
+        s.leave();
+        *s.bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Granted)];
+        s.bed.time.advance(10.0 * EVERY_S);
+        s.settle();
+        let good = if on_guide { "All that Alfred needs is allowed." } else { "Working." };
+        assert!(!s.sees(good) && s.repaint.as_secs() > 3600, "guide: {on_guide}");
+        s.leave_and_return();
+        s.settle();
+        assert!(s.sees(good), "guide: {on_guide}");
+    }
 }

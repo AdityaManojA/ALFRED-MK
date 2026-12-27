@@ -2,7 +2,7 @@
 //! of a short first conversation.
 use std::sync::{Arc, mpsc};
 
-use alfred_core::bus::{Event, EventKind, State, Subscription};
+use alfred_core::bus::{Event, EventKind, Subscription};
 use alfred_core::services::{Memory, Prompt};
 use alfred_core::{Core, Res, Services};
 use alfred_ui_kit::{Overlay, primary_button, theme};
@@ -56,7 +56,7 @@ struct Done {
 
 /// Alfred starts to ask. Err: what to say instead.
 pub(crate) fn first_conversation(services: &Services) -> Result<(), &'static str> {
-    let session = services.session.get().filter(|s| s.state() != State::Offline);
+    let session = services.session.get().filter(|s| !s.is_offline());
     let session = session.ok_or("Alfred is offline right now. Try again when he is connected.")?;
     session.wake("first conversation");
     session.say(Prompt::tagged("FIRST_CONVERSATION", QUESTIONS).key("first conversation").ttl(3600.0));

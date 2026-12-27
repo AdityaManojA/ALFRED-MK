@@ -891,6 +891,8 @@ events! {
     CloseImage,
     ConfirmRequested { key: String, title: String, detail: String, timeout_s: f64 },
     ConfirmClosed { key: String, outcome: Outcome },
+    /// After a Yes: the action has run.
+    ConfirmDone { key: String, ok: bool },
     /// reason: "missing_key" | "invalid_key"
     NeedsSetup { reason: String },
     AudioStatus { input: String, output: String, ok: bool, detail: String },
@@ -1894,7 +1896,7 @@ impl Confirm {
     }
     /// Wrong or stale key: ignored. No: ConfirmClosed(No), announces "Cancelled: <title>.".
     /// Yes: ConfirmClosed(Yes), then runs the action on a worker; its sentence, or
-    /// "That failed: <error>", is announced. Expiry: ConfirmClosed(Expired), nothing announced.
+    /// "That failed: <error>", is announced, and ConfirmDone says which it was. Expiry: ConfirmClosed(Expired), nothing announced.
     pub fn resolve(&self, key: &str, accepted: bool) { /* see the source */ }
     pub fn cancel_all(&self, outcome: Outcome) {
         self.close(|_| true, outcome);
@@ -2258,6 +2260,11 @@ pub trait SessionApi: Send + Sync {
     /// A fresh session; publishes ChatCleared.
     fn clear_chat(&self);
     fn state(&self) -> State;
+    /// No link and none on the way, so say() would only show a Toast. After a long sleep the state is
+    /// Offline too, but then a wake or a prompt connects at once: that is false here.
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline
+    }
     fn is_awake(&self) -> bool;
     /// Model turn, tool running or user speaking.
     fn is_busy(&self) -> bool;
@@ -3513,6 +3520,8 @@ pub struct FakeSession {
     pub actions: Mutex<Vec<String>>,
     pub now: Mutex<State>,
     pub awake: Mutex<bool>,
+    /// With State::Offline: only parked.
+    pub parked: Mutex<bool>,
     pub busy: Mutex<bool>,
     pub quiet_s: Mutex<f64>,
 }
@@ -3557,6 +3566,9 @@ impl SessionApi for FakeSession {
     }
     fn state(&self) -> State {
         *self.now.lock()
+    }
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline && !*self.parked.lock()
     }
     fn is_awake(&self) -> bool {
         *self.awake.lock()

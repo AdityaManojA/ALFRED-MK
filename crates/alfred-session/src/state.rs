@@ -336,11 +336,13 @@ impl TurnState {
     /// Presence is not checked here: Outbox::pop_ready decides that per prompt.
     fn foreground_idle(&self, now: f64) -> bool {
         self.net == Net::Online
-            && self.turn == Turn::Quiet
-            && self.tools == 0
-            && self.prompt_at.is_none()
+            && self.resting()
             && now >= self.echo_until
             && now - self.last_speech >= self.t.user_quiet_s
+    }
+    /// No turn, no open tool call and no prompt waiting for its reply.
+    pub fn resting(&self) -> bool {
+        self.turn == Turn::Quiet && self.tools == 0 && self.prompt_at.is_none()
     }
     /// False during the turn of a prompt that may not use tools.
     pub fn tools_allowed(&self) -> bool {

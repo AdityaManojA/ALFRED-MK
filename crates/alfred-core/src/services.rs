@@ -76,6 +76,11 @@ pub trait SessionApi: Send + Sync {
     /// A fresh session; publishes ChatCleared.
     fn clear_chat(&self);
     fn state(&self) -> State;
+    /// No link and none on the way, so say() would only show a Toast. After a long sleep the state is
+    /// Offline too, but then a wake or a prompt connects at once: that is false here.
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline
+    }
     fn is_awake(&self) -> bool;
     /// Model turn, tool running or user speaking.
     fn is_busy(&self) -> bool;

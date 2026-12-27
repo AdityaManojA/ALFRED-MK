@@ -1195,7 +1195,8 @@
       "action": "STRING",
       "name": "STRING",
       "description": "STRING",
-      "steps": "STRING"
+      "steps": "STRING",
+      "part": "NUMBER"
     },
     "required": [
       "action"

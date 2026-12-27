@@ -321,6 +321,7 @@ impl Task {
             Cmd::Retry { key_saved } => self.retry(key_saved),
             Cmd::Config(keys) => self.config_changed(&keys),
             Cmd::ClearChat => self.clear_chat(),
+            Cmd::NewChat => self.new_chat(),
             Cmd::Hold(seconds) => self.outbox.hold(self.now() + seconds),
             Cmd::Shutdown { own } => self.say_goodbye(own).await,
             Cmd::QuitSeen => self.from_bus = true,
@@ -343,6 +344,7 @@ impl Task {
         } else if !matches!(self.phase, Phase::Online | Phase::Connecting(_)) {
             return self.core.bus.toast(p.text, Level::Info); // shown now, never spoken late
         }
+        self.slept_at = self.now(); // asleep, the link stays a while longer for this
         self.outbox.put(p, self.now());
     }
 
@@ -468,6 +470,15 @@ impl Task {
         self.lines.clear();
         self.core.bus.publish(Event::ChatCleared);
         self.reconnect("clear chat", true);
+    }
+
+    /// Unlike clear_chat, what was said is still learned from; a talk too short for that goes along.
+    fn new_chat(&mut self) {
+        self.interrupt();
+        self.finish_lines();
+        self.summarise(true);
+        self.core.bus.publish(Event::ChatCleared);
+        self.reconnect("new chat", true);
     }
 
     // ---- shutdown and memory ----

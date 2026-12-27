@@ -39,6 +39,37 @@ const TOGGLES: [&str; 12] = [
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
 
+/// Shown while the mouse rests on the control of a setting.
+const HELP: [(&str, &str); 18] = [
+    ("assistant_name", "What he calls himself. The wake word stays Alfred."),
+    ("user_name", "What Alfred calls you."),
+    ("voice_name", "How Alfred sounds. A new voice starts a fresh conversation."),
+    ("thinking_enabled", "Better with hard questions, but each answer takes longer."),
+    ("proactive_audio", "Alfred stays silent when you talk to somebody else."),
+    ("input_device", "What Alfred hears you with."),
+    ("output_device", "Where Alfred's voice comes from."),
+    ("sound_effects", "A short soft note when he wakes, asks for a Yes, is done or has failed."),
+    (
+        "wake_word_enabled",
+        "Alfred sleeps when it is quiet and wakes when you say his name. Off: he stays awake.",
+    ),
+    ("push_to_talk_enabled", "Alfred hears you only while you hold the hotkey, or Ctrl+Space in his window."),
+    (
+        "global_hotkey",
+        "Works in every app: wakes Alfred or sends him to sleep. With push to talk, hold it to speak.",
+    ),
+    ("morning_brief_enabled", "The first time he wakes each day, Alfred sums up your day."),
+    ("proactive_checkins", "After a long silence Alfred may start to talk by himself, while he is awake."),
+    ("system_alerts", "Alfred tells you when the processor or the memory is nearly full."),
+    ("wellbeing_remarks", "Alfred may suggest a break, or sleep when it is late."),
+    ("ui_frosted", "What is behind the window shows through, blurred."),
+    ("screen_marks", "Rings and labels on the screen where Alfred points, clicks or types."),
+    ("start_at_login", "Alfred starts by himself when you log in to this Mac."),
+];
+fn help(key: &str) -> &'static str {
+    HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
+}
+
 /// Name and rows of each page, in the order of the list on the left. New pages go at the end.
 const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 10] = [
     ("You", SettingsSheet::page_you),
@@ -386,7 +417,7 @@ impl SettingsSheet {
                 .hint_text(hint)
                 .desired_width(width)
                 .align(egui::Align2::LEFT_CENTER);
-            let response = ui.add(field);
+            let response = ui.add(field).on_hover_text(help(key));
             left = response.lost_focus();
             response
         });
@@ -396,7 +427,7 @@ impl SettingsSheet {
     }
     fn toggle(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
         let on = self.flags.entry(key).or_default();
-        if ui.checkbox(on, label).changed() {
+        if ui.checkbox(on, label).on_hover_text(help(key)).changed() {
             let on = *on;
             self.save(key, on.into());
         }
@@ -417,6 +448,7 @@ impl SettingsSheet {
                     }
                 })
                 .response
+                .on_hover_text(help(key))
         });
         if let Some(value) = picked.filter(|v| *v != now) {
             self.texts.insert(key, value.clone());

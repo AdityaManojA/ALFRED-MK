@@ -100,6 +100,7 @@ pub(crate) struct Task {
     pub stash: Vec<String>,
     pub go_away_at: Option<f64>,
     keepalive_at: Option<f64>,
+    /// When he fell asleep, or was last told something in his sleep.
     pub slept_at: f64,
     // devices
     pub mic_open: bool,
@@ -182,7 +183,13 @@ impl Task {
         let ts = TurnState::new(t.clone(), wake_enabled(&core.config, &services));
         let ptt = core.config.flag("push_to_talk_enabled");
         let gate = Gate::new(t.clone(), core.clock.clone(), services.wake.get(), ts.gate(), ptt);
-        let snapshot = Snapshot { state: State::Offline, awake: ts.awake(), busy: false, last_user: None };
+        let snapshot = Snapshot {
+            state: State::Offline,
+            awake: ts.awake(),
+            parked: false,
+            busy: false,
+            last_user: None,
+        };
         Self {
             services,
             registry,
@@ -312,6 +319,7 @@ impl Task {
         let new = Snapshot {
             state,
             awake: self.ts.awake(),
+            parked: self.parked,
             busy: active || !self.calls.is_empty(),
             last_user: self.ts.last_user(),
         };
@@ -438,7 +446,8 @@ impl Task {
 
     async fn keepalive(&mut self, now: f64) {
         let t = &self.core.tunables;
-        if !self.ts.awake() && now - self.slept_at >= t.asleep_close_s {
+        // A prompt said to a sleeping Alfred can take a while: its work is not cut off.
+        if !self.ts.awake() && self.ts.resting() && now - self.slept_at >= t.asleep_close_s {
             self.keepalive_at = None;
             self.parked = true; // a cheap resume on wake instead of an idle socket
             return self.end_link(None, true);

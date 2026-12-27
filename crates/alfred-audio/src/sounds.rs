@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use alfred_core::bus::{Level, Outcome};
+use alfred_core::bus::Level;
 use alfred_core::{Core, Event, EventKind, State};
 use parking_lot::Mutex;
 
@@ -19,6 +19,7 @@ enum Sound {
     Listens,
     /// A Yes/No question is on the screen.
     Asks,
+    /// What the user said Yes to has worked.
     Done,
     Failed,
 }
@@ -55,7 +56,11 @@ impl Now {
         let sound = match event {
             Event::StateChanged { state } => {
                 let woke = self.asleep && matches!(state, State::Idle | State::Listening);
-                self.asleep = *state == State::Sleeping;
+                self.asleep = match state {
+                    State::Sleeping => true,
+                    State::Offline | State::Initialising => self.asleep, // the link closes in a long sleep
+                    _ => false,
+                };
                 woke.then_some(Sound::Listens)
             }
             Event::MicMuted { muted } | Event::SetMuted { muted } => {
@@ -63,7 +68,7 @@ impl Now {
                 None
             }
             Event::ConfirmRequested { .. } => Some(Sound::Asks),
-            Event::ConfirmClosed { outcome: Outcome::Yes, .. } => Some(Sound::Done),
+            Event::ConfirmDone { ok, .. } => Some(if *ok { Sound::Done } else { Sound::Failed }),
             Event::Toast { level: Level::Error, .. } => Some(Sound::Failed),
             _ => None,
         };
@@ -77,7 +82,7 @@ pub(crate) fn listen(core: &Arc<Core>, speaker: Arc<Speaker>) {
         EventKind::MicMuted,
         EventKind::SetMuted,
         EventKind::ConfirmRequested,
-        EventKind::ConfirmClosed,
+        EventKind::ConfirmDone,
         EventKind::Toast,
     ];
     let (now, config, rate) = (Mutex::new(Now::default()), core.config.clone(), core.tunables.out_rate);
@@ -112,6 +117,14 @@ mod tests {
         now.sound(&state(State::Sleeping));
         assert_eq!(now.sound(&state(State::Listening)), Some(Sound::Listens));
         assert_eq!(now.sound(&state(State::Idle)), None);
+        // after ten minutes the link was closed: he connects before he listens
+        for quiet in [State::Sleeping, State::Offline, State::Initialising] {
+            assert_eq!(now.sound(&state(quiet)), None);
+        }
+        assert_eq!(now.sound(&state(State::Idle)), Some(Sound::Listens));
+        let done = |ok| Event::ConfirmDone { key: "k".into(), ok };
+        assert_eq!(now.sound(&done(true)), Some(Sound::Done));
+        assert_eq!(now.sound(&done(false)), Some(Sound::Failed));
         let failed = Event::Toast { text: "x".into(), level: Level::Error };
         assert_eq!(now.sound(&failed), Some(Sound::Failed));
         now.sound(&Event::SetMuted { muted: true });

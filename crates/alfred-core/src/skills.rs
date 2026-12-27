@@ -11,7 +11,7 @@ use crate::{AlfredError, Res, bail};
 const FILE: &str = "SKILL.md";
 /// Longer files are read up to here.
 const MAX_BYTES: u64 = 64 * 1024;
-/// What a tool answer has room for.
+/// What a tool answer has room for; longer ones are loaded in parts.
 pub const MAX_STEPS: usize = 3500;
 const MAX_ABOUT: usize = 200;
 /// Of the system prompt.
@@ -77,7 +77,11 @@ pub fn list(paths: &Paths) -> Vec<Skill> {
         let file = dir.path().join(FILE);
         let mut raw = vec![];
         std::fs::File::open(&file).ok()?.take(MAX_BYTES).read_to_end(&mut raw).ok()?;
-        let (name, about, steps) = parse(&String::from_utf8_lossy(&raw), &dir.file_name().to_string_lossy());
+        let (name, about, mut steps) =
+            parse(&String::from_utf8_lossy(&raw), &dir.file_name().to_string_lossy());
+        if raw.len() as u64 == MAX_BYTES {
+            steps += "\n(This file is too long. The rest was not read.)";
+        }
         Some(Skill { name, about, steps, file })
     };
     let mut all: Vec<Skill> = folders.flatten().filter_map(read).collect();
@@ -85,11 +89,22 @@ pub fn list(paths: &Paths) -> Vec<Skill> {
     all
 }
 
-/// By its name or the name of its folder.
+/// The one with exactly this name, but for case, spaces and dashes: "C++" is not "C#".
+pub fn named(paths: &Paths, name: &str) -> Option<Skill> {
+    let plain = |name: &str| {
+        let words = name.split(|c: char| c.is_whitespace() || matches!(c, '-' | '_'));
+        words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    let want = plain(&plain_line(name, 60));
+    list(paths).into_iter().find(|s| plain(&s.name) == want)
+}
+
+/// By its name, else by one that differs only in symbols, or by the name of its folder.
 pub fn find(paths: &Paths, name: &str) -> Option<Skill> {
     let want = slug(name);
     let folder = |s: &Skill| s.file.parent().and_then(|p| p.file_name()).map(|n| slug(&n.to_string_lossy()));
-    list(paths).into_iter().find(|s| slug(&s.name) == want || folder(s).as_deref() == Some(&*want))
+    let close = |s: &Skill| slug(&s.name) == want || folder(s).as_deref() == Some(&*want);
+    named(paths, name).or_else(|| list(paths).into_iter().find(close))
 }
 
 /// Writes a new skill, or a new text for the one with this name.
@@ -98,7 +113,13 @@ pub fn save(paths: &Paths, name: &str, about: &str, steps: &str) -> Res<()> {
     if key.is_empty() {
         bail!("What should the skill be called?");
     }
-    let file = find(paths, &name).map_or_else(|| folder(paths).join(key).join(FILE), |s| s.file);
+    let free = || {
+        let folders =
+            (1..).map(|n| folder(paths).join(if n == 1 { key.clone() } else { format!("{key}-{n}") }));
+        folders.into_iter().find(|f| !f.exists())
+    };
+    let file = named(paths, &name).map(|s| s.file).or_else(|| Some(free()?.join(FILE)));
+    let Some(file) = file else { bail!("I could not write to the skills folder.") };
     let text = format!("---\nname: {name}\ndescription: {about}\n---\n\n{}\n", steps.trim());
     atomic_write(&file, text.as_bytes()).map_err(|e| {
         log::warn!("skills.not_saved {e}");
@@ -135,14 +156,27 @@ mod tests {
         let bed = TestBed::new();
         let paths = &bed.core.paths;
         assert!(list(paths).is_empty() && prompt_block(paths).is_empty());
-        save(paths, "../Weekly Report!", "The numbers\nof the week", "1. Open the sheet.").unwrap();
+        save(paths, "../Weekly Report", "The numbers\nof the week", "1. Open the sheet.").unwrap();
         let file = folder(paths).join("weekly-report/SKILL.md");
         let skill = find(paths, "weekly report").unwrap();
         assert_eq!((&skill.file, &*skill.about), (&file, "The numbers of the week"));
-        save(paths, "weekly-report", "New", "2. Close it.").unwrap();
+        save(paths, "../weekly-report", "New", "2. Close it.").unwrap();
         let all = list(paths);
         assert_eq!((all.len(), &*all[0].steps, &*all[0].about), (1, "2. Close it.", "New"));
         assert!(save(paths, "../..", "x", "y").is_err());
+    }
+
+    #[test]
+    fn names_that_differ_in_symbols_are_different_skills() {
+        let bed = TestBed::new();
+        let paths = &bed.core.paths;
+        for (name, steps) in [("C++", "plus"), ("C#", "sharp"), ("c", "plain"), ("c++", "newer")] {
+            save(paths, name, "d", steps).unwrap();
+        }
+        let steps = |name: &str| find(paths, name).unwrap().steps;
+        assert_eq!((list(paths).len(), steps("C++"), steps("c#")), (3, "newer".into(), "sharp".into()));
+        assert_eq!(steps("C"), "plain");
+        assert!(named(paths, "C!").is_none() && find(paths, "C!").is_some(), "close is enough to load");
     }
 
     #[test]

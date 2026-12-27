@@ -10,7 +10,7 @@ use egui::{Align, Align2, Button, Context, Label, Layout, Order, Rect, RichText,
 
 use crate::{area, dim, heading, keep_order, layer, panel, question_open, toasts};
 
-/// While the panel is open.
+/// While the panel is open and the window active.
 pub(crate) const EVERY_S: f64 = 2.0;
 const SCROLLS: u8 = 3;
 /// Worth a word at the start: common requests need them. Camera and other apps can wait.
@@ -103,6 +103,21 @@ impl Health {
             ctx.request_repaint();
         };
         self.core.workers.spawn("permissions", Box::new(job));
+    }
+    /// While a panel shows the results. In the background only the first test (`next` is 0) runs: macOS can
+    /// leave a test hanging, as on a locked screen, and nobody is there to see it.
+    pub fn keep_testing(&mut self, ctx: &Context, next: &mut f64) {
+        if *next > 0.0 && !self.focused {
+            return; // logic() tests when the window becomes active
+        }
+        let now = self.core.clock.mono();
+        if now >= *next {
+            *next = now + EVERY_S;
+            self.test(ctx);
+        }
+        if self.focused {
+            ctx.request_repaint_after_secs((*next - now) as f32);
+        }
     }
     /// True when there are new results. `shown`: test again each time the window becomes active.
     pub fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
@@ -215,12 +230,7 @@ impl Overlay for PermissionsPanel {
         }
         self.health.logic(ctx, self.open);
         if self.open {
-            let now = self.core.clock.mono();
-            if now >= self.next {
-                self.next = now + EVERY_S;
-                self.health.test(ctx);
-            }
-            ctx.request_repaint_after_secs((self.next - now) as f32);
+            self.health.keep_testing(ctx, &mut self.next);
         }
         keep_order(ctx, self.layer, self.open);
         self.covered = question_open(ctx);

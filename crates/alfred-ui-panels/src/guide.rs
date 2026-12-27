@@ -2,14 +2,14 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use alfred_core::bus::{Event, EventKind, Level, State, Subscription};
+use alfred_core::bus::{Event, EventKind, Level, Subscription};
 use alfred_core::platform::{Grant, Platform};
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, primary_button, theme};
 use egui::{Align, Align2, Context, Label, Layout, Order, Rect, RichText, TextEdit, Ui, vec2};
 use parking_lot::Mutex;
 
-use crate::permissions::{EVERY_S, Health, IMPORTANT};
+use crate::permissions::{Health, IMPORTANT};
 use crate::{area, dim, heading, is_open, keep_order, layer, memory, panel, question_open};
 
 /// Config: the number of the step, OVER at the end. Missing: this Alfred never needed the guide.
@@ -116,15 +116,24 @@ impl Guide {
 
     fn permissions(&mut self, ui: &mut Ui) {
         let rows = self.health.rows.as_ref();
-        let missing: Option<Vec<&str>> = rows.map(|rows| {
-            let off = rows.iter().filter(|(p, g)| IMPORTANT.contains(p) && *g != Grant::Granted);
-            off.map(|(p, _)| p.label()).collect()
-        });
-        let text = match missing {
-            None => "Checking.".to_owned(),
-            Some(m) if m.is_empty() => "All that Alfred needs is allowed.".to_owned(),
-            Some(m) => format!("Not allowed yet: {}. Each one is explained in the list.", m.join(", ")),
+        let names = |wanted: fn(Grant) -> bool| -> Vec<&str> {
+            let rows = rows.into_iter().flatten().filter(|(p, g)| IMPORTANT.contains(p) && wanted(*g));
+            rows.map(|(p, _)| p.label()).collect()
         };
+        let missing = names(|g| g.is_missing() || g == Grant::NotAsked);
+        let unknown = names(|g| g == Grant::Unknown);
+        let mut text = match (rows, missing.is_empty(), unknown.is_empty()) {
+            (None, ..) => "Checking.".to_owned(),
+            (_, false, _) => {
+                format!("Not allowed yet: {}. Each one is explained in the list.", missing.join(", "))
+            }
+            (_, true, true) => "All that Alfred needs is allowed.".to_owned(),
+            (_, true, false) => String::new(),
+        };
+        if !unknown.is_empty() {
+            text += &format!(" Cannot be checked while that app is closed: {}.", unknown.join(", "));
+        }
+        let text = text.trim_start();
         ui.add(Label::new(text).wrap());
         if ui.button("Show permissions").clicked() {
             self.core.bus.publish(Event::OpenPermissions { row: None });
@@ -133,7 +142,7 @@ impl Guide {
     }
     fn samples(&mut self, ui: &mut Ui) {
         ui.add(Label::new(TRY).wrap());
-        if self.services.session.get().is_none_or(|s| s.state() == State::Offline) {
+        if self.services.session.get().is_none_or(|s| s.is_offline()) {
             ui.add(Label::new("Alfred is offline right now. He needs the internet and a Gemini key.").wrap());
             if ui.button("Enter a key").clicked() {
                 self.core.bus.publish(Event::NeedsSetup { reason: "missing_key".into() });
@@ -212,12 +221,7 @@ impl Overlay for Guide {
         let testing = self.visible() && self.step == 1;
         self.health.logic(ctx, testing);
         if testing {
-            let now = self.core.clock.mono();
-            if now >= self.next {
-                self.next = now + EVERY_S;
-                self.health.test(ctx);
-            }
-            ctx.request_repaint_after_secs((self.next - now) as f32);
+            self.health.keep_testing(ctx, &mut self.next);
         }
         keep_order(ctx, self.layer, self.visible());
     }
