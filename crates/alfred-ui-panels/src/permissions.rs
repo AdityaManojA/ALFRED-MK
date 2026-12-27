@@ -30,8 +30,8 @@ fn status(which: Perm, grant: Grant) -> &'static str {
             "Off. If System Settings shows it on, that entry is for an older build: press Repair."
         }
         (Grant::Denied, Perm::Screen) => {
-            "Off. If you have just turned it on, quit Alfred and open it again. If it stays off here, press \
-             Repair."
+            "Off. If System Settings shows Alfred on, that switch is for an older build: press \
+             Repair. Only if you turned it on a moment ago: quit Alfred and open it again."
         }
         (Grant::Denied, Perm::Browser | Perm::Apps) => {
             "Off. At least one app is not allowed. Turn it on in System Settings, or press Repair: that clears \
@@ -61,10 +61,10 @@ fn offers(which: Perm, grant: Grant) -> (bool, bool) {
 
 fn repaired(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "The switch is off now. Turn Alfred on once more in System Settings.",
+        Perm::Accessibility => "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing).",
         Perm::Screen => {
-            "The switch is off now. Turn Alfred on once more in System Settings, then quit Alfred and open it \
-             again."
+            "The old entry is gone and System Settings is open. Turn Alfred on in the top list (press + and \
+             choose Alfred if it is missing), then quit Alfred and open it again."
         }
         Perm::Browser | Perm::Apps => {
             "The old answers for every app Alfred controls are gone. Choose Allow each time macOS asks: now, and \

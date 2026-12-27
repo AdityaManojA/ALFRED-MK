@@ -138,15 +138,29 @@ impl MacPlatform {
         Ok(())
     }
 
+    /// Every try is in the log: a repair that fails must not vanish.
     pub(crate) fn repair_permission(&self, which: Perm) -> Res<()> {
+        let done = self.repair(which);
+        match &done {
+            Ok(()) => log::info!("permissions: reset {which:?}"),
+            Err(e) => log::warn!("permissions: repair of {which:?} failed: {}", e.say),
+        }
+        done
+    }
+    fn repair(&self, which: Perm) -> Res<()> {
         let bundle = self.os.bundle_id();
         let command = reset_command(which, &bundle)?;
         let refused = self.other_app(which); // nothing tells after the reset
         self.run(&command, "macOS did not let me remove the old entry.")?;
-        log::info!("permissions: reset {which:?}");
         self.seen.store(false, Relaxed);
         match which {
             Perm::Browser | Perm::Apps => self.ask_about(refused),
+            Perm::Accessibility | Perm::Screen => {
+                // The reset takes Alfred off the list; asking puts it back, and the page is where the switch is.
+                self.ask_permission(which)?;
+                let _ = self.permission_settings(which);
+                Ok(())
+            }
             _ => self.ask_permission(which),
         }
     }
@@ -213,6 +227,7 @@ mod tests {
             let r = Rig::new();
             *r.os.bundles.lock() = vec!["com.brave.Browser", SYSTEM_EVENTS];
             r.bed.proc.on(&["tccutil"], "");
+            r.bed.proc.on(&["open"], "");
             for other in ["", "com.apple.Terminal", "com.alfred.mark-xi", "All"] {
                 *r.os.bundle.lock() = other.into();
                 assert!(r.p().repair_permission(which).is_err(), "{other}");
@@ -220,7 +235,11 @@ mod tests {
             assert!(r.bed.proc.argvs().is_empty() && r.os.done().is_empty());
             *r.os.bundle.lock() = ALFRED.into();
             r.p().repair_permission(which).unwrap();
-            assert_eq!(r.bed.proc.argvs(), [["tccutil", "reset", service, "com.alfred.mark-xii"]]);
+            let argvs = r.bed.proc.argvs();
+            assert_eq!(argvs[0], ["tccutil", "reset", service, "com.alfred.mark-xii"]);
+            let opens_page = matches!(which, Perm::Accessibility | Perm::Screen);
+            assert_eq!(argvs.len(), 1 + opens_page as usize, "{which:?}");
+            assert!(!opens_page || argvs[1][0] == "open" && argvs[1][1].ends_with(names(which).0));
             assert_eq!(r.os.done(), [asked]);
         }
         let r = Rig::new();
