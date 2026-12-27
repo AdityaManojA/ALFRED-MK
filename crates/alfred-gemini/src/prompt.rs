@@ -180,7 +180,8 @@ mod tests {
             assert!(text.contains(&format!("[{tag}]")), "{tag}");
         }
         let full = build(&bed, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        assert!(full.chars().count() / 4 < 1800); // about 4 characters per token
+        let size = full.chars().count();
+        assert!(size / 4 < 1800, "{size}"); // about 4 characters per token
     }
 
     #[test]

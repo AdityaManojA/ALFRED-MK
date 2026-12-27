@@ -14,7 +14,8 @@ pub const VOICES: [&str; 5] = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"];
 /// A key whose lower-case name contains one of these holds a secret.
 pub const SECRET_WORDS: [&str; 4] = ["key", "secret", "token", "password"];
 
-/// Defaults: the Python DEFAULTS table plus `screen_marks`, `look_only` and `distracting_sites` (a default beats the caller's fallback).
+/// Defaults: the Python DEFAULTS table plus `screen_marks`, `pointer_orb`, `notch_capsule`, `look_only` and
+/// `distracting_sites` (a default beats the caller's fallback).
 pub fn defaults() -> Map<String, Value> {
     let table = json!({
         "assistant_name": "Alfred", "user_name": "", "voice_name": "Charon",
@@ -26,7 +27,8 @@ pub fn defaults() -> Map<String, Value> {
         "morning_brief_enabled": false, "proactive_checkins": false,
         "system_alerts": false, "wellbeing_remarks": false,
         "input_device": "", "output_device": "", "camera_index": 0,
-        "ui_frosted": true, "debug_timestamps": false, "screen_marks": true,
+        "ui_frosted": true, "debug_timestamps": false, "screen_marks": true, "pointer_orb": "medium",
+        "notch_capsule": true,
         "suppress_other_media": true, "video_play_destination": "app",
         "city": "", "global_hotkey": "", "start_at_login": false,
         "look_only": false,

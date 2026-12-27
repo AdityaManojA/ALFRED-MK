@@ -1,7 +1,7 @@
 //! computer_control.
 use std::io::Write;
 
-use alfred_core::marks::{Area, Mark, Pointing};
+use alfred_core::marks::{self, Area, Mark, Pointing};
 use alfred_core::platform::Button;
 use alfred_core::services::Ask;
 use alfred_core::text::ratio;
@@ -121,6 +121,7 @@ fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
 fn click(ctx: &ToolCtx, x: i32, y: i32, button: Button, count: u8, words: &str) -> Res<()> {
     let point = Pointing::new(ctx);
     point.show(words, Some(Mark::Target { to: Area::point(x, y) }))?;
+    marks::let_through(&ctx.core);
     no_question_open(ctx)?; // one may have opened meanwhile
     ctx.platform.click(x, y, button, count)
 }
@@ -215,6 +216,7 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
             }
             let amount = args.int("amount", 3)?.saturating_abs().clamp(1, 50) as i32;
             let positive = direction == "up" || direction == "left"; // the Platform contract
+            marks::let_through(&ctx.core); // the wheel turns where the pointer is
             p.scroll(if positive { amount } else { -amount }, direction == "left" || direction == "right")?;
             format!("Scrolled {direction}.")
         }
@@ -350,14 +352,15 @@ mod tests {
     fn a_click_is_shown_first_and_cleared_after() {
         use alfred_core::bus::{Event, EventKind};
         use alfred_core::marks::MarkOp;
-        let bed = TestBed::with(register);
+        let bed = TestBed::with(crate::register);
         let click = json!({"action": "click", "x": 5, "y": 6});
         say(&bed, click.clone());
         let ops = bed.seen(EventKind::Marks);
-        assert_eq!(ops.len(), 3);
+        assert_eq!(ops.len(), 4);
         let target = Mark::Target { to: Area::point(5, 6) };
         assert!(matches!(&ops[1], Event::Marks { op: MarkOp::Put { mark, .. } } if *mark == target));
-        assert_eq!(ops[2], Event::Marks { op: MarkOp::Clear { group: "task/".into() } });
+        assert_eq!(ops[2], Event::Marks { op: MarkOp::Through }, "a card over it lets the click through");
+        assert_eq!(ops[3], Event::Marks { op: MarkOp::Clear { group: "task/".into() } });
 
         // cancelled while the crosshair is on its way: no click
         let ctx = bed.ctx();
@@ -365,9 +368,24 @@ mod tests {
         bed.registry.call("computer_control", click.clone(), &ctx, 4_000);
         assert_eq!(bed.platform.called().len(), 1);
         bed.core.config.set("screen_marks", false.into()).unwrap();
+        let through = [Event::Marks { op: MarkOp::Through }];
+        let scroll = json!({"action": "scroll"});
+        for own in [&click, &scroll] {
+            bed.events.lock().clear();
+            say(&bed, own.clone());
+            assert_eq!(
+                bed.seen(EventKind::Marks),
+                through,
+                "the capsule takes clicks without the marks: {own}"
+            );
+        }
+        bed.events.lock().clear();
+        bed.call("computer_settings", json!({"action": "scroll_down"}));
+        assert_eq!(bed.seen(EventKind::Marks), through);
+        bed.core.config.set("notch_capsule", false.into()).unwrap();
         bed.events.lock().clear();
         say(&bed, click);
-        assert_eq!((bed.seen(EventKind::Marks).len(), bed.platform.called().len()), (0, 2));
+        assert_eq!((bed.seen(EventKind::Marks).len(), bed.platform.called().len()), (0, 5));
     }
 
     #[test]

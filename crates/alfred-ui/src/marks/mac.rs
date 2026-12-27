@@ -1,8 +1,9 @@
 //! The panels the marks are drawn on, never in the way of the mouse and never with the keyboard. Each
 //! display has a high one over everything, for what is small, and a low one under menus and system
 //! windows, for cards and the spotlight. They exist only while something is up.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -15,14 +16,13 @@ use dispatch2::DispatchQueue;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
     NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
     NSForegroundColorAttributeName, NSGraphicsContext, NSPanel, NSPopUpMenuWindowLevel, NSScreen,
-    NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-    NSWorkspaceDidActivateApplicationNotification,
+    NSStringDrawing, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_core_graphics::{CGColor, CGContext};
 use objc2_foundation::{
@@ -30,7 +30,14 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
+use super::cards::Button;
 use super::draw::{CELL, Prim};
+use super::jobs::Jobs;
+use super::mac_cards::{CardPanel, pictures};
+use super::mac_demo::demo_cards;
+use super::mac_orb::Small;
+use super::mac_orb_demo::demo_orb;
+use super::orb::{Companion, radius};
 use super::scene::{COLUMNS, Scene, View, from_event};
 
 /// How far the light of a cell reaches, in points.
@@ -39,6 +46,8 @@ const GLOW: f64 = 7.5;
 thread_local! {
     /// Main thread only. Never borrowed while AppKit may call back into it.
     static GLASS: RefCell<Option<Glass>> = const { RefCell::new(None) };
+    /// This process was the active app during `pump`.
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Listens until dropped.
@@ -61,22 +70,35 @@ impl Host {
             EventKind::Interrupt,
             EventKind::ShuttingDown,
             EventKind::ConfirmRequested,
+            EventKind::ConfirmClosed,
+            EventKind::Job,
         ];
         let hand_off = move |e: &Event| {
             let _ = tell.send(e.clone());
             DispatchQueue::main().exec_async(tick);
         };
-        let glass = Glass {
+        let mut glass = Glass {
             core: core.clone(),
             events,
             scene: Scene::default(),
             levels: VecDeque::from(vec![0.0; COLUMNS]),
             screens: vec![],
             panes: vec![],
-            close: None,
+            cards: vec![],
+            pictures: pictures(core),
             timer: None,
             photographed,
+            on: core.config.flag("screen_marks"),
+            orb: Companion::default(),
+            orb_panel: None,
+            hint: String::new(),
+            jobs: Jobs::default(),
+            jobs_panel: None,
+            asking: false,
+            level_at: 0.0,
+            stand_in: None,
         };
+        glass.settings();
         GLASS.set(Some(glass));
         let moved = RcBlock::new(|_: NonNull<NSNotification>| DispatchQueue::main().exec_async(moved));
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -100,7 +122,7 @@ impl Drop for Host {
 }
 
 /// From the bus and from the timer.
-fn tick() {
+pub(super) fn tick() {
     with(|glass, mtm| glass.tick(mtm));
 }
 /// Another app or Space came to the front.
@@ -111,7 +133,7 @@ fn moved() {
         glass.tick(mtm);
     });
 }
-fn with<R>(f: impl FnOnce(&mut Glass, MainThreadMarker) -> R) -> Option<R> {
+pub(super) fn with<R>(f: impl FnOnce(&mut Glass, MainThreadMarker) -> R) -> Option<R> {
     let mtm = MainThreadMarker::new()?;
     // A second borrow would abort the process inside an AppKit callback; losing one pass is harmless.
     GLASS.with(|g| g.try_borrow_mut().ok()?.as_mut().map(|g| f(g, mtm)))
@@ -123,89 +145,113 @@ struct Pane {
     panel: Retained<Glazing>,
     canvas: Retained<Canvas>,
 }
-struct Glass {
-    core: Arc<Core>,
+pub(super) struct Glass {
+    pub(super) core: Arc<Core>,
     events: Receiver<Event>,
-    scene: Scene,
-    levels: VecDeque<f32>,
-    screens: Vec<Rect>,
+    pub(super) scene: Scene,
+    pub(super) levels: VecDeque<f32>,
+    pub(super) screens: Vec<Rect>,
     panes: Vec<Pane>,
-    /// The only part that takes clicks: the x of the card.
-    close: Option<(Rect, Retained<Glazing>)>,
+    /// The only panels that take clicks.
+    pub(super) cards: Vec<CardPanel>,
+    /// Where pictures of cards go.
+    pub(super) pictures: PathBuf,
     timer: Option<Retained<NSTimer>>,
-    photographed: bool,
+    pub(super) photographed: bool,
+    /// The setting `screen_marks`: without it nothing is drawn.
+    pub(super) on: bool,
+    pub(super) orb: Companion,
+    pub(super) orb_panel: Option<Small>,
+    pub(super) hint: String,
+    pub(super) jobs: Jobs,
+    pub(super) jobs_panel: Option<Small>,
+    /// A question waits for its Yes or No.
+    pub(super) asking: bool,
+    level_at: f64,
+    /// The demo's own pointer: it must not move the user's.
+    pub(super) stand_in: Option<Pos2>,
 }
 impl Drop for Glass {
     fn drop(&mut self) {
+        self.close_small();
         self.clear();
     }
 }
 impl Glass {
-    fn clear(&mut self) {
+    fn settings(&mut self) {
+        let config = &self.core.config;
+        self.orb.radius = radius(&config.str("pointer_orb"));
+        let key = config.str("global_hotkey");
+        self.hint =
+            if key.is_empty() { "say \"go to sleep\" to end".into() } else { format!("{key} ends this") };
+    }
+    fn stop_timer(&mut self) {
         if let Some(t) = self.timer.take() {
             t.invalidate();
         }
-        for panel in self.panes.drain(..).map(|p| p.panel).chain(self.close.take().map(|c| c.1)) {
+    }
+    fn clear(&mut self) {
+        self.stop_timer();
+        for panel in self.panes.drain(..).map(|p| p.panel).chain(self.cards.drain(..).map(|c| c.panel)) {
             panel.close();
         }
     }
 
     fn tick(&mut self, mtm: MainThreadMarker) {
         let (now, screens) = (self.core.clock.mono(), crate::mac::screens());
-        let pointer = pointer(&screens);
+        let pointer = self.stand_in.unwrap_or_else(|| pointer(&screens));
+        let active = NSApplication::sharedApplication(mtm).isActive();
         self.scene.screens.clone_from(&screens);
         self.scene.still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         while let Ok(event) = self.events.try_recv() {
             let on = self.core.config.flag("screen_marks");
+            self.on = on;
+            self.jobs.event(&event, now);
+            self.orb.event(&event, now, &text_width);
+            match &event {
+                Event::ConfirmRequested { .. } => self.asking = true,
+                Event::ConfirmClosed { .. } => self.asking = false,
+                Event::ConfigChanged { keys } => {
+                    self.settings();
+                    if on && keys.iter().any(|k| k == "pointer_orb") {
+                        self.orb.preview(now);
+                    }
+                }
+                _ => {}
+            }
             if !on && matches!(event, Event::ConfigChanged { .. }) {
                 self.scene.apply(MarkOp::Clear { group: String::new() }, now, pointer);
             }
-            let allowed = on && !NSApplication::sharedApplication(mtm).isActive();
+            if matches!(event, Event::Interrupt) {
+                self.scene.stop(now);
+                continue;
+            }
+            // With the orb the words show beside it.
+            let allowed = on && !active && self.orb.radius.is_none();
             if let Some(op) = from_event(event, self.scene.heard(now), allowed) {
-                self.scene.apply(op, now, pointer);
+                // The orb itself goes to work.
+                let start =
+                    if self.orb.is_up(now) && self.orb.radius.is_some() { self.orb.at } else { pointer };
+                self.scene.apply(op, now, start);
             }
         }
-        if let Some(t) = self.timer.take() {
-            t.invalidate();
-        }
-        let next = self.scene.next(now);
-        if self.scene.is_empty() {
-            return self.clear();
-        }
-        if self.screens != screens {
-            self.clear();
-        }
-        for low in [true, false] {
-            let has = self.scene.has(low);
-            if !has {
-                self.panes.extract_if(.., |p| p.low == low).for_each(|p| p.panel.close());
-            } else if !self.panes.iter().any(|p| p.low == low) {
-                let all = NSScreen::screens(mtm);
-                let new =
-                    all.iter().zip(&screens).map(|(s, at)| pane(mtm, s.frame(), *at, low, self.photographed));
-                self.panes.extend(new);
-            }
-        }
-        self.screens = screens;
-        if self.scene.heard(now) {
+        self.stop_timer();
+        if now >= self.level_at + 0.03 {
             let mic = self.core.meter.mic();
             self.levels.pop_front();
             self.levels.push_back(if mic.is_finite() { mic.clamp(0.0, 1.0) } else { 0.0 });
+            self.level_at = now;
         }
-        let levels = self.levels.make_contiguous();
-        let mut close = None;
-        for p in &self.panes {
-            let view = View {
-                screen: p.screen,
-                active: p.screen.contains(pointer),
-                levels,
-                text_width: &text_width,
-            };
-            p.canvas.show(self.scene.paint(now, &view, p.low));
-            close = close.or(self.scene.close_box(now, &view));
+        self.scene.arrange(now, pointer, &text_width);
+        let next = self.scene.next(now);
+        if self.screens != screens {
+            self.clear();
         }
-        self.place_close(close, mtm);
-        if let Some(wait) = next {
+        self.screens = screens;
+        let orb = self.sync_orb(now, pointer, !active, mtm);
+        let jobs = self.sync_jobs(now, mtm);
+        self.sync_marks(now, pointer, mtm);
+        if let Some(wait) = next.into_iter().chain(orb).chain(jobs).min_by(f64::total_cmp) {
             let block = RcBlock::new(|_| tick());
             // SAFETY: the block takes the timer and captures nothing.
             unsafe {
@@ -215,56 +261,60 @@ impl Glass {
             }
         }
     }
-
-    fn place_close(&mut self, at: Option<Rect>, mtm: MainThreadMarker) {
-        if self.close.as_ref().map(|c| c.0) == at {
-            return;
+    fn sync_marks(&mut self, now: f64, pointer: Pos2, mtm: MainThreadMarker) {
+        if self.scene.is_empty() {
+            for p in self.panes.drain(..) {
+                p.panel.close();
+            }
+            return self.sync_cards(now, mtm); // it tells which ones ended
         }
-        if let Some((_, panel)) = self.close.take() {
-            panel.close();
+        for low in [true, false] {
+            let has = self.scene.has(low);
+            if !has {
+                self.panes.extract_if(.., |p| p.low == low).for_each(|p| p.panel.close());
+            } else if !self.panes.iter().any(|p| p.low == low) {
+                let all = NSScreen::screens(mtm);
+                let new = all
+                    .iter()
+                    .zip(&self.screens)
+                    .map(|(s, at)| pane(mtm, s.frame(), *at, low, self.photographed));
+                self.panes.extend(new);
+                // A new low panel must not lie over the cards.
+                self.cards.iter().for_each(|c| c.panel.orderFrontRegardless());
+            }
         }
-        self.scene.hot = false;
-        self.close = at.map(|at| {
-            let panel = glazing(mtm, unflip(at, mtm), true, self.photographed);
-            // Clicks go through a window that is fully clear.
-            panel.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.02)));
-            panel.setIgnoresMouseEvents(false);
-            let size = NSSize::new(at.width().into(), at.height().into());
-            let button = CloseButton::alloc(mtm).set_ivars(());
-            // SAFETY: NSView's initialiser; the button lives as long as its tracking area.
-            let button: Retained<CloseButton> =
-                unsafe { msg_send![super(button), initWithFrame: NSRect::new(NSPoint::ZERO, size)] };
-            let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways;
-            let area = unsafe {
-                NSTrackingArea::initWithRect_options_owner_userInfo(
-                    NSTrackingArea::alloc(),
-                    button.bounds(),
-                    options,
-                    Some(&button),
-                    None,
-                )
+        let levels = self.levels.make_contiguous();
+        for p in &self.panes {
+            let view = View {
+                screen: p.screen,
+                active: p.screen.contains(pointer),
+                levels,
+                text_width: &text_width,
             };
-            button.addTrackingArea(&area);
-            panel.setContentView(Some(&button));
-            panel.orderFrontRegardless();
-            (at, panel)
-        });
+            p.canvas.show(self.scene.paint(now, &view, p.low));
+        }
+        self.sync_cards(now, mtm);
     }
 }
 
 /// The pointer, in points of the desktop.
-fn pointer(screens: &[Rect]) -> Pos2 {
+pub(super) fn pointer(screens: &[Rect]) -> Pos2 {
     let (p, top) = (NSEvent::mouseLocation(), screens.first().map_or(0.0, |s| s.height()));
     pos2(p.x as f32, top - p.y as f32)
 }
 /// Desktop points to AppKit's, whose origin is the bottom left of the main display.
-fn unflip(r: Rect, mtm: MainThreadMarker) -> NSRect {
+pub(super) fn unflip(r: Rect, mtm: MainThreadMarker) -> NSRect {
     let top = NSScreen::screens(mtm).firstObject().map_or(0.0, |s| s.frame().size.height);
     let size = NSSize::new(r.width().into(), r.height().into());
     NSRect::new(NSPoint::new(r.min.x.into(), top - f64::from(r.max.y)), size)
 }
 
-fn glazing(mtm: MainThreadMarker, frame: NSRect, low: bool, photographed: bool) -> Retained<Glazing> {
+pub(super) fn glazing(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    low: bool,
+    photographed: bool,
+) -> Retained<Glazing> {
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
     let this = Glazing::alloc(mtm).set_ivars(());
     // SAFETY: NSPanel's designated initialiser; Rust owns the panel, so closing must not release it.
@@ -300,13 +350,16 @@ fn glazing(mtm: MainThreadMarker, frame: NSRect, low: bool, photographed: bool) 
 }
 fn pane(mtm: MainThreadMarker, frame: NSRect, screen: Rect, low: bool, photographed: bool) -> Pane {
     let panel = glazing(mtm, frame, low, photographed);
-    let canvas = Canvas::alloc(mtm).set_ivars((screen, RefCell::default()));
-    // SAFETY: NSView's initialiser.
-    let canvas: Retained<Canvas> =
-        unsafe { msg_send![super(canvas), initWithFrame: NSRect::new(NSPoint::ZERO, frame.size)] };
+    let canvas = canvas(mtm, screen, frame.size);
     panel.setContentView(Some(&canvas));
     panel.orderFrontRegardless();
     Pane { screen, low, panel, canvas }
+}
+/// A view of `size` that shows the part `screen` of a picture.
+pub(super) fn canvas(mtm: MainThreadMarker, screen: Rect, size: NSSize) -> Retained<Canvas> {
+    let canvas = Canvas::alloc(mtm).set_ivars((Cell::new(screen), RefCell::default()));
+    // SAFETY: NSView's initialiser.
+    unsafe { msg_send![super(canvas), initWithFrame: NSRect::new(NSPoint::ZERO, size)] }
 }
 
 fn font(size: f32, bold: bool) -> Retained<NSFont> {
@@ -314,7 +367,7 @@ fn font(size: f32, bold: bool) -> Retained<NSFont> {
     let weight = unsafe { if bold { NSFontWeightBold } else { NSFontWeightRegular } };
     NSFont::monospacedSystemFontOfSize_weight(size.into(), weight)
 }
-fn text_width(text: &str, size: f32, bold: bool) -> f32 {
+pub(super) fn text_width(text: &str, size: f32, bold: bool) -> f32 {
     let font = font(size, bold);
     if text.is_ascii() {
         return text.len() as f32 * font.maximumAdvancement().width as f32;
@@ -330,7 +383,7 @@ fn text_width(text: &str, size: f32, bold: bool) -> f32 {
 fn parts(c: Color32) -> [f64; 4] {
     c.to_srgba_unmultiplied().map(|v| f64::from(v) / 255.0)
 }
-fn draw(prim: &Prim) {
+pub(super) fn draw(prim: &Prim) {
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
     let c = Some(&*ctx);
     let fill = |colour: Color32| {
@@ -338,6 +391,12 @@ fn draw(prim: &Prim) {
         CGContext::set_rgb_fill_color(c, r, g, b, a);
     };
     match prim {
+        Prim::Clip { rect, of } => {
+            CGContext::save_g_state(c);
+            CGContext::clip_to_rect(c, ns(*rect));
+            of.iter().for_each(draw);
+            CGContext::restore_g_state(c);
+        }
         Prim::Fill { rect, colour } => {
             fill(*colour);
             CGContext::fill_rect(c, ns(*rect));
@@ -375,7 +434,7 @@ fn draw(prim: &Prim) {
         }
     }
 }
-fn ns(r: Rect) -> NSRect {
+pub(super) fn ns(r: Rect) -> NSRect {
     NSRect::new(
         NSPoint::new(r.min.x.into(), r.min.y.into()),
         NSSize::new(r.width().into(), r.height().into()),
@@ -384,7 +443,7 @@ fn ns(r: Rect) -> NSRect {
 /// Everything `prim` touches, its glow included.
 fn reach(prim: &Prim) -> Rect {
     match prim {
-        Prim::Fill { rect, .. } => *rect,
+        Prim::Fill { rect, .. } | Prim::Clip { rect, .. } => *rect,
         Prim::Cells { at, .. } => {
             let mut r = Rect::NOTHING;
             for (x, y) in at {
@@ -403,7 +462,7 @@ define_class!(
     // SAFETY: NSPanel may be subclassed; both overrides only answer a question.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
-    struct Glazing;
+    pub(super) struct Glazing;
     impl Glazing {
         #[unsafe(method(canBecomeKeyWindow))]
         fn key(&self) -> bool {
@@ -420,8 +479,8 @@ define_class!(
     // SAFETY: NSView may be subclassed; there is no Drop.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = (Rect, RefCell<Vec<Prim>>)]
-    struct Canvas;
+    #[ivars = (Cell<Rect>, RefCell<Vec<Prim>>)]
+    pub(super) struct Canvas;
     impl Canvas {
         #[unsafe(method(isFlipped))]
         fn flipped(&self) -> bool {
@@ -431,66 +490,74 @@ define_class!(
         fn draw_rect(&self, _dirty: NSRect) {
             let (screen, picture) = self.ivars();
             let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-            CGContext::translate_ctm(Some(&ctx), (-screen.min.x).into(), (-screen.min.y).into());
+            let corner = screen.get().min;
+            CGContext::translate_ctm(Some(&ctx), (-corner.x).into(), (-corner.y).into());
             picture.borrow().iter().for_each(draw);
+        }
+        // Only the panel of the jobs lets the mouse get here.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, event: &NSEvent) {
+            let (at, r) = (event.locationInWindow(), self.ivars().0.get());
+            let at = pos2(r.min.x + at.x as f32, r.max.y - at.y as f32);
+            // Told after the borrow: whoever hears it may publish.
+            if let Some((bus, event)) = with(|g, _| (g.core.bus.clone(), g.press_job(at))) {
+                event.into_iter().for_each(|e| bus.publish(e));
+                DispatchQueue::main().exec_async(tick);
+            }
         }
     }
 );
 impl Canvas {
+    /// Another part of the picture: all of it is drawn again.
+    pub(super) fn place(&self, screen: Rect) {
+        if self.ivars().0.replace(screen) != screen {
+            self.setNeedsDisplay(true);
+        }
+    }
     /// Redraws only what differs from the last picture.
-    fn show(&self, picture: Vec<Prim>) {
+    /// For the demo.
+    pub(super) fn picture(&self) -> Vec<Prim> {
+        self.ivars().1.borrow().clone()
+    }
+    /// All its text, for the demo.
+    pub(super) fn words(&self) -> String {
+        fn all(prims: &[Prim]) -> Vec<String> {
+            let text = |p: &Prim| match p {
+                Prim::Text { text, .. } => vec![text.clone()],
+                Prim::Clip { of, .. } => all(of),
+                _ => vec![],
+            };
+            prims.iter().flat_map(text).collect()
+        }
+        all(&self.ivars().1.borrow()).join(" ")
+    }
+    pub(super) fn show(&self, picture: Vec<Prim>) {
         let (screen, old) = self.ivars();
         let old = old.replace(picture);
         let new = self.ivars().1.borrow();
         let changed = old.iter().filter(|p| !new.contains(p)).chain(new.iter().filter(|p| !old.contains(p)));
         let dirty = changed.map(reach).fold(Rect::NOTHING, |a, b| a.union(b));
         if dirty.is_positive() {
-            self.setNeedsDisplayInRect(ns(dirty.translate(-screen.min.to_vec2())));
+            self.setNeedsDisplayInRect(ns(dirty.translate(-screen.get().min.to_vec2())));
         }
     }
 }
-define_class!(
-    // SAFETY: NSView may be subclassed; there is no Drop.
-    #[unsafe(super(NSView))]
-    #[thread_kind = MainThreadOnly]
-    struct CloseButton;
-    impl CloseButton {
-        /// The panel never has the keyboard, so every click is a "first" one.
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
-            true
-        }
-        #[unsafe(method(mouseDown:))]
-        fn down(&self, _event: &NSEvent) {
-            with(|glass, _| glass.scene.close_card(glass.core.clock.mono()));
-            // Later: this view is inside the panel that the next pass closes.
-            DispatchQueue::main().exec_async(tick);
-        }
-        #[unsafe(method(mouseEntered:))]
-        fn entered(&self, _event: &NSEvent) {
-            with(|glass, _| glass.scene.hot = true);
-            DispatchQueue::main().exec_async(tick);
-        }
-        #[unsafe(method(mouseExited:))]
-        fn exited(&self, _event: &NSEvent) {
-            with(|glass, _| glass.scene.hot = false);
-            DispatchQueue::main().exec_async(tick);
-        }
-    }
-);
-
-fn unavailable() -> alfred_core::AlfredError {
+pub(super) fn unavailable() -> alfred_core::AlfredError {
     alfred_core::AlfredError::internal("The overlay needs the main thread.")
 }
 /// This process as an app without a Dock icon, for a run without Alfred's window.
-fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
+pub(super) fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
     app
 }
 /// Handles events for `secs`: by hand, so the card's x works without a window too.
-fn pump(app: &NSApplication, secs: f64) {
+pub(super) fn pump(app: &NSApplication, secs: f64) {
     let end = NSDate::dateWithTimeIntervalSinceNow(secs);
     // SAFETY: Foundation's constant.
     let mode = unsafe { NSDefaultRunLoopMode };
@@ -498,7 +565,9 @@ fn pump(app: &NSApplication, secs: f64) {
         app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&end), mode, true)
     {
         app.sendEvent(&e);
+        ACTIVE.set(ACTIVE.get() || app.isActive());
     }
+    ACTIVE.set(ACTIVE.get() || app.isActive());
 }
 
 /// Shows the marks that `job` makes on a worker thread; they stay for `hold` seconds after it, or as long
@@ -520,21 +589,16 @@ pub(crate) fn during(core: &Arc<Core>, hold: f64, job: Box<dyn FnOnce() + Send>)
     Ok(())
 }
 
-/// Shows every mark once, about 13 s, through the real channel. Says what it found out about focus and
+/// Shows every mark once, then every card and its controls, then the orb and a job, about 45 s, through the real channel. Says what it found out about focus and
 /// clicks.
 pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
     let app = bare_app(mtm);
-    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
-    let before = front();
     let _host = Host::start(core, true).ok_or_else(unavailable)?;
 
     let screen = crate::mac::screens().first().copied().unwrap_or(Rect::ZERO);
-    let actor = core.clone();
-    core.workers.spawn("overlay-demo", Box::new(move || play(&actor, screen)));
-
     // Every window a click at `p` could go to, from the top; the lock screen may lie over all.
-    let under = |p: Pos2| {
+    let under = |p: Pos2| -> Vec<isize> {
         let p = unflip(Rect::from_min_size(p, vec2(0.0, 0.0)), mtm).origin;
         let below = |n: &isize| {
             let n = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(p, *n, mtm);
@@ -544,6 +608,13 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     };
     let mut said = String::new();
     let mut check = |name: &str, ok: bool| said += &format!("{} {name}\n", if ok { "PASS" } else { "FAIL" });
+    if std::env::var_os("ALFRED_DEMO").is_some_and(|v| v == "orb") {
+        demo_orb(core, &app, &under, &mut check); // 20 s of the user's screen, not 50
+        check("ALFRED never became the app in front", !ACTIVE.get());
+        return Ok(said);
+    }
+    let actor = core.clone();
+    core.workers.spawn("overlay-demo", Box::new(move || play(&actor, screen)));
     pump(&app, 1.5);
     let seen = with(|g, _| {
         let panels: Vec<_> = g.panes.iter().map(|p| p.panel.clone()).collect();
@@ -560,16 +631,20 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     pump(&app, 9.5);
     panels
         .extend(with(|g, _| g.panes.iter().map(|p| p.panel.clone()).collect::<Vec<_>>()).unwrap_or_default());
-    let close =
-        with(|g, _| g.close.as_ref().map(|(at, panel)| (at.center(), panel.windowNumber()))).flatten();
-    check("the card's x takes the click", close.is_some_and(|(at, number)| under(at).contains(&number)));
+    let close = with(|g, _| {
+        let at = g.scene.button("demo/card", Button::Close, g.core.clock.mono(), &text_width)?;
+        Some((at, g.cards.first()?.panel.windowNumber()))
+    });
+    check("the card's x takes the click", close.flatten().is_some_and(|(at, n)| under(at).contains(&n)));
     check("no panel has the keyboard", panels.iter().all(|p| !p.isKeyWindow()) && !app.isActive());
     pump(&app, 2.2);
     check(
         "everything is gone at the end",
-        with(|g, _| g.panes.is_empty() && g.close.is_none()) == Some(true),
+        with(|g, _| g.panes.is_empty() && g.cards.is_empty()) == Some(true),
     );
-    check("the app in front did not change", front() == before);
+    demo_cards(core, &app, &under, &mut check);
+    demo_orb(core, &app, &under, &mut check);
+    check("ALFRED never became the app in front", !ACTIVE.get());
     Ok(said)
 }
 
@@ -630,8 +705,8 @@ fn play(core: &Core, screen: Rect) {
 mod tests {
     use alfred_core::bus::EventKind;
     use alfred_core::testkit::TestBed;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
 
+    use super::super::mac_cards::{bitmap, png};
     use super::*;
 
     /// Draws the marks of the demo with the real CoreGraphics code, but into pictures: no window. With
@@ -667,46 +742,33 @@ mod tests {
                     MarkOp::Put { id: "heard".into(), mark: Mark::Heard { text, done: false }, secs: 20.0 };
                 scene.apply(op, 0.0, Pos2::ZERO);
             }
-            let picture_of = [true, false].map(|low| scene.paint(now, &view, low)).concat();
+            scene.screens = vec![screen];
+            scene.arrange(now, Pos2::ZERO, &text_width);
+            let mut picture_of = [true, false].map(|low| scene.paint(now, &view, low)).concat();
+            picture_of.extend(scene.frames(now, &text_width).into_iter().flat_map(|f| f.prims));
             let changed = picture(&picture_of, screen, name);
             assert!(changed > 1000, "{name}: only {changed} pixels were drawn");
         }
     }
 
-    /// Paints at 2x over a page that is white on its left half (the caption is on both); returns how many pixels changed.
+    /// Paints over a page that is white on its left half (the caption is on both); returns how many
+    /// pixels changed.
     fn picture(prims: &[Prim], screen: Rect, name: &str) -> usize {
-        let (w, h) = (screen.width() as isize * 2, screen.height() as isize * 2);
-        // SAFETY: null planes let AppKit allocate; the sizes match 8-bit RGBA.
-        let rep = unsafe {
-            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-                NSBitmapImageRep::alloc(), std::ptr::null_mut(), w, h, 8, 4, true, false,
-                NSDeviceRGBColorSpace, w * 4, 32,
-            )
-        }
-        .unwrap();
-        let plain = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).unwrap().CGContext();
-        CGContext::translate_ctm(Some(&plain), 0.0, h as f64);
-        CGContext::scale_ctm(Some(&plain), 2.0, -2.0);
-        NSGraphicsContext::saveGraphicsState_class();
-        let flipped = NSGraphicsContext::graphicsContextWithCGContext_flipped(&plain, true);
-        NSGraphicsContext::setCurrentContext(Some(&flipped));
         let left = Rect::from_min_max(screen.min, pos2(screen.center().x, screen.max.y));
-        draw(&Prim::Fill { rect: screen, colour: Color32::from_gray(40) });
-        draw(&Prim::Fill { rect: left, colour: Color32::WHITE });
-        // SAFETY: the picture is w * h * 4 bytes and lives in `rep`.
-        let bytes = || unsafe { std::slice::from_raw_parts(rep.bitmapData(), (w * h * 4) as usize) }.to_vec();
-        let before = bytes();
-        prims.iter().for_each(draw);
-        let after = bytes();
-        NSGraphicsContext::restoreGraphicsState_class();
+        let page = [(screen, Color32::from_gray(40)), (left, Color32::WHITE)];
+        let page = page.map(|(rect, colour)| Prim::Fill { rect, colour });
+        let whole = [&page[..], prims].concat();
+        let bytes = |prims: &[Prim]| {
+            let rep = bitmap(prims, screen).unwrap();
+            let size = (rep.pixelsWide() * rep.pixelsHigh() * 4) as usize;
+            // SAFETY: the picture has that many bytes and lives in `rep`.
+            unsafe { std::slice::from_raw_parts(rep.bitmapData(), size) }.to_vec()
+        };
         if let Some(folder) = std::env::var_os("ALFRED_MARKS_OUT") {
-            // SAFETY: no properties are passed.
-            let png = unsafe {
-                rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-            };
             let file = std::path::Path::new(&folder).join(format!("{name}.png"));
-            std::fs::write(file, png.unwrap().to_vec()).unwrap();
+            std::fs::write(file, png(&whole, screen).unwrap()).unwrap();
         }
+        let (before, after) = (bytes(&page), bytes(&whole));
         before.chunks(4).zip(after.chunks(4)).filter(|(a, b)| a != b).count()
     }
 }

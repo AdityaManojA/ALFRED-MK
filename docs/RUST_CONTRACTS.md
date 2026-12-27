@@ -283,6 +283,7 @@ pub mod error;
 pub mod guard;
 pub mod link;
 pub mod logging;
+pub mod job;
 pub mod marks;
 pub mod net;
 pub mod paths;
@@ -911,12 +912,17 @@ events! {
     ShuttingDown,
     /// Something to draw on the screen, over all apps.
     Marks { op: crate::marks::MarkOp },
+    /// A tool is at work. title and step: what it is for and what it does now, only for a job of many
+    /// steps, which StopJob can cancel. end: it is over, and how; step is then what it answered.
+    Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone"
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
+    /// Cancels the job of this id.
+    StopJob { id: u64 },
     SetMuted { muted: bool },
     ToggleAwake,
     PttHeld { down: bool },
@@ -997,6 +1003,32 @@ impl Meter {
     pub fn set_out(&self, v: f32) {
         self.out.store(v.to_bits(), Ordering::Relaxed)
     }
+}
+```
+
+#### `crates/alfred-core/src/job.rs`
+
+`Registry::call` tells of every tool; `browser_task` and `app_task` also tell their steps, through
+`Pointing::job`. A tick means that the tool gave no error, not that its answer is a good one.
+Stop is `Cancel::stop`: unlike a call the server takes back, a job that ends after its timeout is still
+reported.
+
+```rust
+//! What the screen is told about a tool at work (`Event::Job`), and the Stop button's way back to it.
+pub enum JobEnd { Done, Asks, Stopped, Failed }
+
+/// One tool at work. Dropping it tells its end, on every way out.
+pub struct Working<'a> { /* see the source */ }
+impl<'a> Working<'a> {
+    /// A tool without steps.
+    pub fn tool(ctx: &'a ToolCtx, name: &'a str) -> Self { /* see the source */ }
+    /// A job of many steps for `goal`; Event::StopJob cancels it.
+    pub fn steps(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self { /* see the source */ }
+    pub fn step(&self, words: &str) { /* see the source */ }
+    /// What the tool answers; the panel keeps it for a moment.
+    pub fn told(&self, answer: &Res<String>) { /* see the source */ }
+    /// How it will have ended. Without this it failed, or was stopped.
+    pub fn ends(&self, end: JobEnd) { /* see the source */ }
 }
 ```
 
@@ -1118,6 +1150,53 @@ pub enum Mark {
         lines: Vec<String>,
         beside: Option<Area>,
     },
+    /// A card with something other than bullets.
+    Board {
+        title: String,
+        body: Body,
+        beside: Option<Area>,
+    },
+}
+
+/// What a card shows under its heading.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Points(Vec<String>),
+    Flow {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    },
+    Sources(Vec<Source>),
+    /// Bars, or one line through the points.
+    Chart {
+        line: bool,
+        points: Vec<(String, f64)>,
+    },
+    /// (when, what)
+    Timeline(Vec<(String, String)>),
+    /// (what, done)
+    Checklist(Vec<(String, bool)>),
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Node {
+    pub text: String,
+    /// Drawn as a diamond.
+    pub decision: bool,
+}
+/// An arrow between two nodes, by their index.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub label: String,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Source {
+    pub title: String,
+    /// The host of `url`, shown under the title.
+    pub site: String,
+    /// http or https; a click opens it.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1126,6 +1205,12 @@ pub enum MarkOp {
     Put { id: String, mark: Mark, secs: f32 },
     /// Everything whose id starts with this; "" is everything.
     Clear { group: String },
+    /// Moves the highlight of the diagram `id` to these nodes.
+    Step { id: String, nodes: Vec<usize> },
+    /// For a moment the cards let clicks through: ALFRED is about to make one.
+    Through,
+    /// The screen says that the card `id` is no longer there: closed, cleared or expired.
+    Gone { id: String },
 }
 
 /// One harmless line for the screen. Names come from pages and apps: control characters and the
@@ -1139,6 +1224,9 @@ pub fn rank(label: &str, words: &str) -> Option<u8> { /* see the source */ }
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool { /* see the source */ }
+/// Call it right before a click or a turn of the wheel of ALFRED's own: a card may lie over that place,
+/// and would take it.
+pub fn let_through(core: &Core) { /* see the source */ }
 pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) { /* see the source */ }
 pub fn clear(ctx: &ToolCtx, group: &str) { /* see the source */ }
 
@@ -1149,6 +1237,10 @@ pub struct Pointing<'a> {
 }
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self { /* see the source */ }
+    /// Of a job of many steps: its panel shows the same words.
+    pub fn job(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self { /* see the source */ }
+    pub fn ends(&self, end: JobEnd) { /* see the source */ }
+    pub fn told(&self, answer: &Res<String>) { /* see the source */ }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool { /* see the source */ }
     /// Says what comes next and points at it; then waits until the eye is there. Without a mark
@@ -2017,15 +2109,17 @@ pub type ToolOut = Res<ToolResult>;
 // ---- context ----
 /// A one-way flag a tool can wait on.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<(Mutex<bool>, Condvar)>);
+pub struct Cancel(Arc<(Mutex<bool>, Condvar, AtomicBool)>);
 impl Cancel {
-    pub fn set(&self) {
-        *self.0.0.lock() = true;
-        self.0.1.notify_all();
-    }
+    /// Nobody waits for the result any more.
+    pub fn set(&self) { /* see the source */ }
+    /// The user pressed Stop: what was done until then is still told.
+    pub fn stop(&self) { /* see the source */ }
     pub fn is_set(&self) -> bool {
         *self.0.0.lock()
     }
+    /// By `set`, not only by `stop`.
+    pub fn is_unwanted(&self) -> bool { /* see the source */ }
     /// Real time. True when cancelled. Tools use ToolCtx::wait instead.
     pub fn wait(&self, secs: f64) -> bool { /* see the source */ }
 }

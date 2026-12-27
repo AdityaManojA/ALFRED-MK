@@ -177,8 +177,9 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 - **Test how the voice model reacts to sentences.** `alfred --drill --smoke` asks it 25 test sentences as text,
   for a made-up user, and runs no tool; it uses your Gemini quota. It prints the command that scores the
   answers. `alfred --drill` asks all 138, in about 30 minutes.
-- **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind once, in about
-  13 seconds. Settings > "Show what Alfred is doing on screen" turns them off.
+- **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind, every card
+  and every control of a card once, then the orb and the job panel, in about 50 seconds (`ALFRED_DEMO=orb`: only those, 20 seconds). Settings > "Show what Alfred is doing on screen" turns them off.
+- **See the capsule at the notch.** `alfred --notch-demo` shows each of its states in about 12 seconds.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
 - **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in
   Settings.

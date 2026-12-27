@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use alfred_core::job::JobEnd;
 use alfred_core::logging::hide_passwords;
 use alfred_core::marks::Pointing;
 use alfred_core::platform::{PageDriver, TabInfo};
@@ -68,6 +69,8 @@ pub(crate) struct Look {
 pub(crate) trait Job {
     fn observe(&mut self) -> Res<Look>;
     fn act(&mut self, verb: &str, step: &Value) -> Res<String>;
+    /// How the job will have ended; the screen shows it.
+    fn ends(&self, end: JobEnd);
 }
 
 /// A step's value as text; unlike `plain`, what is to be typed is not trimmed.
@@ -281,6 +284,11 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
                 continue;
             }
             trace_step(n, &seen, &step, &format!("the model ended the job with {verb}"));
+            match verb.as_str() {
+                "done" if sure => job.ends(JobEnd::Done),
+                "fail" => {} // it failed unless told otherwise
+                _ => job.ends(JobEnd::Asks),
+            }
             let say = text_of(&step, "say", "");
             return match verb.as_str() {
                 "fail" if say.is_empty() => Err(user!("I could not do that.")),
@@ -355,7 +363,7 @@ fn yes(step: &Value, key: &str) -> bool {
 
 struct Page<'a> {
     ctx: &'a ToolCtx,
-    point: Pointing<'a>,
+    point: &'a Pointing<'a>,
     page: &'a dyn PageDriver,
     app: String,
     /// The parts of the page text that were read, from the first.
@@ -516,6 +524,10 @@ impl Page<'_> {
 }
 
 impl Job for Page<'_> {
+    fn ends(&self, end: JobEnd) {
+        self.point.ends(end);
+    }
+
     fn observe(&mut self) -> Res<Look> {
         let open = self.stay()?;
         let s = self.page.snapshot(&self.app)?;
@@ -629,27 +641,38 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let Some(page) = ctx.platform.page() else {
         return Ok("Multi-step browser tasks work on the Mac only so far.".into());
     };
+    let goal = args.str("goal");
+    // From here on it shows: opening a browser can be slow, or fail.
+    let point = Pointing::job(ctx, "browser_task", &goal);
+    let said = in_browser(args, ctx, page.as_ref(), &goal, &point);
+    point.told(&said);
+    said
+}
+fn in_browser(
+    args: &Args,
+    ctx: &ToolCtx,
+    page: &dyn PageDriver,
+    goal: &str,
+    point: &Pointing,
+) -> Res<String> {
     ctx.services.llm.need()?; // before a tab is opened for nothing
     let (named, tab) = (args.str("browser"), args.str("tab"));
-    let app = if tab.is_empty() { page.pick_browser(&named)? } else { pick(page.as_ref(), ctx, &named)? };
+    let app = if tab.is_empty() { page.pick_browser(&named)? } else { pick(page, ctx, &named)? };
     let mut done = vec![];
     let own = match tab.to_lowercase().as_str() {
         // the job gets its own tab; the user's tabs stay as they were
-        "" => fresh(page.as_ref(), &app)?,
-        "current" | "current tab" | "current page" | "this" | "this tab" | "this page" => {
-            front(page.as_ref(), &app)?
-        }
+        "" => fresh(page, &app)?,
+        "current" | "current tab" | "current page" | "this" | "this tab" | "this page" => front(page, &app)?,
         _ => {
             done.push(format!("0. {}", page.focus_tab(&app, &tab)?));
-            front(page.as_ref(), &app)?
+            front(page, &app)?
         }
     };
     let start = web_url(&args.str("start_url"))?;
-    let goal = args.str("goal");
     let mut job = Page {
         ctx,
-        point: Pointing::new(ctx),
-        page: page.as_ref(),
+        point,
+        page,
         app: app.clone(),
         read: vec![],
         tabs: false,
@@ -660,8 +683,8 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         opened: false,
         known: HashSet::new(),
     };
-    job.learn(&goal);
-    if !start.is_empty() {
+    job.learn(goal);
+    if !start.is_empty() && !ctx.cancel.is_set() {
         job.point.show(&format!("Opening {}", site(&start)), None)?;
         // saves the first model call when the start is obvious
         done.push(match job.begin(&start) {
@@ -673,8 +696,7 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     log::info!("task.tab app={app:?} tab={tab:?}");
     let place = if tab.is_empty() { "" } else { " Work in the tab in front: the user already had it open." };
     let intro = format!("You are driving the user's web browser ({app}) to reach a goal.{place}");
-    let brief =
-        Brief { goal: &goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
+    let brief = Brief { goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
     run_loop(ctx, &brief, &mut job, done)
 }
 

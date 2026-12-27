@@ -63,7 +63,7 @@ fn opens_with_every_control_and_closes() {
     let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
     assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
     assert_eq!(count(&s, Role::TextInput), TEXTS.len());
-    assert_eq!(count(&s, Role::ComboBox), 3);
+    assert_eq!(count(&s, Role::ComboBox), 4);
     assert_eq!(count(&s, Role::PasswordInput), 1);
     assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
@@ -91,6 +91,7 @@ fn each_toggle_round_trips() {
         ("Show what Alfred is doing on screen", "screen_marks"),
         ("Start at login", "start_at_login"),
         ("Look only: never click or type", "look_only"),
+        ("Capsule at the notch", "notch_capsule"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -185,6 +186,28 @@ fn voice_and_device_choices_round_trip() {
     s.escape();
     open(&mut s);
     assert_eq!(s.value("Speaker"), "output one");
+}
+
+#[test]
+fn the_orb_has_three_sizes_and_an_off_switch() {
+    let label = "Orb beside the pointer";
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    assert_eq!(s.value(label), "Medium");
+    // A list opens only for a row that can be seen.
+    let middle = s.rect("Close").center() + vec2(-100.0, 200.0);
+    s.frame(vec![Input::PointerMoved(middle)]);
+    let delta = vec2(0.0, middle.y - s.rect(label).center().y);
+    let (unit, modifiers) = (egui::MouseWheelUnit::Point, egui::Modifiers::NONE);
+    let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
+    s.frame(vec![Input::MouseWheel { unit, delta, phase, source, modifiers }]);
+    s.settle();
+    for (option, value) in [("Large", "large"), ("Small", "small"), ("Medium", "medium"), ("Off", "off")] {
+        choose(&mut s, label, option);
+        assert_eq!((s.bed.core.config.str("pointer_orb").as_str(), s.value(label).as_str()), (value, option));
+        s.escape(); // a list stays open after a choice that was not made with the mouse
+        s.settle();
+    }
 }
 
 #[test]

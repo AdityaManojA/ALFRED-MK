@@ -1,36 +1,41 @@
 //! Which marks are up, for how long, and what they look like at one moment. Pure.
 use alfred_core::bus::{Event, Role, State};
-use alfred_core::marks::{Area, Mark, MarkOp};
+use alfred_core::marks::{Area, Body, Mark, MarkOp};
 use alfred_core::text::elide;
 use alfred_ui_kit::theme;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
+use super::cards::{Button, Desk, Hold, beside};
 use super::draw::{self, CELL, Cell, LIT, Prim};
+use super::sheets::Measure;
 
 /// Columns of the level meter in the "heard" bubble.
 pub(crate) const COLUMNS: usize = 24;
 const FRAME_S: f64 = 1.0 / 60.0;
-const GLIDE_S: f64 = 0.35;
+pub(super) const GLIDE_S: f64 = 0.35;
 /// The crosshair stays this long after it landed.
 const LINGER_S: f64 = 0.4;
-const FADE_S: f64 = 0.25;
+pub(super) const FADE_S: f64 = 0.25;
 const DRAW_S: f64 = 0.28;
 const POP_S: f64 = 0.12;
-const CARD_S: f64 = 1.2;
+pub(super) const CARD_S: f64 = 1.2;
 const CHARS_PER_S: f64 = 40.0;
 /// The longest that a name, and that new words in the bubble, take to type.
 const TAG_S: f64 = 0.15;
 const WORDS_S: f64 = 0.6;
-const LINE: f32 = 1.25;
+pub(super) const LINE: f32 = 1.25;
 const HEARD: &str = "heard";
+/// For so long the cards let a click of ALFRED's own through.
+pub(super) const THROUGH_S: f64 = 1.0;
 
-struct Shown {
-    id: String,
-    mark: Mark,
-    born: f64,
-    until: f64,
+pub(super) struct Shown {
+    pub(super) id: String,
+    pub(super) mark: Mark,
+    pub(super) born: f64,
+    pub(super) until: f64,
     /// Of the user's words: how many characters were there at that time.
     typed: (usize, f64),
+    pub(super) desk: Desk,
 }
 impl Shown {
     /// How many characters of the user's words are there now.
@@ -52,14 +57,21 @@ struct Glide {
 }
 #[derive(Default)]
 pub(crate) struct Scene {
-    shown: Vec<Shown>,
+    pub(super) shown: Vec<Shown>,
     cursor: Option<Glide>,
     /// Reduce Motion: everything is complete at once.
     pub(crate) still: bool,
     /// All displays: the crosshair rests on the one its control is on.
     pub(crate) screens: Vec<Rect>,
-    /// The pointer is over the card's x.
-    pub(crate) hot: bool,
+    /// The button of a card that the pointer is over.
+    pub(super) hot: Option<(String, Button)>,
+    pub(super) hold: Option<Hold>,
+    /// Cards that ended since the last look.
+    pub(crate) gone: Vec<String>,
+    /// Until then clicks go through the cards.
+    through: f64,
+    /// Where the panel of the running jobs is; no card goes there.
+    pub(crate) panel: Option<Rect>,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {
@@ -68,17 +80,14 @@ pub(crate) struct View<'a> {
     pub(crate) active: bool,
     /// The last microphone levels, oldest first.
     pub(crate) levels: &'a [f32],
-    /// Width of one line: text, size, bold.
-    pub(crate) text_width: &'a dyn Fn(&str, f32, bool) -> f32,
+    pub(crate) text_width: Measure<'a>,
 }
 
-fn rect(a: &Area) -> Rect {
+pub(super) fn rect(a: &Area) -> Rect {
     Rect::from_min_size(pos2(a.x, a.y), vec2(a.w, a.h))
 }
-/// A place that can be drawn at all: an unreadable control has no size.
-fn usable(mark: &Mark) -> bool {
-    let near = |v: f32| v.is_finite() && v.abs() < 1e5;
-    let good = |a: &Area| [a.x, a.y, a.w, a.h].into_iter().all(near) && a.w > 0.0 && a.h > 0.0;
+/// The place it points at.
+pub(super) fn place_of(mark: &Mark) -> Option<&Area> {
     match mark {
         Mark::Target { to: at }
         | Mark::Ring { at, .. }
@@ -89,9 +98,16 @@ fn usable(mark: &Mark) -> bool {
         | Mark::Highlight { at }
         | Mark::Number { at, .. }
         | Mark::Arrow { at }
-        | Mark::Card { beside: Some(at), .. } => good(at),
-        Mark::Caption { .. } | Mark::Heard { .. } | Mark::Card { beside: None, .. } => true,
+        | Mark::Card { beside: Some(at), .. }
+        | Mark::Board { beside: Some(at), .. } => Some(at),
+        _ => None,
     }
+}
+/// A place that can be drawn at all: an unreadable control has no size.
+fn usable(mark: &Mark) -> bool {
+    let near = |v: f32| v.is_finite() && v.abs() < 1e5;
+    let good = |a: &Area| [a.x, a.y, a.w, a.h].into_iter().all(near) && a.w > 0.0 && a.h > 0.0;
+    place_of(mark).is_none_or(good)
 }
 /// Seconds until a mark stops moving by itself.
 fn settles(mark: &Mark) -> f64 {
@@ -100,7 +116,7 @@ fn settles(mark: &Mark) -> f64 {
         Mark::Ring { tag, .. } | Mark::Hover { tag, .. } | Mark::Frame { tag, .. } => {
             DRAW_S + POP_S + if tag.is_empty() { 0.0 } else { TAG_S }
         }
-        Mark::Card { .. } => FADE_S + CARD_S,
+        Mark::Board { .. } => FADE_S + CARD_S,
         _ => FADE_S,
     }
 }
@@ -109,16 +125,16 @@ fn layer(mark: &Mark) -> u8 {
     match mark {
         Mark::Spotlight { .. } => 0,
         Mark::Highlight { .. } => 1,
-        Mark::Card { .. } => 3,
+        Mark::Board { .. } => 3,
         Mark::Caption { .. } | Mark::Heard { .. } => 4,
         _ => 2,
     }
 }
 /// These lie under menus and system windows: they are large enough to hide a question.
 fn is_low(mark: &Mark) -> bool {
-    matches!(mark, Mark::Card { .. } | Mark::Spotlight { .. })
+    matches!(mark, Mark::Board { .. } | Mark::Spotlight { .. })
 }
-fn part(age: f64, of: f64) -> f32 {
+pub(super) fn part(age: f64, of: f64) -> f32 {
     (age / of).clamp(0.0, 1.0) as f32
 }
 /// How many of `count` characters are typed after `age`; all of them after `most` seconds.
@@ -126,10 +142,10 @@ fn typed(count: usize, age: f64, most: f64) -> usize {
     let takes = (count as f64 / CHARS_PER_S).clamp(0.01, most);
     (count as f32 * part(age, takes)).ceil() as usize
 }
-fn ease_out(t: f32) -> f32 {
+pub(super) fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
-fn ease_in_out(t: f32) -> f32 {
+pub(super) fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 { 4.0 * t.powi(3) } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 }
 }
 fn first(mut cells: Vec<Cell>, share: f32) -> Vec<Cell> {
@@ -137,7 +153,7 @@ fn first(mut cells: Vec<Cell>, share: f32) -> Vec<Cell> {
     cells
 }
 /// Lines no wider than `width`; a longer word is cut.
-fn wrap(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
     let mut lines = vec![];
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -168,7 +184,7 @@ pub(crate) fn from_event(event: Event, heard: bool, allowed: bool) -> Option<Mar
     match event {
         Event::Marks { op } => Some(op),
         // Also for a question: a card or a dimmed screen could hide its buttons.
-        Event::Interrupt | Event::ShuttingDown | Event::ConfirmRequested { .. } => clear(""),
+        Event::ShuttingDown | Event::ConfirmRequested { .. } => clear(""),
         // Going to sleep ends the bubble only: a card is still being read.
         Event::StateChanged { state: State::Speaking | State::Sleeping } if heard => clear(HEARD),
         // A typed line only ever comes final, so it opens no bubble.
@@ -184,15 +200,32 @@ impl Scene {
     /// `pointer`: where the crosshair starts when none is up.
     pub(crate) fn apply(&mut self, op: MarkOp, now: f64, pointer: Pos2) {
         let (id, mark, secs) = match op {
-            MarkOp::Clear { group } => return self.end(now, |id| id.starts_with(&group)),
+            MarkOp::Clear { group } => {
+                self.end(now, |id| id.starts_with(&group));
+                if group.is_empty() {
+                    self.shown.iter_mut().for_each(|s| s.until = s.until.min(now));
+                }
+                return;
+            }
+            MarkOp::Step { id, nodes } => return self.step(&id, nodes, now),
+            MarkOp::Gone { .. } => return,
+            MarkOp::Through => {
+                self.through = now + THROUGH_S;
+                return;
+            }
             MarkOp::Put { id, mark, secs } => (id, tidy(mark), secs),
         };
         let start = self.cursor_at(now).unwrap_or(pointer);
-        self.end(now, |other| other == id && !matches!(mark, Mark::Heard { .. }));
+        let card = matches!(mark, Mark::Board { .. });
+        self.end(now, |other| other == id && !card && !matches!(mark, Mark::Heard { .. }));
         if !usable(&mark) {
             return;
         }
-        let secs = if secs.is_finite() { f64::from(secs.clamp(0.5, 60.0)) } else { 60.0 };
+        if let Some(at) = place_of(&mark) {
+            self.make_room(rect(at), now, true);
+        }
+        let most = if card { 600.0 } else { 60.0 };
+        let secs = if secs.is_finite() { f64::from(secs.clamp(0.5, most)) } else { 60.0 };
         let goal = match &mark {
             Mark::Target { to } => Some(rect(to).center()),
             Mark::Ring { at, .. } | Mark::Hover { at, .. } => Some(self.beside(rect(at))),
@@ -216,7 +249,11 @@ impl Scene {
             (old.mark, old.until) = (mark, now + secs);
             return;
         }
-        self.shown.push(Shown { id, mark, born, until: born + secs, typed: (0, born) });
+        let mut new = Shown { id, mark, born, until: born + secs, typed: (0, born), desk: Desk::default() };
+        if card {
+            self.admit(&mut new, now);
+        }
+        self.shown.push(new);
     }
     /// Where the crosshair rests: near the control, not on its words.
     fn beside(&self, at: Rect) -> Pos2 {
@@ -236,43 +273,59 @@ impl Scene {
     }
     /// Another app or Space is in front: what pointed at a place on the old one ends.
     pub(crate) fn moved(&mut self, now: f64) {
-        let free = |s: &Shown| matches!(s.mark, Mark::Card { beside: None, .. }) && s.until > now;
-        let card = self.shown.iter().find(|s| free(s)).map(|s| s.id.clone());
-        self.end(now, |id| id == "task/ring" || (id.starts_with("show/") && card.as_deref() != Some(id)));
+        for s in self.shown.iter_mut().filter(|s| s.until > now && beside(s).is_some()) {
+            // One the user keeps stays, but no longer points at anything.
+            match &mut s.mark {
+                Mark::Board { beside, .. } if s.desk.is_kept() => *beside = None,
+                _ => s.until = now,
+            }
+        }
+        self.end(now, |id| id == "task/ring" || id.starts_with("show/"));
+    }
+    /// The user pressed Stop: all goes but the cards that are pinned.
+    pub(crate) fn stop(&mut self, now: f64) {
+        self.end(now, |_| true);
     }
     fn end(&mut self, now: f64, which: impl Fn(&str) -> bool) {
         // One that has not appeared yet has nothing to fade.
         self.shown.retain(|s| s.born <= now || !which(&s.id));
-        for s in self.shown.iter_mut().filter(|s| which(&s.id)) {
+        for s in self.shown.iter_mut().filter(|s| which(&s.id) && !s.is_pinned()) {
             s.until = s.until.min(now);
         }
         if let Some(c) = self.cursor.as_mut().filter(|c| which(&c.id)) {
             c.until = c.until.min(now);
         }
     }
-    pub(crate) fn close_card(&mut self, now: f64) {
-        for s in self.shown.iter_mut().filter(|s| matches!(s.mark, Mark::Card { .. })) {
-            s.until = s.until.min(now);
-        }
+    /// What is pointed at now.
+    pub(crate) fn pointed(&self, now: f64) -> Vec<Rect> {
+        let up = self.shown.iter().filter(|s| s.until > now && !s.is_card());
+        up.filter_map(|s| place_of(&s.mark)).map(rect).collect()
     }
     pub(crate) fn heard(&self, now: f64) -> bool {
         self.shown.iter().any(|s| s.id == HEARD && s.until > now)
+    }
+    pub(crate) fn lets_through(&self, now: f64) -> bool {
+        now < self.through
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.shown.is_empty() && self.cursor.is_none()
     }
     /// Whether anything belongs on the low or on the high panels.
     pub(crate) fn has(&self, low: bool) -> bool {
-        self.shown.iter().any(|s| is_low(&s.mark) == low) || (!low && self.cursor.is_some())
+        // Of a card only the arrow is here: the card has a panel of its own.
+        let here = |s: &Shown| is_low(&s.mark) == low && (!s.is_card() || beside(s).is_some());
+        self.shown.iter().any(here) || (!low && self.cursor.is_some())
     }
 
     /// Drops what has expired and faded; seconds until the picture changes, None when it never does.
     pub(crate) fn next(&mut self, now: f64) -> Option<f64> {
         let fade = if self.still { 0.0 } else { FADE_S };
-        self.shown.retain(|s| now < s.until + fade);
+        let over = |s: &mut Shown| now >= s.until + fade;
+        let ended = self.shown.extract_if(.., over).filter(Shown::is_card).map(|s| s.id);
+        self.gone.extend(ended);
         self.cursor.take_if(|c| now >= c.until + fade);
         let marks = self.shown.iter().map(|s| {
-            let moving = now < s.born + settles(&s.mark) && !self.still;
+            let moving = (now < s.born + settles(&s.mark) || s.steps(now)) && !self.still;
             match s.mark {
                 _ if moving || now >= s.until => FRAME_S,
                 Mark::Heard { .. } => (2.0 * FRAME_S).min(s.until - now),
@@ -288,7 +341,9 @@ impl Scene {
                 c.until - now
             }
         });
-        marks.chain(cursor).min_by(f64::total_cmp)
+        let shut = self.lets_through(now) && self.shown.iter().any(Shown::is_card);
+        let shut = shut.then_some(self.through - now);
+        marks.chain(cursor).chain(shut).min_by(f64::total_cmp).filter(|s| s.is_finite()) // a pinned card never ends
     }
 
     pub(crate) fn cursor_at(&self, now: f64) -> Option<Pos2> {
@@ -298,7 +353,7 @@ impl Scene {
         Some(c.from.lerp(c.to, t) + vec2(0.0, if bob { CELL } else { 0.0 }))
     }
     /// How much is left of something that ends at `until`.
-    fn left(&self, now: f64, until: f64) -> f32 {
+    pub(super) fn left(&self, now: f64, until: f64) -> f32 {
         if now < until { 1.0 } else { 1.0 - part(now - until, FADE_S) }
     }
 
@@ -414,70 +469,9 @@ impl Scene {
                 let words = if self.still { usize::MAX } else { shown.words(now) };
                 ink.heard(text, words, *done, age, view);
             }
-            Mark::Card { title, lines, beside } => {
-                let beside = beside.as_ref().map(rect);
-                if beside.map_or(view.active, |b| view.screen.contains(b.center())) {
-                    self.card(ink, title, lines, beside, age, view);
-                }
-            }
+            Mark::Board { .. } => self.pointer_of(ink, shown, age, view.screen),
             _ => {}
         }
-    }
-
-    fn card(
-        &self,
-        ink: &mut Ink,
-        title: &str,
-        lines: &[String],
-        beside: Option<Rect>,
-        age: f64,
-        view: &View,
-    ) {
-        let c = Card::lay_out(title, lines, beside, view);
-        let age_text = age - FADE_S;
-        if let Some(b) = beside {
-            // From the card's nearest edge to just outside the thing.
-            let from = c.rect.clamp(b.center().lerp(c.rect.center(), 0.6));
-            let to = b.expand(9.0).clamp(c.rect.clamp(b.center()));
-            let mut pointer = draw::arrow(from, to);
-            pointer.retain(|k| !c.rect.contains(draw::centre(*k))); // the card is not quite opaque
-            ink.light(first(pointer, ease_out(part(age_text, FADE_S))));
-        }
-        ink.slab(c.rect, part(age, FADE_S), false);
-        if age_text < 0.0 {
-            return;
-        }
-        let bar = Rect::from_min_size(c.rect.min, vec2(c.rect.width(), BAR));
-        let rule = draw::cells_in(Rect::from_min_max(
-            pos2(bar.min.x + CELL, bar.max.y - CELL),
-            pos2(bar.max.x - CELL, bar.max.y),
-        ));
-        ink.cells(rule.filter(|k| k.0 % 2 == 0).collect(), LIT, theme::PRI_DIM, false);
-        ink.text(bar.min + vec2(12.0, 6.0), "answer".into(), 11.0, theme::TEXT_MED, false);
-        let (x, y) = draw::cell(c.close().center());
-        let x_mark = (-2..=2).flat_map(|i| [(x + i, y + i), (x + i, y - i)]).collect::<Vec<_>>();
-        let x_mark = x_mark.into_iter().enumerate().filter(|(i, _)| *i != 5).map(|(_, k)| k).collect();
-        ink.cells(x_mark, LIT, if self.hot { theme::TEXT_BRIGHT } else { theme::PRI_DIM }, false);
-
-        let all: usize = c.rows.iter().map(|r| r.text.chars().count()).sum();
-        let mut budget = (all as f32 * part(age_text, CARD_S)).ceil() as usize;
-        for row in c.rows {
-            let typed: String = row.text.chars().take(budget).collect();
-            budget -= typed.chars().count();
-            let colour = if row.bold { theme::TEXT_BRIGHT } else { theme::TEXT };
-            ink.text(c.rect.min + row.at, typed, row.size, colour, row.bold);
-        }
-    }
-    /// Where the x of the card is while there is one on this display.
-    pub(crate) fn close_box(&self, now: f64, view: &View) -> Option<Rect> {
-        self.shown.iter().rev().filter(|s| s.until > now).find_map(|s| match &s.mark {
-            Mark::Card { title, lines, beside } => {
-                let beside = beside.as_ref().map(rect);
-                let here = beside.map_or(view.active, |b| view.screen.contains(b.center()));
-                here.then(|| Card::lay_out(title, lines, beside, view).close())
-            }
-            _ => None,
-        })
     }
 }
 
@@ -488,73 +482,33 @@ fn tidy(mark: Mark) -> Mark {
         Mark::Hover { at, tag } => Mark::Hover { at, tag: elide(&tag, 32) },
         Mark::Frame { at, tag } => Mark::Frame { at, tag: elide(&tag, 32) },
         Mark::Caption { text } => Mark::Caption { text: elide(&text, 140) },
-        Mark::Card { title, lines, beside } => Mark::Card {
-            title: elide(&title, 48),
-            lines: lines.iter().take(8).map(|l| elide(l, 90)).collect(),
-            beside,
-        },
+        // From here on there is one kind of card; its texts were cut by who sent it.
+        Mark::Card { title, lines, beside } => {
+            Mark::Board { title: elide(&title, 90), body: Body::Points(lines), beside }
+        }
         other => other,
     }
 }
 
-const BAR: f32 = 9.0 * CELL;
-struct Row {
-    at: Vec2,
-    text: String,
-    size: f32,
-    bold: bool,
-}
-struct Card {
-    rect: Rect,
-    rows: Vec<Row>,
-}
-impl Card {
-    fn lay_out(title: &str, lines: &[String], beside: Option<Rect>, view: &View) -> Self {
-        const PAD: f32 = 15.0;
-        let (widest, mut rows, mut y) = (380.0 - 2.0 * PAD, vec![], BAR + 12.0);
-        for line in wrap(title, widest, &|t| (view.text_width)(t, theme::LARGE, true)) {
-            rows.push(Row { at: vec2(PAD, y), text: line, size: theme::LARGE, bold: true });
-            y += theme::LARGE * LINE;
-        }
-        y += 6.0;
-        let indent = (view.text_width)("- ", theme::BODY, false);
-        for line in lines {
-            let parts = wrap(line, widest - indent, &|t| (view.text_width)(t, theme::BODY, false));
-            for (i, part) in parts.into_iter().enumerate() {
-                let (x, text) = if i == 0 { (PAD, format!("- {part}")) } else { (PAD + indent, part) };
-                rows.push(Row { at: vec2(x, y), text, size: theme::BODY, bold: false });
-                y += theme::BODY * LINE;
-            }
-            y += 4.0;
-        }
-        let right = |r: &Row| r.at.x + (view.text_width)(&r.text, r.size, r.bold) + PAD;
-        let width = rows.iter().map(right).fold(300.0, f32::max);
-        Self { rect: draw::place_card(vec2(width, y + 9.0), beside, view.screen), rows }
-    }
-    fn close(&self) -> Rect {
-        Rect::from_min_size(self.rect.right_top() + vec2(-28.5, 1.5), Vec2::splat(24.0))
-    }
-}
-
 /// Collects the picture. `left`: how much of the current mark has not dissolved.
-struct Ink {
-    out: Vec<Prim>,
-    left: f32,
+pub(super) struct Ink {
+    pub(super) out: Vec<Prim>,
+    pub(super) left: f32,
 }
 impl Ink {
-    fn cells(&mut self, mut at: Vec<Cell>, size: f32, colour: Color32, glow: bool) {
+    pub(super) fn cells(&mut self, mut at: Vec<Cell>, size: f32, colour: Color32, glow: bool) {
         at.retain(|k| draw::keep(*k, self.left));
         if !at.is_empty() {
             self.out.push(Prim::Cells { at, size, colour, glow });
         }
     }
     /// Light squares on a dark bed.
-    fn light(&mut self, cells: Vec<Cell>) {
+    pub(super) fn light(&mut self, cells: Vec<Cell>) {
         self.cells(draw::bed(&cells), CELL, theme::DARK.gamma_multiply(0.8), false);
         self.cells(cells, LIT, theme::WHITE, true);
     }
     /// A closed surface; in cells only while it dissolves.
-    fn surface(&mut self, rect: Rect, colour: Color32) {
+    pub(super) fn surface(&mut self, rect: Rect, colour: Color32) {
         if self.left >= 1.0 {
             self.out.push(Prim::Fill { rect, colour });
         } else {
@@ -562,7 +516,7 @@ impl Ink {
         }
     }
     /// A box: dark with a light border, or light with a dark one.
-    fn slab(&mut self, rect: Rect, share: f32, light: bool) {
+    pub(super) fn slab(&mut self, rect: Rect, share: f32, light: bool) {
         let kept = self.left;
         self.left = kept.min(share);
         let (edge, inner) = (draw::outline(rect, false), rect.shrink(CELL));
@@ -580,7 +534,7 @@ impl Ink {
         }
         self.left = kept;
     }
-    fn text(&mut self, at: Pos2, text: String, size: f32, colour: Color32, bold: bool) {
+    pub(super) fn text(&mut self, at: Pos2, text: String, size: f32, colour: Color32, bold: bool) {
         if !text.is_empty() && self.left > 0.0 {
             self.out.push(Prim::Text { at, text, size, colour: colour.gamma_multiply(self.left), bold });
         }

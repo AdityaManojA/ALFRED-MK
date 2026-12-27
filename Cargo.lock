@@ -381,6 +381,7 @@ dependencies = [
  "parking_lot",
  "regex",
  "serde_json",
+ "url",
 ]
 
 [[package]]

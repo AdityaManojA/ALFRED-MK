@@ -1,4 +1,5 @@
 //! app_task.
+use alfred_core::job::JobEnd;
 use alfred_core::marks::Pointing;
 use alfred_core::platform::{AxDriver, AxSnap};
 use alfred_core::text::elide;
@@ -41,7 +42,7 @@ struct App<'a> {
     ctx: &'a ToolCtx,
     ax: &'a dyn AxDriver,
     app: String,
-    point: Pointing<'a>,
+    point: &'a Pointing<'a>,
     /// The window as it was seen last.
     seen: Option<AxSnap>,
     /// `seen` was read after the last step: the next look needs no other one.
@@ -176,6 +177,10 @@ fn number(step: &Value) -> Res<usize> {
 }
 
 impl Job for App<'_> {
+    fn ends(&self, end: JobEnd) {
+        self.point.ends(end);
+    }
+
     fn observe(&mut self) -> Res<Look> {
         let s = match self.seen.take().filter(|_| self.fresh) {
             Some(s) => s,
@@ -247,20 +252,26 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let Some(ax) = ctx.platform.ax() else {
         return Ok("Multi-step app tasks work on the Mac only so far.".into());
     };
+    let goal = args.str("goal");
+    // From here on it shows: opening an app can be slow, or fail.
+    let point = Pointing::job(ctx, "app_task", &goal);
+    let said = in_app(args, ctx, ax.as_ref(), &goal, &point);
+    point.told(&said);
+    said
+}
+fn in_app(args: &Args, ctx: &ToolCtx, ax: &dyn AxDriver, goal: &str, point: &Pointing) -> Res<String> {
     if !ax.trusted() {
         return Err(AlfredError::needs_user(ax.permission_hint()));
     }
     let app = ax.open_app(&args.str("app"))?; // reuses and brings forward a running app
-    let goal = args.str("goal");
     let brief = Brief {
-        goal: &goal,
+        goal,
         intro: "You are operating a Mac app for the user to reach a goal.",
         source: "app window",
         steps: APP_STEPS,
         rules: "",
     };
-    let mut job = App { ctx, ax: ax.as_ref(), app, point: Pointing::new(ctx), seen: None, fresh: false };
-    run_loop(ctx, &brief, &mut job, vec![])
+    run_loop(ctx, &brief, &mut App { ctx, ax, app, point, seen: None, fresh: false }, vec![])
 }
 
 pub(crate) fn register(reg: &mut Registry) {

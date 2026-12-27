@@ -2,12 +2,16 @@
 use std::cell::Cell;
 
 use crate::bus::{Event, EventKind};
+use crate::job::{JobEnd, Working};
 use crate::text::elide;
-use crate::{Res, ToolCtx, bail};
+use crate::tool::Cancel;
+use crate::{Core, Res, ToolCtx, bail};
 
 /// Seconds between showing a mark and acting: the crosshair arrives, the ring closes and its name
 /// is there to read (the times are in alfred-ui's marks/scene.rs).
 const LEAD_S: f64 = 0.95;
+/// The screen needs this long at most to let a click through the cards.
+const PART_S: f64 = 0.15;
 /// The longest caption.
 const CAPTION: usize = 80;
 
@@ -115,6 +119,53 @@ pub enum Mark {
         lines: Vec<String>,
         beside: Option<Area>,
     },
+    /// A card with something other than bullets.
+    Board {
+        title: String,
+        body: Body,
+        beside: Option<Area>,
+    },
+}
+
+/// What a card shows under its heading.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Points(Vec<String>),
+    Flow {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    },
+    Sources(Vec<Source>),
+    /// Bars, or one line through the points.
+    Chart {
+        line: bool,
+        points: Vec<(String, f64)>,
+    },
+    /// (when, what)
+    Timeline(Vec<(String, String)>),
+    /// (what, done)
+    Checklist(Vec<(String, bool)>),
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Node {
+    pub text: String,
+    /// Drawn as a diamond.
+    pub decision: bool,
+}
+/// An arrow between two nodes, by their index.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub label: String,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Source {
+    pub title: String,
+    /// The host of `url`, shown under the title.
+    pub site: String,
+    /// http or https; a click opens it.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +174,12 @@ pub enum MarkOp {
     Put { id: String, mark: Mark, secs: f32 },
     /// Everything whose id starts with this; "" is everything.
     Clear { group: String },
+    /// Moves the highlight of the diagram `id` to these nodes.
+    Step { id: String, nodes: Vec<usize> },
+    /// For a moment the cards let clicks through: ALFRED is about to make one.
+    Through,
+    /// The screen says that the card `id` is no longer there: closed, cleared or expired.
+    Gone { id: String },
 }
 
 /// One harmless line for the screen. Names come from pages and apps: control characters and the
@@ -157,7 +214,20 @@ pub fn rank(label: &str, words: &str) -> Option<u8> {
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool {
-    ctx.core.config.flag("screen_marks") && ctx.core.bus.has_subscribers(EventKind::Marks)
+    drawn(&ctx.core)
+}
+fn drawn(core: &Core) -> bool {
+    core.config.flag("screen_marks") && core.bus.has_subscribers(EventKind::Marks)
+}
+/// Call it right before a click or a turn of the wheel of ALFRED's own: a card may lie over that place,
+/// and would take it.
+pub fn let_through(core: &Core) {
+    // The capsule at the notch takes clicks too, also without the marks.
+    let capsule = core.config.flag("notch_capsule") && core.bus.has_subscribers(EventKind::Marks);
+    if drawn(core) || capsule {
+        core.bus.publish(Event::Marks { op: MarkOp::Through });
+        core.clock.wait(PART_S, &Cancel::default());
+    }
 }
 pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) {
     ctx.core.bus.publish(Event::Marks { op: MarkOp::Put { id: id.into(), mark, secs } });
@@ -170,10 +240,21 @@ pub fn clear(ctx: &ToolCtx, group: &str) {
 pub struct Pointing<'a> {
     ctx: &'a ToolCtx,
     used: Cell<bool>,
+    job: Option<Working<'a>>,
 }
 impl<'a> Pointing<'a> {
     pub fn new(ctx: &'a ToolCtx) -> Self {
-        Self { ctx, used: Cell::new(false) }
+        Self { ctx, used: Cell::new(false), job: None }
+    }
+    /// Of a job of many steps: its panel shows the same words.
+    pub fn job(ctx: &'a ToolCtx, name: &'a str, goal: &str) -> Self {
+        Self { ctx, used: Cell::new(false), job: Some(Working::steps(ctx, name, goal)) }
+    }
+    pub fn ends(&self, end: JobEnd) {
+        self.job.iter().for_each(|j| j.ends(end));
+    }
+    pub fn told(&self, answer: &Res<String>) {
+        self.job.iter().for_each(|j| j.told(answer));
     }
     /// Asked at every step: the setting may change during a job.
     pub fn on(&self) -> bool {
@@ -186,6 +267,9 @@ impl<'a> Pointing<'a> {
             return Ok(());
         }
         self.used.set(true);
+        if let Some(job) = &self.job {
+            job.step(&plain_line(words, CAPTION));
+        }
         put(self.ctx, "task/caption", caption(words), 20.0);
         let Some(mark) = mark else {
             clear(self.ctx, "task/ring");

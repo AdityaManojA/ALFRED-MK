@@ -67,6 +67,11 @@ native-app driver are macOS only.
 - **Marks on the screen** (macOS). While Alfred works in an app or a page he rings what he is about
   to use and says it in a caption. Ask "where is the export button" and he points at it. The marks
   let every click through. Settings > "Show what Alfred is doing on screen" turns them off.
+  A small orb beside the pointer shows your words and his reply over any app; a long job has a
+  panel at the top right with a Stop button (press it twice), and Open for its answer once it is done. Settings > "Orb beside the pointer" sets its size, or Off.
+  A black capsule at the notch (under the menu bar where there is none) shows whether he listens,
+  thinks, speaks or works. Point at it for the current job, Stop, the microphone and the window.
+  Settings > "Capsule at the notch" turns it off.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash) wait for a click on Yes or No. The model cannot answer for you.
 

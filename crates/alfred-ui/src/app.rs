@@ -77,6 +77,8 @@ pub(crate) struct App {
         Option<tray_icon::menu::Menu>,
         Option<crate::marks::mac::Host>,
     )>,
+    #[cfg(target_os = "macos")]
+    notch: Option<crate::marks::mac_notch::Host>,
 }
 
 impl App {
@@ -111,6 +113,8 @@ impl App {
             place: None,
             #[cfg(target_os = "macos")]
             native: None,
+            #[cfg(target_os = "macos")]
+            notch: None,
             core,
         }
     }
@@ -160,6 +164,7 @@ impl App {
             let menu = tray::app_menu(&name).map_err(|e| log::error!("menu unavailable: {e}")).ok();
             let dock = crate::mac::DockEvents::listen(app.core.bus.clone());
             app.native = Some((dock, menu, crate::marks::mac::Host::start(&app.core, false)));
+            app.notch = crate::marks::mac_notch::Host::start(&app.core, false);
         }
         let registrar = hotkey::system(&app.hotkeys.shared);
         app.hotkeys.start(registrar, &app.core.config);

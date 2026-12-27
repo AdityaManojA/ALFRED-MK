@@ -309,8 +309,8 @@ impl Dispatcher {
                 executed: true,
             }),
             (Phase::Waiting(done), None) => done(ToolReply::plain("Cancelled.", SILENT)),
-            // Nobody is told about a cancelled call.
-            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_set() => (self.on_late)(name, &r.text),
+            // Nobody is told about a cancelled call; one that the user stopped was promised an answer.
+            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_unwanted() => (self.on_late)(name, &r.text),
             _ => {}
         }
     }

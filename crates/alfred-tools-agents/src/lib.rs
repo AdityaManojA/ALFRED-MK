@@ -2,6 +2,7 @@
 mod app_task;
 mod browser;
 mod browser_task;
+mod cards;
 mod claude;
 mod code;
 mod meaning;

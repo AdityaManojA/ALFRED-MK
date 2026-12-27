@@ -74,6 +74,17 @@ pub fn overlay_demo(core: &Arc<alfred_core::Core>) -> Res<String> {
     }
 }
 
+/// Shows the capsule at the notch in each of its states, and returns what it found out. Main thread.
+pub fn notch_demo(core: &Arc<alfred_core::Core>) -> Res<String> {
+    #[cfg(target_os = "macos")]
+    return marks::mac_notch_demo::demo(core);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = core;
+        Err(AlfredError::unsupported())
+    }
+}
+
 /// Shows the marks that `job` makes, without Alfred's window: they stay for `hold` seconds after it. Main
 /// thread.
 pub fn marks_during(core: &Arc<alfred_core::Core>, hold: f64, job: Box<dyn FnOnce() + Send>) -> Res<()> {

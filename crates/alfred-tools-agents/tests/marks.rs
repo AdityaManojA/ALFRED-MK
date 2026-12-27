@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use alfred_core::bus::{Event, EventKind};
-use alfred_core::marks::{Area, Bit, Mark, MarkOp, Spot};
+use alfred_core::job::JobEnd;
+use alfred_core::marks::{Area, Bit, Body, Mark, MarkOp, Spot};
 use alfred_core::testkit::TestBed;
 use alfred_core::{AlfredError, Value, json};
 use fakes::{FakeAx, FakePage, proven};
@@ -119,6 +120,65 @@ fn a_failed_or_stopped_job_clears_its_marks_and_a_stopped_step_does_not_happen()
     assert_eq!(sent(&bed).last().unwrap(), "clear task/");
 }
 
+/// The Stop button of the job panel: an event, no more.
+#[test]
+fn stop_on_the_panel_ends_the_job_before_its_next_step() {
+    let (bed, _, ax) = bed("Notes");
+    let bus = bed.core.bus.clone();
+    let stop = move |e: &Event| match e {
+        Event::Job { id, step: Some(s), .. } if s.starts_with("Pressing") => {
+            bus.publish(Event::StopJob { id: *id });
+        }
+        _ => {}
+    };
+    bed.core.bus.subscribe(&[EventKind::Job], Arc::new(stop)).forever();
+    let said = app(&bed, &[json!({"do": "press", "ref": 1}), json!({"do": "press", "ref": 2})]);
+    assert!(said.starts_with("Stopped after 1 steps"), "{said}");
+    assert!(!ax.log.calls().contains(&"press 2".to_owned()));
+    let told = bed.seen(EventKind::Job).into_iter().filter_map(|e| match e {
+        Event::Job { step, end, .. } => Some(end.map_or(step.unwrap_or_default(), |e| format!("{e:?}"))),
+        _ => None,
+    });
+    // The tool as a whole, its job, and both their ends.
+    assert_eq!(told.collect::<Vec<_>>(), ["", "Starting", "Pressing a control", "Stopped", "Done"]);
+}
+
+/// How the panel of the last job ended, with what it says.
+fn job_end(bed: &TestBed) -> (Option<JobEnd>, String) {
+    let end = |e| match e {
+        Event::Job { step: Some(said), end: Some(end), .. } => Some((Some(end), said)),
+        _ => None,
+    };
+    bed.seen(EventKind::Job).into_iter().filter_map(end).last().unwrap_or_default()
+}
+
+#[test]
+fn a_job_that_fails_before_its_first_step_shows_it() {
+    let (bed, page, ax) = bed("Notes");
+    bed.call("browser_task", json!({"goal": "x", "tab": "current"}));
+    assert_eq!(job_end(&bed), (Some(JobEnd::Failed), "No tab is open in Safari.".into()));
+    page.log.fail.lock().insert("new_tab", AlfredError::needs_user("Allow Automation."));
+    web(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Asks), "Allow Automation.".into()));
+    ax.log.fail.lock().insert("open_app", AlfredError::user("No such app."));
+    app(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Failed), "No such app.".into()));
+    *ax.untrusted.lock() = true;
+    app(&bed, &[]);
+    assert_eq!(job_end(&bed), (Some(JobEnd::Asks), "Allow Accessibility.".into()));
+    assert_eq!(sent(&bed), Vec::<String>::new());
+}
+
+#[test]
+fn stop_while_the_browser_opens_opens_no_page() {
+    let (bed, page, _) = bed("Safari");
+    let ctx = bed.ctx();
+    *page.log.cancel_on.lock() = Some(("new_tab", ctx.cancel.clone()));
+    let args = json!({"goal": "x", "start_url": "a.test"});
+    assert_eq!(bed.registry.call("browser_task", args, &ctx, 4_000).text, "Stopped.");
+    assert_eq!(page.log.calls(), ["pick_browser", "list_tabs Safari", "new_tab", "list_tabs Safari"]);
+}
+
 #[test]
 fn with_the_setting_off_nothing_is_sent_looked_up_or_waited_for() {
     let (bed, page, ax) = bed("Notes");
@@ -211,7 +271,7 @@ fn one_match_is_ringed_with_its_caption() {
     let card = json!({"action": "show card", "title": "Steps", "lines": ["One"]});
     assert_eq!(show(&bed, card), "The card is on the screen.");
     let said = show(&bed, json!({"action": "explode", "target": "format"}));
-    assert_eq!(said, "Unknown action 'explode'. Use one of: point, card, clear.");
+    assert!(said.starts_with("Unknown action 'explode'. Use one of: point, card, clear, diagram"), "{said}");
     assert!(!sent(&bed).iter().any(|m| m.contains("ring")));
     bed.events.lock().clear();
 
@@ -290,7 +350,7 @@ fn the_ring_goes_when_the_thing_is_somewhere_else() {
     show(&bed, json!({"action": "card", "title": "x"})); // a card took its place: nothing looks any more
     page.bits.lock()[2].at.y += 40.0;
     bed.time.advance(1.0);
-    assert_eq!((sent(&bed).last().unwrap().starts_with("show/card"), bed.time.armed()), (true, 0));
+    assert_eq!((sent(&bed).last().unwrap().starts_with("card/x"), bed.time.armed()), (true, 0));
     ask();
     bed.time.advance(20.0);
     assert_eq!(bed.time.armed(), 0, "it ends with the ring");
@@ -429,5 +489,256 @@ fn a_card_stands_beside_the_thing_it_explains() {
     else {
         panic!("no card")
     };
-    assert_eq!((title.as_str(), lines.len(), lines[0].as_str(), beside), ("Tables", 8, "one line", Some(AT)));
+    assert_eq!(
+        (title.as_str(), lines.len(), lines[0].as_str(), beside),
+        ("Tables", 12, "one line", Some(AT))
+    );
+}
+
+fn cards(bed: &TestBed) -> Vec<(String, Mark)> {
+    let put = |e| match e {
+        Event::Marks { op: MarkOp::Put { id, mark, .. } } => Some((id, mark)),
+        _ => None,
+    };
+    bed.seen(EventKind::Marks).into_iter().filter_map(put).collect()
+}
+fn login() -> Value {
+    json!({
+        "action": "diagram", "title": "Login",
+        "nodes": [
+            {"id": "ask", "text": "Ask for the name"},
+            {"id": "ok", "text": "Known?", "decision": true},
+            {"id": "in", "text": "Let them in"},
+        ],
+        "edges": [
+            {"from": "ask", "to": "ok"}, {"from": "OK", "to": "in", "label": "yes"},
+            {"from": "ok", "to": "ask", "label": "no"}, {"from": "ok", "to": "ask"}, {"from": "in", "to": "in"},
+            {"from": "ok", "to": "ask", "label": "expired"}, {"from": "ok", "to": "ask", "label": "no"},
+        ],
+    })
+}
+
+#[test]
+fn a_diagram_is_checked_before_it_is_drawn() {
+    let (bed, ..) = bed("Notes");
+    assert!(show(&bed, login()).contains("call step for each box"));
+    let (id, Mark::Board { title, body: Body::Flow { nodes, edges }, beside: None }) = cards(&bed).remove(0)
+    else {
+        panic!("no diagram")
+    };
+    assert_eq!(
+        (id.as_str(), title.as_str(), nodes.len(), nodes[1].decision),
+        ("card/login", "Login", 3, true)
+    );
+    let arrows: Vec<_> = edges.iter().map(|e| (e.from, e.to, e.label.as_str())).collect();
+    assert_eq!(arrows, [(0, 1, ""), (1, 2, "yes"), (1, 0, "no / expired")]);
+
+    let bad = |change: &dyn Fn(&mut Value)| {
+        let mut args = login();
+        change(&mut args);
+        show(&bed, args)
+    };
+    assert!(bad(&|a| a["nodes"] = json!([])).contains("which boxes"));
+    assert!(bad(&|a| a["edges"][0]["to"] = "nowhere".into()).contains("'nowhere', which is not in nodes"));
+    assert!(bad(&|a| a["nodes"][1]["id"] = "ask".into()).contains("Two nodes have the id ask"));
+    let many: Vec<Value> = (0..17).map(|i| json!({"id": format!("n{i}"), "text": "x"})).collect();
+    assert!(bad(&|a| a["nodes"] = many.clone().into()).contains("at most 16"));
+    let ids: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+    let pairs = ids.iter().flat_map(|a| ids.iter().map(move |b| json!({"from": a, "to": b})));
+    let arrows: Vec<Value> = pairs.filter(|e| e["from"] != e["to"]).take(33).collect();
+    assert!(bad(&|a| (a["nodes"], a["edges"]) = (json!(ids), json!(arrows))).contains("at most 32"));
+    assert_eq!(cards(&bed).len(), 1, "nothing half done is drawn");
+}
+
+/// A speaker with so many seconds still to say.
+struct Talking(f64);
+impl alfred_core::audio::SpeakerSink for Talking {
+    fn open(&self) {}
+    fn close(&self) {}
+    fn reopen(&self) {}
+    fn play(&self, _pcm: &[i16]) {}
+    fn flush(&self) {}
+    fn pending_s(&self) -> f64 {
+        self.0
+    }
+    fn idle_since(&self) -> Option<f64> {
+        None
+    }
+    fn on_drained(&self, _f: Arc<dyn Fn() + Send + Sync>) {}
+    fn add_tap(&self, _f: alfred_core::audio::TapFn) -> alfred_core::platform::Guarded {
+        unreachable!()
+    }
+    fn device_name(&self) -> String {
+        String::new()
+    }
+}
+
+#[test]
+fn a_step_waits_for_the_voice_and_highlights_a_box_that_is_there() {
+    let (bed, ..) = bed("Notes");
+    let step = |node: &str| show(&bed, json!({"action": "step", "node": node}));
+    assert!(step("ask").contains("no diagram on the screen"));
+    show(&bed, login());
+    bed.events.lock().clear();
+    assert_eq!(step("ask"), "Highlighted: Ask for the name. Say now what happens there.");
+    bed.services.audio_out.set(Arc::new(Talking(3.4)));
+    let start = alfred_core::time::Clock::mono(&*bed.time);
+    step("ok, let them in");
+    assert_eq!(alfred_core::time::Clock::mono(&*bed.time) - start, 3.0);
+    let last = |bed: &TestBed| bed.seen(EventKind::Marks).pop().unwrap();
+    let to = |nodes| Event::Marks { op: MarkOp::Step { id: "card/login".into(), nodes } };
+    assert_eq!(last(&bed), to(vec![1, 2]));
+    let said = step("logout");
+    assert!(said.contains("no box logout. Its boxes: ask, ok, in."), "{said}");
+    bed.core.bus.publish(Event::Marks { op: MarkOp::Gone { id: "card/login".into() } }); // the user closed it
+    assert!(step("ask").contains("no diagram on the screen"));
+}
+
+fn last_step(bed: &TestBed) -> Option<(String, Vec<usize>)> {
+    bed.seen(EventKind::Marks).into_iter().rev().find_map(|e| match e {
+        Event::Marks { op: MarkOp::Step { id, nodes } } => Some((id, nodes)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_step_goes_to_a_diagram_that_is_still_up() {
+    let (bed, ..) = bed("Notes");
+    let step = |node: &str| {
+        alfred_core::time::Clock::wait(&*bed.time, 2.0, &Default::default());
+        show(&bed, json!({"action": "step", "node": node}))
+    };
+    let gone = |id: &str| bed.core.bus.publish(Event::Marks { op: MarkOp::Gone { id: id.into() } });
+    show(&bed, login());
+    let pay = json!({"action": "diagram", "title": "Checkout", "nodes": [
+        {"id": "cart", "text": "Ask for the cart"}, {"id": "pay", "text": "Pay"}]});
+    show(&bed, pay);
+    step("pay");
+    assert_eq!(last_step(&bed), Some(("card/checkout".into(), vec![1])));
+    step("ask");
+    assert_eq!(last_step(&bed), Some(("card/login".into(), vec![0])), "an id goes before words");
+    assert!(
+        step("logout").contains("no box logout. Its boxes: cart, pay; and of the one before: ask, ok, in.")
+    );
+    gone("card/checkout");
+    assert!(step("in").starts_with("Highlighted"));
+
+    // another kind of card took its place
+    show(&bed, json!({"action": "checklist", "title": "Login", "lines": ["a"]}));
+    assert!(step("ask").contains("no diagram on the screen"));
+}
+
+#[test]
+fn cards_without_a_title_do_not_replace_each_other() {
+    let (bed, ..) = bed("Notes");
+    let mut diagram = login();
+    diagram["title"] = "".into();
+    show(&bed, diagram);
+    show(&bed, json!({"action": "timeline", "lines": ["1969 | Moon"]}));
+    let all = cards(&bed);
+    assert_ne!(all[0].0, all[1].0);
+    assert!(show(&bed, json!({"action": "step", "node": "ask"})).starts_with("Highlighted"));
+    assert_eq!(last_step(&bed).unwrap().0, all[0].0);
+}
+
+#[test]
+fn steps_that_are_sent_together_do_not_all_happen() {
+    /// While the first step waits for the voice, the second one comes.
+    struct Meanwhile(Box<dyn Fn() + Send + Sync>);
+    impl alfred_core::audio::SpeakerSink for Meanwhile {
+        fn open(&self) {}
+        fn close(&self) {}
+        fn reopen(&self) {}
+        fn play(&self, _pcm: &[i16]) {}
+        fn flush(&self) {}
+        fn pending_s(&self) -> f64 {
+            (self.0)();
+            3.0
+        }
+        fn idle_since(&self) -> Option<f64> {
+            None
+        }
+        fn on_drained(&self, _f: Arc<dyn Fn() + Send + Sync>) {}
+        fn add_tap(&self, _f: alfred_core::audio::TapFn) -> alfred_core::platform::Guarded {
+            unreachable!()
+        }
+        fn device_name(&self) -> String {
+            String::new()
+        }
+    }
+    let bed = Arc::new(bed("Notes").0);
+    let step = |node: &str| show(&bed, json!({"action": "step", "node": node}));
+    show(&bed, login());
+    assert!(step("ask").starts_with("Highlighted"));
+    assert!(step("ok").contains("One step at a time"), "nothing was said since the last one");
+    assert_eq!(last_step(&bed).unwrap().1, [0]);
+
+    let heard = Arc::new(std::sync::Mutex::new(vec![]));
+    let (said, same) = (heard.clone(), bed.clone());
+    let second = move || {
+        said.lock().unwrap().push(show(&same, json!({"action": "step", "node": "in"})));
+    };
+    bed.services.audio_out.set(Arc::new(Meanwhile(Box::new(second))));
+    assert!(step("ok").starts_with("Highlighted"));
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() == 1 && heard[0].contains("One step at a time"), "{heard:?}");
+    assert_eq!(last_step(&bed).unwrap().1, [1]);
+}
+
+#[test]
+fn each_kind_of_card_reads_its_lines() {
+    let (bed, ..) = bed("Notes");
+    let card = |action: &str, lines: &[&str]| {
+        bed.events.lock().clear();
+        let said = show(&bed, json!({"action": action, "title": "T", "lines": lines}));
+        match cards(&bed).pop() {
+            Some((_, Mark::Board { body, .. })) => Ok(body),
+            _ => Err(said),
+        }
+    };
+    let Ok(Body::Sources(all)) = card("sources", &["A page | https://www.a.test/x?q=1", "http://b.test"])
+    else {
+        panic!()
+    };
+    let read: Vec<_> = all.iter().map(|s| (s.title.as_str(), s.site.as_str(), s.url.as_str())).collect();
+    assert_eq!(
+        read,
+        [("A page", "a.test", "https://www.a.test/x?q=1"), ("b.test", "b.test", "http://b.test/")]
+    );
+    let Ok(Body::Sources(all)) = card("sources", &["Pivot tables | Docs Help | https://a.test/x"]) else {
+        panic!()
+    };
+    assert_eq!(
+        (all[0].title.as_str(), all[0].url.as_str()),
+        ("Pivot tables | Docs Help", "https://a.test/x")
+    );
+    for bad in ["x | javascript:alert(1)", "x | file:///etc/passwd", "x | shortcuts://run", "only words"] {
+        assert!(card("sources", &[bad]).unwrap_err().contains("no web address"), "{bad}");
+    }
+    let points = vec![("Jan".into(), 1200.0), ("Feb".into(), -4.5)];
+    assert_eq!(card("bar_chart", &["Jan | $1,200", "Feb | -4.5%"]), Ok(Body::Chart { line: false, points }));
+    for (text, want) in [
+        ("1,5", Some(1.5)),
+        ("3,25%", Some(3.25)),
+        ("0,500", Some(0.5)),
+        ("1,00,000", Some(100_000.0)),
+        ("-1,234,567.5", Some(-1_234_567.5)),
+        ("1.234,56", None),
+        ("1,2,3", None),
+    ] {
+        let body = card("bar_chart", &[&format!("a | b | {text}")]);
+        let points = want.map(|v| vec![("a | b".to_owned(), v)]);
+        assert_eq!(body.ok(), points.map(|points| Body::Chart { line: false, points }), "{text}");
+    }
+    assert!(card("bar_chart", &["Jan | many"]).unwrap_err().contains("no number"));
+    assert!(card("bar_chart", &["Jan | inf"]).unwrap_err().contains("no number"));
+    assert!(card("line_chart", &["Jan | 1"]).unwrap_err().contains("at least two"));
+    let when = vec![("1969".into(), "Moon".into())];
+    assert_eq!(card("timeline", &["1969 | Moon"]), Ok(Body::Timeline(when)));
+    let when = vec![("1969".into(), "Moon | Earth".into())];
+    assert_eq!(card("timeline", &["1969 | Moon | Earth"]), Ok(Body::Timeline(when)));
+    assert!(card("timeline", &["1969 | Moon"; 41]).unwrap_err().contains("at most 40"));
+    let list = vec![("a".into(), true), ("b".into(), false), ("c".into(), false)];
+    assert_eq!(card("checklist", &["[X] a", "[ ] b", "c"]), Ok(Body::Checklist(list)));
+    assert!(card("timeline", &[]).unwrap_err().contains("Tell me in lines"));
 }

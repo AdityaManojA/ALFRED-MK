@@ -946,14 +946,55 @@
       "caption": "STRING",
       "title": "STRING",
       "lines": "ARRAY",
-      "app": "STRING"
+      "app": "STRING",
+      "nodes": "ARRAY",
+      "edges": "ARRAY",
+      "node": "STRING"
     },
     "required": [
       "action"
     ],
+    "items": {
+      "nodes": {
+        "type": "OBJECT",
+        "properties": {
+          "id": {
+            "type": "STRING"
+          },
+          "text": {
+            "type": "STRING"
+          },
+          "decision": {
+            "type": "BOOLEAN"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
+      "edges": {
+        "type": "OBJECT",
+        "properties": {
+          "from": {
+            "type": "STRING"
+          },
+          "to": {
+            "type": "STRING"
+          },
+          "label": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      }
+    },
     "behavior": null,
     "scheduling": null,
-    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and 'show me the conversion rate': it answers with the number, say that. Only asked what a figure is, or what something says: read it with browser_task or screen_process instead. When several things fit, it lists them: ask which."
+    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call per step), 'show me the conversion rate' (say the number it answers) and what is easier to see: a card, diagram, chart, timeline, checklist, web sources. Only asked what a figure is: read it with browser_task or screen_process. When several fit, ask which."
   },
   "shutdown_alfred": {
     "params": {
