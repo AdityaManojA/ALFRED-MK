@@ -380,6 +380,7 @@ dependencies = [
  "log",
  "parking_lot",
  "serde_json",
+ "url",
 ]
 
 [[package]]

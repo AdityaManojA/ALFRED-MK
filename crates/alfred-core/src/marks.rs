@@ -115,6 +115,53 @@ pub enum Mark {
         lines: Vec<String>,
         beside: Option<Area>,
     },
+    /// A card with something other than bullets.
+    Board {
+        title: String,
+        body: Body,
+        beside: Option<Area>,
+    },
+}
+
+/// What a card shows under its heading.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Points(Vec<String>),
+    Flow {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    },
+    Sources(Vec<Source>),
+    /// Bars, or one line through the points.
+    Chart {
+        line: bool,
+        points: Vec<(String, f64)>,
+    },
+    /// (when, what)
+    Timeline(Vec<(String, String)>),
+    /// (what, done)
+    Checklist(Vec<(String, bool)>),
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Node {
+    pub text: String,
+    /// Drawn as a diamond.
+    pub decision: bool,
+}
+/// An arrow between two nodes, by their index.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub label: String,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Source {
+    pub title: String,
+    /// The host of `url`, shown under the title.
+    pub site: String,
+    /// http or https; a click opens it.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +170,10 @@ pub enum MarkOp {
     Put { id: String, mark: Mark, secs: f32 },
     /// Everything whose id starts with this; "" is everything.
     Clear { group: String },
+    /// Moves the highlight of the diagram `id` to these nodes.
+    Step { id: String, nodes: Vec<usize> },
+    /// The screen says that the card `id` is no longer there: closed, cleared or expired.
+    Gone { id: String },
 }
 
 /// One harmless line for the screen. Names come from pages and apps: control characters and the

@@ -946,14 +946,55 @@
       "caption": "STRING",
       "title": "STRING",
       "lines": "ARRAY",
-      "app": "STRING"
+      "app": "STRING",
+      "nodes": "ARRAY",
+      "edges": "ARRAY",
+      "node": "STRING"
     },
     "required": [
       "action"
     ],
+    "items": {
+      "nodes": {
+        "type": "OBJECT",
+        "properties": {
+          "id": {
+            "type": "STRING"
+          },
+          "text": {
+            "type": "STRING"
+          },
+          "decision": {
+            "type": "BOOLEAN"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
+      "edges": {
+        "type": "OBJECT",
+        "properties": {
+          "from": {
+            "type": "STRING"
+          },
+          "to": {
+            "type": "STRING"
+          },
+          "label": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      }
+    },
     "behavior": null,
     "scheduling": null,
-    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and answers that are easier to read than to hear. When several things fit, it lists them: ask which one is meant."
+    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call for each step) and answers easier to read than to hear: a card, a diagram of an idea or of code or a page you have read, a chart, a timeline, a checklist, web sources. When several things fit, it lists them: ask which one is meant."
   },
   "shutdown_alfred": {
     "params": {

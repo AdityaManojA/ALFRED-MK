@@ -5,13 +5,25 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use alfred_core::bus::{Event, EventKind, Subscription};
 use alfred_core::marks::{self, Area, Bit, Mark, MarkOp, Spot, plain_line, rank};
 use alfred_core::services::Ask;
-use alfred_core::tool::{string, strings};
+use alfred_core::tool::{array, boolean, string, strings};
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, confirm, json, user};
 
+use crate::cards::{self, Drawn};
 use crate::meaning::{self, Figure, Found, KIND, Pick, Stand, Want};
 
 const POINT_S: f32 = 8.0;
-const CARD_S: f32 = 60.0;
+const ACTIONS: [&str; 10] = [
+    "point",
+    "card",
+    "clear",
+    "diagram",
+    "step",
+    "sources",
+    "bar_chart",
+    "line_chart",
+    "timeline",
+    "checklist",
+];
 const MAX_CHOICES: usize = 6;
 /// That many places the model may choose from.
 const MAX_ASKED: usize = 12;
@@ -357,14 +369,18 @@ fn front(ctx: &ToolCtx, named: &str) -> Res<String> {
     Ok(front)
 }
 
-fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
-    let action = args.choice("action", &["point", "card", "clear"], "point")?;
+fn show(args: &Args, ctx: &ToolCtx, drawn: &Drawn) -> Res<String> {
+    let action = args.choice("action", &ACTIONS, "point")?;
     if action == "clear" {
         marks::clear(ctx, "");
         return Ok("The screen is clear.".into());
     }
     if !marks::enabled(ctx) {
         bail!("Showing things on the screen is switched off in Settings.");
+    }
+    if action == "step" {
+        no_question(ctx)?;
+        return cards::step(args, ctx, drawn);
     }
     let style = args.choice(
         "style",
@@ -378,6 +394,7 @@ fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if action == "card" && title.is_empty() && lines.is_empty() {
         bail!("Tell me what to write on the card.");
     }
+    let card = if action == "point" { None } else { Some(cards::body(&action, args)?) };
     no_question(ctx)?; // a card or a dimmed screen could hide it
     marks::clear(ctx, "show/"); // each step of an explanation replaces the last
     let found = if target.is_empty() {
@@ -387,11 +404,8 @@ fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
         Some(the_one(ctx, &app, &target, &args.str("request"))?)
     };
     no_question(ctx)?; // one may have opened during the search
-    if action == "card" {
-        let lines = lines.iter().take(8).map(|l| plain_line(l, 90)).collect();
-        let card = Mark::Card { title: plain_line(&title, 48), lines, beside: found.map(|f| f.spot.at) };
-        marks::put(ctx, "show/card", card, CARD_S);
-        return Ok("The card is on the screen.".into());
+    if let Some(body) = card {
+        return Ok(cards::put(ctx, drawn, &title, body, found.map(|f| f.spot.at)));
     }
     let Some(Pointed { spot, mut said, look }) = found else { bail!("Tell me what to point at.") };
     let (at, mut tag, mut caption) = (spot.at, name(&spot), args.str("caption"));
@@ -422,21 +436,38 @@ fn show(args: &Args, ctx: &ToolCtx) -> Res<String> {
 }
 
 pub(crate) fn register(reg: &mut Registry) {
+    let drawn = Drawn::default();
+    let node = json!({"type": "OBJECT", "properties": {
+        "id": string("Short name for edges and step"), "text": string("A few words"),
+        "decision": boolean("true for a question; label the arrows that leave it"),
+    }, "required": ["id", "text"]});
+    let edge = json!({"type": "OBJECT", "properties": {
+        "from": string("Node id"), "to": string("Node id"), "label": string("yes, no, on error; often none"),
+    }, "required": ["from", "to"]});
     let tool = Tool::new(
         "show_on_screen",
         "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where \
-         is the export button', 'show me how' (one call for each step) and answers that are easier to \
-         read than to hear. When several things fit, it lists them: ask which one is meant.",
-        show,
+         is the export button', 'show me how' (one call for each step) and answers easier to read than to \
+         hear: a card, a diagram of an idea or of code or a page you have read, a chart, a timeline, a \
+         checklist, web sources. When several things fit, it lists them: ask which one is meant.",
+        move |args: &Args, ctx: &ToolCtx| show(args, ctx, &drawn),
     )
-    .param("action", string("point = mark one thing | card = a small window with title and lines | clear = take all marks away"))
+    .param("action", string("point = mark one thing | card = a small window with title and lines | \
+        diagram = nodes and edges, for how something works or flows | step = highlight one box of the diagram: \
+        call it, say that box's sentence, call it for the next | sources = web pages an answer came from | \
+        bar_chart = compare amounts | line_chart = change over time | timeline = dated events | checklist = \
+        things to do | clear = take everything away. Cards stay side by side; the same title replaces its card"))
     .param("target", string("The words that are visible on the thing (Export, Format), exactly. For a number, the words it stands under or beside (Conversion rate): the number itself is marked and told. For card: what to put it beside; omit for none"))
     .param("request", string("What the user asked, in their own words; it tells a number from its label and a button from a heading. After a question which one is meant: the first request and the answer"))
     .param("style", string("ring (default) | hover | underline | highlight | spotlight | frame | arrow"))
     .param("caption", string("One short line shown with it, e.g. 'First, open the Format menu.'"))
     .param("title", string("Heading of the card"))
-    .param("lines", strings("The points on the card, at most 8 short ones"))
+    .param("lines", strings("What is on the card, best at most 8 short ones. card: points. sources: \
+        'Title | https://address'. charts: 'Label | 42'. timeline: 'When | What'. checklist: '[x] done' or '[ ] open'"))
     .param("app", string("Only when the user names an app; omit for the one in front"))
+    .param("nodes", array(node, "diagram: at most 16 boxes, in reading order"))
+    .param("edges", array(edge, "diagram: the arrows"))
+    .param("node", string("step: the id of the box; with commas for a few that belong together. At most 10 steps for one diagram"))
     .required(&["action"])
     .platforms(&["macos"])
     .repeat(3);

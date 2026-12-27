@@ -31,6 +31,11 @@ pub(crate) enum Prim {
         colour: Color32,
         bold: bool,
     },
+    /// Only what lies in `rect` is seen.
+    Clip {
+        rect: Rect,
+        of: Vec<Prim>,
+    },
 }
 
 pub(crate) fn cell(p: Pos2) -> Cell {
@@ -208,4 +213,46 @@ pub(crate) fn place_card(size: Vec2, beside: Option<Rect>, screen: Rect) -> Rect
     let free =
         places.into_iter().find(|(card, b)| room.expand(CELL).contains_rect(*card) && !card.intersects(*b));
     free.map_or_else(|| inside(size, pos2(room.max.x, room.min.y), room), |(card, _)| card)
+}
+/// As `place_card`, but also clear of the cards that are `taken`; when no place is left, a step
+/// further down and left for each of them.
+pub(crate) fn place_free(size: Vec2, beside: Option<Rect>, taken: &[Rect], screen: Rect) -> Rect {
+    const GAP: f32 = 12.0;
+    let free = |r: &Rect| {
+        !taken.iter().any(|t| t.expand(GAP).intersects(*r)) && !beside.is_some_and(|b| b.intersects(*r))
+    };
+    let first = place_card(size, beside, screen);
+    if free(&first) {
+        return first;
+    }
+    let room = Rect::from_min_max(screen.min + vec2(12.0, 42.0), screen.max - vec2(12.0, 110.0));
+    let (across, down) = ((room.width() - first.width()).max(0.0), (room.height() - first.height()).max(0.0));
+    let steps = |of: f32| (0..=(of / 30.0) as i32).map(|i| i as f32 * 30.0);
+    let spots = steps(across).flat_map(|x| steps(down).map(move |y| (x, y)));
+    let mut spots =
+        spots.map(|(x, y)| inside(size, pos2(room.max.x - first.width() - x, room.min.y + y), room));
+    let step = taken.len() as f32 * 24.0;
+    spots.find(free).unwrap_or_else(|| inside(size, first.min + vec2(-step, step), room))
+}
+
+/// A straight line of cells, both ends included.
+pub(crate) fn line(a: Cell, b: Cell) -> Vec<Cell> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let steps = dx.abs().max(dy.abs()).max(1);
+    let at = |d: i32, i: i32| (d as f32 * i as f32 / steps as f32).round() as i32;
+    (0..=steps).map(|i| (a.0 + at(dx, i), a.1 + at(dy, i))).collect()
+}
+/// The same picture `by` whole cells further.
+pub(crate) fn shift(prim: Prim, by: Cell) -> Prim {
+    let way = vec2(by.0 as f32, by.1 as f32) * CELL;
+    match prim {
+        Prim::Cells { at, size, colour, glow } => {
+            Prim::Cells { at: at.into_iter().map(|k| (k.0 + by.0, k.1 + by.1)).collect(), size, colour, glow }
+        }
+        Prim::Fill { rect, colour } => Prim::Fill { rect: rect.translate(way), colour },
+        Prim::Text { at, text, size, colour, bold } => Prim::Text { at: at + way, text, size, colour, bold },
+        Prim::Clip { rect, of } => {
+            Prim::Clip { rect: rect.translate(way), of: of.into_iter().map(|p| shift(p, by)).collect() }
+        }
+    }
 }

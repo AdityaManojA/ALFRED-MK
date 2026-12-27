@@ -30,12 +30,18 @@ fn clear(group: &str) -> MarkOp {
     MarkOp::Clear { group: group.into() }
 }
 fn texts(prims: &[Prim]) -> Vec<String> {
-    let text = |p: &Prim| if let Prim::Text { text, .. } = p { Some(text.clone()) } else { None };
-    prims.iter().filter_map(text).collect()
+    let text = |p: &Prim| match p {
+        Prim::Text { text, .. } => vec![text.clone()],
+        Prim::Clip { of, .. } => texts(of),
+        _ => vec![],
+    };
+    prims.iter().flat_map(text).collect()
 }
-/// Both panels of a display, the low one first.
+/// Both panels of a display, the low one first, and the cards.
 fn paint(s: &Scene, now: f64, v: &View) -> Vec<Prim> {
-    [true, false].map(|low| s.paint(now, v, low)).concat()
+    let mut all = [true, false].map(|low| s.paint(now, v, low)).concat();
+    all.extend(s.frames(now, &measure).into_iter().flat_map(|f| f.prims));
+    all
 }
 fn every_mark() -> Vec<Mark> {
     let tag = String::from("Name");
@@ -195,7 +201,9 @@ fn all_marks_are_grey_and_complete_at_once_with_reduce_motion() {
     for mark in every_mark() {
         let mut s = Scene::default();
         s.still = true;
+        s.screens = vec![SCREEN];
         s.apply(put("a", mark.clone(), 3.0), 0.0, Pos2::ZERO);
+        s.arrange(0.0, Pos2::ZERO, &measure);
         let v = view(SCREEN);
         let picture = paint(&s, 0.0, &v);
         assert!(!picture.is_empty(), "{mark:?}");
@@ -205,28 +213,18 @@ fn all_marks_are_grey_and_complete_at_once_with_reduce_motion() {
         // The same picture with motion, at every stage: no hue.
         s.still = false;
         for now in [0.0, 0.1, 0.4, 1.0, 2.9, 3.1] {
-            for p in paint(&s, now, &v) {
+            let flat = |p| if let Prim::Clip { of, .. } = p { of } else { vec![p] };
+            for p in paint(&s, now, &v).into_iter().flat_map(flat) {
                 let (Prim::Cells { colour: c, .. }
                 | Prim::Fill { colour: c, .. }
-                | Prim::Text { colour: c, .. }) = p;
+                | Prim::Text { colour: c, .. }) = p
+                else {
+                    panic!("one clip inside another")
+                };
                 assert!(c.r() == c.g() && c.g() == c.b(), "{mark:?}");
             }
         }
     }
-}
-
-#[test]
-fn the_card_has_an_x_that_closes_it() {
-    let (mut s, v) = (Scene::default(), view(SCREEN));
-    let mark = Mark::Card { title: "Pivot".into(), lines: vec!["word ".repeat(30)], beside: None };
-    s.apply(put("a", mark, 30.0), 0.0, Pos2::ZERO);
-    assert_eq!(texts(&paint(&s, 0.3, &v)).first().map(String::as_str), Some("answer"));
-    let x = s.close_box(1.0, &v).unwrap();
-    assert!(SCREEN.contains_rect(x) && s.close_box(1.0, &View { active: false, ..view(SCREEN) }).is_none());
-    let whole = texts(&paint(&s, 5.0, &v)).join(" ");
-    assert!(whole.contains("Pivot") && whole.contains("- word") && whole.contains('…'), "{whole}");
-    s.close_card(5.0);
-    assert!(s.close_box(5.0, &v).is_none() && s.next(5.3).is_none());
 }
 
 #[test]
@@ -250,7 +248,7 @@ fn speech_becomes_one_bubble() {
     assert_eq!(from_event(sleeping, false, true), None, "a card is still being read");
     let word = String::new;
     let question = Event::ConfirmRequested { key: word(), title: word(), detail: word(), timeout_s: 9.0 };
-    for stop in [Event::Interrupt, Event::ShuttingDown, question] {
+    for stop in [Event::ShuttingDown, question] {
         assert_eq!(from_event(stop, false, false), Some(clear("")));
     }
 }
@@ -264,17 +262,19 @@ fn another_app_in_front_ends_what_points_at_a_place() {
         ("task/caption", caption()),
         ("task/ring", ring(AREA)),
         ("show/mark", ring(AREA)),
-        ("show/card", card(Some(AREA))),
+        ("card/a", card(Some(AREA))),
     ] {
         s.apply(put(id, mark, 30.0), 0.0, Pos2::ZERO);
     }
     s.moved(1.0);
     s.next(1.0);
     assert_eq!(texts(&paint(&s, 1.0, &v)), ["First, open the Format menu."]);
-    s.apply(put("show/card", card(None), 30.0), 1.0, Pos2::ZERO);
+    assert_eq!(s.gone, ["card/a"], "whoever drew it is told");
+    s.apply(put("card/a", card(None), 30.0), 1.0, Pos2::ZERO);
+    s.arrange(1.0, Pos2::ZERO, &measure);
     s.moved(2.0);
     s.next(2.0);
-    assert!(s.has(true), "a card beside nothing stays");
+    assert_eq!(s.frames(2.0, &measure).len(), 1, "a card beside nothing stays");
 }
 
 #[test]
