@@ -3,12 +3,14 @@
 //! panels, `mac_cards` those of the cards, `mac_demo` the demo of the cards, `orb` the
 //! orb beside the pointer, `jobs` the running jobs, `mac_orb` the panels of both, `mac_orb_demo` their demo,
 //! `notch` the capsule at the notch, `mac_notch` its panel, `mac_notch_demo` its demo,
-//! `ask` screen mode and the box to type in.
+//! `ask` screen mode and the box to type in, `game` where all goes while a game fills the display, `mac_game`
+//! finds that out, `mac_motion_demo` the demo of both and of what moves on and around the cards.
 #[cfg(target_os = "macos")]
 pub(crate) mod ask;
 mod cards;
 mod draw;
 mod flow;
+mod game;
 mod jobs;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
@@ -16,6 +18,10 @@ pub(crate) mod mac;
 mod mac_cards;
 #[cfg(target_os = "macos")]
 mod mac_demo;
+#[cfg(target_os = "macos")]
+mod mac_game;
+#[cfg(target_os = "macos")]
+mod mac_motion_demo;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_notch;
 #[cfg(target_os = "macos")]
@@ -32,6 +38,8 @@ mod sheets;
 mod tests;
 #[cfg(test)]
 mod tests_cards;
+#[cfg(test)]
+mod tests_motion;
 #[cfg(test)]
 mod tests_notch;
 #[cfg(test)]

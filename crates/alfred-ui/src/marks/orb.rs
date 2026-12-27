@@ -147,7 +147,7 @@ pub(crate) struct Companion {
     looked: f64,
     /// Where the pointer was at the last look its speed was taken from.
     pace: (Pos2, f64),
-    state: State,
+    pub(crate) state: State,
     /// Until then it shows although nothing goes on.
     stays: f64,
     preview: f64,
@@ -578,13 +578,7 @@ impl Companion {
         }
     }
     fn thinking(&self, ink: &mut Ink, at: Pos2, now: f64) {
-        let on = if self.still { 1 } else { (now * 3.0).rem_euclid(3.0) as i32 };
-        let (x, y) = draw::cell(at);
-        for i in 0..3 {
-            let (left, top) = (x - 4 + 3 * i, y - i32::from(i == on));
-            let dot = vec![(left, top), (left + 1, top), (left, top + 1), (left + 1, top + 1)];
-            ink.cells(dot, LIT, if i == on { theme::WHITE } else { theme::PRI_DIM }, false);
-        }
+        three(ink, at, if self.still { 1 } else { (now * 3.0).rem_euclid(3.0) as i32 });
     }
     fn pill(&self, ink: &mut Ink, p: &Pill, r: Rect, now: f64, look: &Look) {
         plate(ink, r, None);
@@ -600,6 +594,15 @@ impl Companion {
     }
 }
 
+/// Three dots; the one that is `on` is bright and a little higher.
+pub(super) fn three(ink: &mut Ink, at: Pos2, on: i32) {
+    let (x, y) = draw::cell(at);
+    for i in 0..3 {
+        let (left, top) = (x - 4 + 3 * i, y - i32::from(i == on));
+        let dot = vec![(left, top), (left + 1, top), (left, top + 1), (left + 1, top + 1)];
+        ink.cells(dot, LIT, if i == on { theme::WHITE } else { theme::PRI_DIM }, false);
+    }
+}
 /// Squares on a dark bed, without the light around them that the marks have.
 fn dots(ink: &mut Ink, cells: Vec<Cell>, colour: egui::Color32) {
     ink.cells(draw::bed(&cells), CELL, theme::DARK.gamma_multiply(0.8), false);

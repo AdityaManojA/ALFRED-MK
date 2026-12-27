@@ -27,6 +27,7 @@ use objc2_foundation::{
 };
 
 use super::mac::{Glazing, draw, glazing, ns, pointer, text_width, unflip};
+use super::mac_game;
 use super::notch::{Capsule, Display, Look, gap, home, widest};
 
 const LEVELS: usize = 12;
@@ -97,7 +98,7 @@ impl Drop for Host {
 }
 
 /// Now could be inside a call from AppKit into one of the panels.
-fn later() {
+pub(super) fn later() {
     DispatchQueue::main().exec_async(tick);
 }
 pub(super) fn tick() {
@@ -186,7 +187,9 @@ impl Notch {
         let frames: Vec<Rect> = all.iter().map(|d| d.frame).collect();
         let pointer = self.stand_in.unwrap_or_else(|| pointer(&frames));
         let is_on = |r: Option<Rect>| r.is_some_and(|r| r.contains(pointer));
-        self.capsule.hover(is_on(self.body()) || is_on(on.notch), pointer, now);
+        self.capsule.game = mac_game::is_on();
+        let over = !self.capsule.game && (is_on(self.body()) || is_on(on.notch));
+        self.capsule.hover(over, pointer, now);
         self.capsule.still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         if now >= self.level_at + 0.03 {
             let meter = &self.core.meter;
@@ -196,14 +199,14 @@ impl Notch {
             self.level_at = now;
         }
         let (body, next) = self.capsule.step(now, &on, &text_width);
-        let hangs = on.notch.is_some();
+        let hangs = on.notch.is_some() && !self.capsule.game;
         let levels = self.levels.make_contiguous();
         let look = self.capsule.paint(now, (body, hangs), pointer, levels, &text_width);
-        let through = self.capsule.lets_through(now);
+        let through = self.capsule.game || self.capsule.lets_through(now);
         self.show(0, look, through, mtm);
         match on.notch {
             Some(body) => {
-                self.show(1, Look { body, hangs, keys: vec![], prims: vec![] }, through, mtm);
+                self.show(1, Look { body, hangs: true, keys: vec![], prims: vec![] }, through, mtm);
             }
             None => self.keep(1),
         }

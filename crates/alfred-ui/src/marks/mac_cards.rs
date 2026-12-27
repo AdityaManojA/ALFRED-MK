@@ -32,7 +32,7 @@ impl Glass {
     /// One panel for each card that is up, where it is now.
     pub(super) fn sync_cards(&mut self, now: f64, mtm: MainThreadMarker) {
         let frames = self.scene.frames(now, &text_width);
-        let through = self.scene.lets_through(now);
+        let through = !self.scene.takes_clicks(now);
         self.cards.extract_if(.., |c| !frames.iter().any(|f| f.id == c.id)).for_each(|c| c.panel.close());
         for f in frames {
             let card = match self.cards.iter().position(|c| c.id == f.id) {

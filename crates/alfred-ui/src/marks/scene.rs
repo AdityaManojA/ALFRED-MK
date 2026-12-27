@@ -5,8 +5,9 @@ use alfred_core::text::elide;
 use alfred_ui_kit::theme;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use super::cards::{Button, Desk, Hold, beside};
+use super::cards::{Button, Desk, Hold, beside, runs};
 use super::draw::{self, CELL, Cell, LIT, Prim};
+use super::orb::three;
 use super::sheets::Measure;
 
 /// Columns of the level meter in the "heard" bubble.
@@ -25,6 +26,8 @@ const TAG_S: f64 = 0.15;
 const WORDS_S: f64 = 0.6;
 pub(super) const LINE: f32 = 1.25;
 const HEARD: &str = "heard";
+/// So long one of the three dots is the bright one.
+const DOT_S: f64 = 1.0 / 3.0;
 /// For so long the cards let a click of ALFRED's own through.
 pub(super) const THROUGH_S: f64 = 1.0;
 
@@ -45,7 +48,7 @@ impl Shown {
         had.min(all) + typed(all.saturating_sub(had), now - since, WORDS_S)
     }
 }
-/// The one crosshair, on its way to `to` or resting there.
+/// The one crosshair, on its way to `to` or resting there. `pulls`: then it opens a card up to that corner.
 struct Glide {
     id: String,
     from: Pos2,
@@ -54,6 +57,12 @@ struct Glide {
     takes: f64,
     until: f64,
     bobs: bool,
+    pulls: Option<Pos2>,
+}
+impl Glide {
+    fn lands(&self) -> f64 {
+        self.at + self.takes + if self.pulls.is_some() { FADE_S } else { 0.0 }
+    }
 }
 #[derive(Default)]
 pub(crate) struct Scene {
@@ -74,6 +83,14 @@ pub(crate) struct Scene {
     pub(crate) panel: Option<Rect>,
     /// Where the capsule at the notch shows a line; it would lie over the buttons of a card there.
     pub(crate) capsule: Option<Rect>,
+    /// He thinks, or a job goes on.
+    pub(crate) busy: bool,
+    /// What the crosshair pointed at last, until that is cleared.
+    last: Option<(String, Pos2)>,
+    /// Where the crosshair waits for the next step.
+    waits: Option<Pos2>,
+    /// A game fills a display: the cards keep to the sides and take no clicks.
+    pub(super) game: bool,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {
@@ -118,7 +135,7 @@ fn settles(mark: &Mark) -> f64 {
         Mark::Ring { tag, .. } | Mark::Hover { tag, .. } | Mark::Frame { tag, .. } => {
             DRAW_S + POP_S + if tag.is_empty() { 0.0 } else { TAG_S }
         }
-        Mark::Board { .. } => FADE_S + CARD_S,
+        Mark::Board { body, .. } => FADE_S + CARD_S + runs(body),
         _ => FADE_S,
     }
 }
@@ -219,6 +236,7 @@ impl Scene {
         };
         let start = self.cursor_at(now).unwrap_or(pointer);
         let card = matches!(mark, Mark::Board { .. });
+        let fresh = card && !self.shown.iter().any(|s| s.id == id && s.until > now);
         self.end(now, |other| other == id && !card && !matches!(mark, Mark::Heard { .. }));
         if !usable(&mark) {
             return;
@@ -240,8 +258,17 @@ impl Scene {
             born += takes;
             let bobs = matches!(mark, Mark::Hover { .. });
             let stays = if bobs { secs } else { LINGER_S };
-            self.cursor =
-                Some(Glide { id: id.clone(), from: start, to, at: now, takes, until: born + stays, bobs });
+            self.cursor = Some(Glide {
+                id: id.clone(),
+                from: start,
+                to,
+                at: now,
+                takes,
+                until: born + stays,
+                bobs,
+                pulls: None,
+            });
+            self.last = Some((id.clone(), to));
         }
         if let Mark::Heard { .. } = mark
             && let Some(old) = self.shown.iter_mut().find(|s| s.id == id && s.until > now)
@@ -253,9 +280,49 @@ impl Scene {
         }
         let mut new = Shown { id, mark, born, until: born + secs, typed: (0, born), desk: Desk::default() };
         if card {
+            new.desk.pull = (fresh && !self.still).then_some(start);
             self.admit(&mut new, now);
         }
         self.shown.push(new);
+    }
+    /// The crosshair comes for a new card, which has its place now, and opens it from its corner.
+    pub(super) fn pull(&mut self, i: usize, now: f64) {
+        let s = &self.shown[i];
+        let (Some(start), Some(card)) = (s.desk.pull.filter(|_| s.until > now), s.desk.rect) else { return };
+        let mut born = now + GLIDE_S;
+        match &self.cursor {
+            // It has to stay, or opens another card: this one grows without it.
+            Some(c) if now < c.until && (c.bobs || (c.pulls.is_some() && now < c.lands())) => {
+                self.shown[i].desk.pull = None;
+                return;
+            }
+            Some(c) if now < c.lands() => born = c.lands(), // first it goes where it is going
+            _ => {
+                let from = self.cursor_at(now).unwrap_or(start);
+                let (id, until) = (s.id.clone(), born + FADE_S + LINGER_S);
+                let (to, pulls) = (card.min, Some(card.max));
+                self.cursor =
+                    Some(Glide { id, from, to, at: now, takes: GLIDE_S, until, bobs: false, pulls });
+                self.shown[i].desk.pull = None;
+            }
+        }
+        let s = &mut self.shown[i];
+        s.until += born - s.born;
+        s.born = born;
+    }
+    /// Between two steps the crosshair stays: where the last one was, or level with the box of a walkthrough.
+    pub(super) fn wait(&mut self, now: f64, measure: Measure) {
+        self.waits = None;
+        if !self.busy || self.still || self.cursor.as_ref().is_some_and(|c| now < c.until) {
+            return;
+        }
+        // The mark of a job is gone before the job goes on; it clears its marks at the end.
+        let up = |id: &str| self.shown.iter().any(|s| s.id == id && s.until > now);
+        let last = self.last.iter().find(|l| l.0.starts_with("task/") || up(&l.0)).map(|l| l.1);
+        self.waits = last.or_else(|| self.step_at(now, measure));
+    }
+    pub(super) fn waits(&self) -> Option<Pos2> {
+        self.waits
     }
     /// Where the crosshair rests: near the control, not on its words.
     fn beside(&self, at: Rect) -> Pos2 {
@@ -290,7 +357,9 @@ impl Scene {
     }
     fn end(&mut self, now: f64, which: impl Fn(&str) -> bool) {
         // One that has not appeared yet has nothing to fade.
-        self.shown.retain(|s| s.born <= now || !which(&s.id));
+        let unborn = self.shown.extract_if(.., |s| s.born > now && which(&s.id));
+        self.gone.extend(unborn.filter(Shown::is_card).map(|s| s.id));
+        self.last.take_if(|l| which(&l.0));
         for s in self.shown.iter_mut().filter(|s| which(&s.id) && !s.is_pinned()) {
             s.until = s.until.min(now);
         }
@@ -309,14 +378,17 @@ impl Scene {
     pub(crate) fn lets_through(&self, now: f64) -> bool {
         now < self.through
     }
+    pub(crate) fn takes_clicks(&self, now: f64) -> bool {
+        !self.game && !self.lets_through(now)
+    }
     pub(crate) fn is_empty(&self) -> bool {
-        self.shown.is_empty() && self.cursor.is_none()
+        self.shown.is_empty() && self.cursor.is_none() && self.waits.is_none()
     }
     /// Whether anything belongs on the low or on the high panels.
     pub(crate) fn has(&self, low: bool) -> bool {
         // Of a card only the arrow is here: the card has a panel of its own.
         let here = |s: &Shown| is_low(&s.mark) == low && (!s.is_card() || beside(s).is_some());
-        self.shown.iter().any(here) || (!low && self.cursor.is_some())
+        self.shown.iter().any(here) || (!low && (self.cursor.is_some() || self.waits.is_some()))
     }
 
     /// Drops what has expired and faded; seconds until the picture changes, None when it never does.
@@ -335,7 +407,7 @@ impl Scene {
             }
         });
         let cursor = self.cursor.iter().map(|c| {
-            if now < c.at + c.takes || now >= c.until {
+            if now < c.lands() || now >= c.until {
                 FRAME_S
             } else if c.bobs && !self.still {
                 (0.5 - (now - c.at).rem_euclid(0.5)).min(c.until - now).max(FRAME_S)
@@ -345,11 +417,15 @@ impl Scene {
         });
         let shut = self.lets_through(now) && self.shown.iter().any(Shown::is_card);
         let shut = shut.then_some(self.through - now);
-        marks.chain(cursor).chain(shut).min_by(f64::total_cmp).filter(|s| s.is_finite()) // a pinned card never ends
+        let dots = self.waits.map(|_| (DOT_S - now.rem_euclid(DOT_S)).max(FRAME_S));
+        marks.chain(cursor).chain(shut).chain(dots).min_by(f64::total_cmp).filter(|s| s.is_finite()) // a pinned card never ends
     }
 
     pub(crate) fn cursor_at(&self, now: f64) -> Option<Pos2> {
-        let c = self.cursor.as_ref()?;
+        let Some(c) = &self.cursor else { return self.waits };
+        if let Some(far) = c.pulls.filter(|_| now > c.at + c.takes) {
+            return Some(c.to.lerp(far, ease_out(part(now - c.at - c.takes, FADE_S))));
+        }
         let t = if c.takes > 0.0 { ease_in_out(part(now - c.at, c.takes)) } else { 1.0 };
         let bob = c.bobs && !self.still && t >= 1.0 && (now - c.at).rem_euclid(1.0) >= 0.5;
         Some(c.from.lerp(c.to, t) + vec2(0.0, if bob { CELL } else { 0.0 }))
@@ -369,7 +445,17 @@ impl Scene {
             ink.left = self.left(now, s.until);
             self.mark(&mut ink, s, now, view);
         }
-        if let (Some(c), Some(at)) = (&self.cursor, self.cursor_at(now))
+        if let Some(at) = self.waits {
+            if !low && view.screen.contains(at) {
+                ink.left = 1.0;
+                ink.light(draw::crosshair(at));
+                let down = if at.y + 60.0 < view.screen.max.y { 1.0 } else { -1.0 };
+                let at = at + vec2(0.0, down * 13.0 * CELL);
+                let bed = Rect::from_center_size(draw::centre(draw::cell(at)), vec2(13.0, 7.0) * CELL);
+                ink.surface(bed, theme::DARK.gamma_multiply(0.8));
+                three(&mut ink, at, (now / DOT_S).rem_euclid(3.0) as i32);
+            }
+        } else if let (Some(c), Some(at)) = (&self.cursor, self.cursor_at(now))
             && !low
             && view.screen.contains(at)
         {

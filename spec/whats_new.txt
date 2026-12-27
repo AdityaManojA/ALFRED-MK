@@ -14,4 +14,6 @@
 - Memory page: see, change and delete what Alfred remembers.
 - Permissions page: what macOS allows, with a repair button for each.
 - Alfred points at things on your screen and works in tabs that are already open.
+- Game mode: while a game fills the screen, the orb and cards stay at the sides and take no clicks. In Settings, Window.
+- The crosshair opens each card, and dots run along the arrows of a diagram. The macOS setting Reduce motion turns this off.
 - Alfred is written in Rust now: one program, no Python.

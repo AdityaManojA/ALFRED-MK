@@ -179,7 +179,9 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
   for a made-up user, and runs no tool; it uses your Gemini quota. It prints the command that scores the
   answers. `alfred --drill` asks all 138, in about 30 minutes.
 - **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind, every card
-  and every control of a card once, then the orb and the job panel, in about 50 seconds (`ALFRED_DEMO=orb`: only those, 20 seconds). Settings > "Show what Alfred is doing on screen" turns them off.
+  and every control of a card once, then the orb and the job panel, then what moves and game mode, in about 75 seconds (`ALFRED_DEMO=orb` or `ALFRED_DEMO=motion`: only the orb, or only the motion and game mode, 20 seconds). Settings > "Show what Alfred is doing on screen" turns them off.
+- **Game mode does not start.** It is off until you turn it on in Settings > Window. The game has to fill the
+  display; if macOS does not list the app as a game, add its name to "Also games".
 - **See the capsule at the notch.** `alfred --notch-demo` shows each of its states in about 12 seconds.
 - **Test drawing on the screen.** `alfred --screen-mode` goes from a drawn line to the question in a few
   seconds, without your mouse and keyboard; `alfred --help` has its arguments.

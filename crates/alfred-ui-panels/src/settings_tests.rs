@@ -144,6 +144,7 @@ fn each_toggle_round_trips() {
         ("Let me talk over Alfred (best with headphones)", "voice_interrupt"),
         ("Lower other sound while I talk", "duck_while_listening"),
         ("Quiet sound effects", "sound_effects"),
+        ("Keep clear of full screen games", "game_mode"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();

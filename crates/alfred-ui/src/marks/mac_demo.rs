@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use alfred_core::Core;
-use alfred_core::bus::Event;
+use alfred_core::bus::{Event, Role};
 use alfred_core::marks::{Area, Body, Edge, Mark, MarkOp, Node, Source};
 use egui::{Pos2, Rect, Vec2, vec2};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
@@ -203,7 +203,7 @@ pub(super) fn demo_cards(
         };
         with(|g, _| picture(g)).flatten()
     };
-    pump(app, 0.6);
+    pump(app, 4.2); // the dots along its arrows have to be over
     let mut seen = vec![lit()];
     for node in [0, 1, 3] {
         send(MarkOp::Step { id: flow.0.into(), nodes: vec![node] });
@@ -283,6 +283,59 @@ pub(super) fn demo_cards(
     click(app, long.0, Button::ClearAll);
     pump(app, 0.5);
     check("Clear all takes every card away", with(|g, _| g.cards.is_empty()) == Some(true));
+}
+
+/// Every mark once, for a worker: (seconds to wait first, id, mark, seconds to show)
+pub(super) fn play(core: &Core, screen: Rect) {
+    let c = screen.center();
+    let area = |x: f32, y: f32, w: f32, h: f32| Area { x: c.x + x, y: c.y + y, w, h };
+    let put = |wait: f64, id: &str, mark: Mark, secs: f32| {
+        core.clock.wait(wait, &Default::default());
+        core.bus.publish(Event::Marks { op: MarkOp::Put { id: id.into(), mark, secs } });
+    };
+    let text = String::from;
+    let button = area(-420.0, -250.0, 96.0, 30.0);
+    put(0.0, "demo/ring", Mark::Ring { at: button, tag: text("Format") }, 4.0);
+    put(0.5, "demo/caption", Mark::Caption { text: text("First, open the Format menu.") }, 5.5);
+    let sentence = "How do I turn this into a table?";
+    let ends: Vec<usize> = sentence.match_indices(' ').map(|(i, _)| i).chain([sentence.len()]).collect();
+    for (i, end) in ends.iter().enumerate() {
+        let is_final = i + 1 == ends.len();
+        let heard = Event::Transcript { role: Role::User, text: sentence[..*end].into(), is_final };
+        core.bus.publish(heard);
+        for _ in 0..8 {
+            let t = core.clock.mono() as f32;
+            core.meter.set_mic(0.5 + 0.3 * (t * 9.0).sin() + 0.2 * (t * 23.0).sin());
+            core.clock.wait(0.033, &Default::default());
+        }
+    }
+    core.meter.set_mic(0.0);
+    // 2.6 s so far.
+    put(0.0, "demo/hover", Mark::Hover { at: area(-180.0, -250.0, 120.0, 30.0), tag: text("Table") }, 3.4);
+    put(0.6, "demo/frame", Mark::Frame { at: area(60.0, -260.0, 240.0, 120.0), tag: text("Preview") }, 2.8);
+    put(0.1, "demo/under", Mark::Underline { at: area(-420.0, -130.0, 230.0, 20.0) }, 2.7);
+    put(0.1, "demo/high", Mark::Highlight { at: area(-420.0, -70.0, 330.0, 24.0) }, 2.6);
+    for n in 1..=3u8 {
+        let at = area(-420.0 + 130.0 * f32::from(n - 1), 10.0, 90.0, 30.0);
+        put(0.1, &format!("demo/number{n}"), Mark::Number { at, n }, 2.2);
+    }
+    let arrow = Mark::Arrow { at: area(60.0, -90.0, 90.0, 30.0) };
+    put(0.1, "demo/arrow", arrow, 2.1);
+    let word = area(-420.0, -100.0, 300.0, 60.0);
+    put(3.0, "demo/spot", Mark::Spotlight { at: word }, 4.6);
+    let lines = [
+        "A pivot table groups rows that share a value.",
+        "Drag a column to Rows, another to Values.",
+        "Nothing in your sheet changes.",
+    ];
+    let card = Mark::Card {
+        title: text("What a pivot table does"),
+        lines: lines.map(text).to_vec(),
+        beside: Some(word),
+    };
+    put(0.6, "demo/card", card, 30.0);
+    core.clock.wait(3.9, &Default::default());
+    core.bus.publish(Event::Marks { op: MarkOp::Clear { group: "demo/".into() } });
 }
 
 #[cfg(test)]

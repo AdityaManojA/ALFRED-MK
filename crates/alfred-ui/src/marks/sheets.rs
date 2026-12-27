@@ -24,6 +24,8 @@ pub(crate) struct Sheet {
     /// Of a diagram: its nodes.
     pub(crate) boxes: Vec<Rect>,
     pub(crate) hits: Vec<(Rect, Hit)>,
+    /// Of a diagram: its arrows from the start to the tip; None where a label covers one.
+    pub(crate) ways: Vec<Vec<Option<Cell>>>,
 }
 
 pub(crate) fn name(body: &Body) -> &'static str {
@@ -47,7 +49,7 @@ pub(crate) fn width(body: &Body) -> f32 {
 /// `grown`: the user made the card larger, so what can grow fills `room`. `lit`: highlighted nodes.
 pub(crate) fn sheet(body: &Body, room: Vec2, grown: bool, lit: &[usize], measure: Measure) -> Sheet {
     let mut pen = Pen { ink: Ink { out: vec![], left: 1.0 }, y: 0.0, right: 0.0, measure };
-    let (mut boxes, mut hits) = (vec![], vec![]);
+    let (mut boxes, mut hits, mut ways) = (vec![], vec![], vec![]);
     match body {
         Body::Points(lines) => {
             for line in lines {
@@ -102,9 +104,9 @@ pub(crate) fn sheet(body: &Body, room: Vec2, grown: bool, lit: &[usize], measure
         Body::Chart { line: true, points } => {
             pen.curve(points, vec2(room.x, if grown { room.y.max(120.0) } else { 189.0 }));
         }
-        Body::Flow { nodes, edges } => boxes = pen.flow(nodes, edges, room, grown, lit),
+        Body::Flow { nodes, edges } => (boxes, ways) = pen.flow(nodes, edges, room, grown, lit),
     }
-    Sheet { size: vec2(pen.right, pen.y), prims: pen.ink.out, boxes, hits }
+    Sheet { size: vec2(pen.right, pen.y), prims: pen.ink.out, boxes, hits, ways }
 }
 
 /// 1,234 and 0.5 and 12.25: as many decimals as it needs, at most two.
@@ -233,7 +235,15 @@ impl Pen<'_> {
         (self.right, self.y) = (size.x, size.y);
     }
 
-    fn flow(&mut self, nodes: &[Node], edges: &[Edge], room: Vec2, grown: bool, lit: &[usize]) -> Vec<Rect> {
+    /// The boxes, and the ways of the arrows.
+    fn flow(
+        &mut self,
+        nodes: &[Node],
+        edges: &[Edge],
+        room: Vec2,
+        grown: bool,
+        lit: &[usize],
+    ) -> (Vec<Rect>, Vec<Vec<Option<Cell>>>) {
         // The largest letters with which it fits; with the smallest one scrolls.
         let sizes: &[f32] = if grown { &[18.0, 16.0, 14.0, 12.0, 11.0, 10.0] } else { &[12.0, 11.0, 10.0] };
         let fits = |f: &flow::Flow| f.size.x <= room.x && (!grown || f.size.y <= room.y);
@@ -270,11 +280,15 @@ impl Pen<'_> {
                 self.ink.text(at, line.clone(), size, colour, false);
             }
         }
+        let labels: Vec<Rect> = flow.lines.iter().filter_map(|l| l.label).collect();
+        let free = |k: &Cell| !labels.iter().any(|r| r.expand(CELL).contains(draw::centre(*k)));
+        let mut ways = vec![];
         for line in &flow.lines {
             let corners: Vec<Cell> = line.points.iter().map(|p| draw::cell(*p)).collect();
             let mut way: Vec<Cell> = corners.windows(2).flat_map(|w| draw::line(w[0], w[1])).collect();
             let tip = corners.last().copied().unwrap_or_default();
             way.retain(|k| *k != tip);
+            ways.push(way.iter().map(|k| Some(*k).filter(free)).collect());
             self.cells(way, theme::TEXT_MED);
             let head = (1..=3).flat_map(|i| (1 - i..i).map(move |x| (tip.0 + x, tip.1 - i))).collect();
             self.solid(head, theme::WHITE);
@@ -288,7 +302,7 @@ impl Pen<'_> {
             }
         }
         (self.right, self.y) = (flow.size.x, flow.size.y);
-        flow.boxes
+        (flow.boxes, ways)
     }
     fn arrange(&self, nodes: &[Node], edges: &[Edge], size: f32) -> (Vec<Vec<String>>, flow::Flow) {
         let wide = |t: &str| (self.measure)(t, size, false);

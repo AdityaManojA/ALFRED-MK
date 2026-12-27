@@ -77,8 +77,8 @@ fn cards_lie_side_by_side_and_the_oldest_goes_when_there_are_too_many() {
 fn a_card_types_itself_and_its_x_closes_it() {
     let mut s = scene();
     add(&mut s, "card/a", Body::Points(vec!["word ".repeat(30)]), 0.0);
-    assert!(shown(&s, "card/a", 0.3).starts_with("answer|"));
-    assert!(!shown(&s, "card/a", 0.3).contains("word word word word"));
+    assert!(shown(&s, "card/a", 0.65).starts_with("answer|")); // the crosshair opened it before that
+    assert!(!shown(&s, "card/a", 0.65).contains("word word word word"));
     assert!(shown(&s, "card/a", 5.0).contains("-|word word word word"));
     assert_eq!(press(&mut s, "card/a", Button::Close, 5.0), None);
     assert!(s.button("card/a", Button::Close, 5.0, &measure).is_none() && s.next(5.3).is_none());
@@ -313,7 +313,7 @@ fn a_card_makes_room_for_what_is_pointed_at() {
     assert!(!now.intersects(button) && !now.intersects(b) && SCREEN.contains_rect(now), "{now:?}");
     assert_eq!((now.size(), place(&s, "card/b", 1.0)), (a.size(), b), "the other one stays");
     add(&mut s, "card/c", short(), 2.0);
-    assert!(!place(&s, "card/c", 2.0).intersects(button), "nor does a new one hide it");
+    assert!(!place(&s, "card/c", 2.7).intersects(button), "nor does a new one hide it");
 
     press(&mut s, "card/a", Button::Full, 3.0);
     s.apply(ring(button), 3.0, Pos2::ZERO);

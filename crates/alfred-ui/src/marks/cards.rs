@@ -4,6 +4,7 @@ use alfred_ui_kit::theme;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, LIT, Prim};
+use super::game::{parked, sides};
 use super::scene::{
     CARD_S, FADE_S, GLIDE_S, Ink, LINE, Scene, Shown, ease_in_out, ease_out, part, place_of, rect, wrap,
 };
@@ -19,12 +20,21 @@ const MARGIN: Vec2 = vec2(12.0, 9.0);
 const MOST: usize = 8;
 /// A card that is used stays at least this long.
 const USED_S: f64 = 60.0;
+/// Dots run along the arrows of a diagram once it is there: so long for one pass, and so many.
+pub(super) const RUN_S: f64 = 1.1;
+const PASSES: f64 = 3.0;
+/// So long after its last step a walkthrough may still go on.
+const WALK_S: f64 = 30.0;
 
 /// What the user and the walkthrough did to a card.
 #[derive(Clone, Default)]
 pub(crate) struct Desk {
     /// None until it has a place.
-    rect: Option<Rect>,
+    pub(super) rect: Option<Rect>,
+    /// Where it was before a game.
+    before: Option<Rect>,
+    /// It is new: from here the crosshair comes to open it.
+    pub(super) pull: Option<Pos2>,
     /// The user put it there, or made it that large.
     held: bool,
     sized: bool,
@@ -102,6 +112,10 @@ fn natural(title: &str, body: &Body, screen: Rect, measure: Measure) -> Vec2 {
     let widest = lines.iter().map(|l| measure(l, theme::LARGE, true)).fold(inner.x, f32::max);
     vec2(widest + 2.0 * PAD, head + inner.y + PAD).max(vec2(LEAST.x, 0.0)).min(most)
 }
+/// Seconds that dots run along its arrows.
+pub(super) fn runs(body: &Body) -> f64 {
+    if matches!(body, Body::Flow { edges, .. } if !edges.is_empty()) { RUN_S * PASSES } else { 0.0 }
+}
 fn parts(s: &Shown) -> Option<(&str, &Body)> {
     if let Mark::Board { title, body, .. } = &s.mark { Some((title, body)) } else { None }
 }
@@ -146,9 +160,9 @@ impl Scene {
                         }
                     }
                 }
-                let Desk { rect, held, sized, pinned, full, .. } = old.desk;
-                let rect = rect.filter(|_| held);
-                new.desk = Desk { rect, held, sized, pinned, full, ..Desk::default() };
+                let Desk { rect, before, held, sized, pinned, full, .. } = old.desk;
+                let (rect, before) = (rect.filter(|_| held), before.filter(|_| held));
+                new.desk = Desk { rect, before, held, sized, pinned, full, ..Desk::default() };
                 new.until = if pinned { f64::INFINITY } else { new.until };
             }
         }
@@ -179,6 +193,44 @@ impl Scene {
         let place = |o: &Shown| if o.is_card() { o.desk.rect } else { place_of(&o.mark).map(rect) };
         others.filter_map(place).chain(self.panel).chain(self.capsule).collect()
     }
+    fn is_full(&self, s: &Shown) -> bool {
+        s.desk.full && !self.game
+    }
+    /// A free place for the card `id`.
+    fn spot(
+        &self,
+        id: &str,
+        size: Vec2,
+        by: Option<Rect>,
+        also: Option<Rect>,
+        screen: Rect,
+        now: f64,
+    ) -> Rect {
+        let mut taken = self.taken(id, now);
+        taken.extend(also);
+        if !self.game {
+            return draw::place_free(size, by, &taken, screen);
+        }
+        taken.extend(by);
+        // Clear of the orb too when that is possible; it lies over the cards.
+        taken.push(parked(screen));
+        let first = |taken: &[Rect]| {
+            let places = sides(screen).map(|side| draw::place_free(size, None, taken, side));
+            places.into_iter().find(|r| !taken.iter().any(|t| t.intersects(*r)))
+        };
+        let place = first(&taken).or_else(|| first(&taken[..taken.len() - 1]));
+        place.unwrap_or_else(|| draw::place_free(size, None, &taken, sides(screen)[0]))
+    }
+    /// A game begins: every card goes to the side. It ends: they go back.
+    pub(crate) fn play(&mut self, game: bool) {
+        if std::mem::replace(&mut self.game, game) == game {
+            return;
+        }
+        (self.hold, self.hot) = (None, None);
+        for d in self.shown.iter_mut().map(|s| &mut s.desk) {
+            if game { d.before = d.rect.take() } else { d.rect = d.before.take() }
+        }
+    }
     /// Something at `at` is about to be pointed at: a card that hides it moves, or ends when there is no
     /// other place and it is not pinned. The panel of the jobs `ends` none. False: one is still there.
     pub(crate) fn make_room(&mut self, at: Rect, now: f64, ends: bool) -> bool {
@@ -187,15 +239,13 @@ impl Scene {
             let s = &self.shown[i];
             let Some(r) = s.desk.rect.filter(|_| s.is_card() && s.until > now) else { continue };
             let screen = self.screen_of(r);
-            let seen = if s.desk.full { room_on(screen) } else { r };
+            let seen = if self.is_full(s) { room_on(screen) } else { r };
             if !seen.intersects(around) {
                 continue;
             }
             let mut place = r;
             if r.intersects(around) {
-                let mut taken = self.taken(&s.id, now);
-                taken.push(at);
-                place = draw::place_free(r.size(), beside(s), &taken, screen);
+                place = self.spot(&s.id, r.size(), beside(s), Some(at), screen, now);
             }
             let s = &mut self.shown[i];
             s.desk.full = false;
@@ -224,10 +274,11 @@ impl Scene {
                 let by = beside(s);
                 let about = Rect::from_center_size(by.map_or(pointer, |b| b.center()), Vec2::ZERO);
                 let screen = self.screen_of(about);
-                let size = natural(title, body, screen, measure);
-                let place = draw::place_free(size, by, &self.taken(&s.id, now), screen);
+                let size = natural(title, body, if self.game { sides(screen)[0] } else { screen }, measure);
+                let place = self.spot(&s.id, size, by, None, screen, now);
                 self.shown[i].desk.rect = Some(place);
             }
+            self.pull(i, now);
             if self.shown[i].desk.seek {
                 let s = &self.shown[i];
                 let f = self.face(s, now, measure);
@@ -241,13 +292,27 @@ impl Scene {
                 self.shown[i].desk.seek = false;
             }
         }
+        self.wait(now, measure);
+    }
+    /// Beside the card, as high as the box that its walkthrough is at: on the card it would hide words.
+    pub(super) fn step_at(&self, now: f64, measure: Measure) -> Option<Pos2> {
+        let on = |s: &&Shown| s.until > now && !s.steps(now);
+        let steps = self.shown.iter().filter(on).filter_map(|s| Some((s, s.desk.step.as_ref()?)));
+        let (s, step) = steps.max_by(|a, b| a.1.at.total_cmp(&b.1.at)).filter(|s| now < s.1.at + WALK_S)?;
+        let f = self.face(s, now, measure);
+        let at = sheets::around(&f.sheet.boxes, &step.to)?.translate(f.view.min.to_vec2() - f.scroll);
+        let room = self.screen_of(f.rect).shrink(10.0 * CELL);
+        let left = f.rect.min.x - 10.0 * CELL;
+        let x = if left >= room.min.x { left } else { f.rect.max.x + 10.0 * CELL };
+        f.view.intersects(at).then(|| pos2(x, at.center().y).clamp(room.min, room.max))
     }
 
     fn face(&self, s: &Shown, now: f64, measure: Measure) -> Face {
         let empty = Body::Points(vec![]);
         let (title, body) = parts(s).unwrap_or(("", &empty));
         let mut rect = s.desk.rect.unwrap_or(Rect::ZERO);
-        if s.desk.full {
+        let full = self.is_full(s);
+        if full {
             rect = room_on(self.screen_of(rect));
         }
         let (lines, head) = titles(title, rect.width() - 2.0 * PAD, measure);
@@ -257,7 +322,7 @@ impl Scene {
         );
         let step = s.desk.step.as_ref().filter(|t| self.still || now >= t.at + GLIDE_S);
         let lit = step.map_or(&[][..], |t| &t.to);
-        let sheet = sheet(body, view.size(), s.desk.full || s.desk.sized, lit, measure);
+        let sheet = sheet(body, view.size(), full || s.desk.sized, lit, measure);
         let last = (sheet.size - view.size()).max(Vec2::ZERO);
         let scroll = (s.desk.scroll.min(last) / CELL).ceil() * CELL;
 
@@ -269,7 +334,7 @@ impl Scene {
         let several = self.shown.iter().filter(|o| o.is_card() && o.until > now).count() > 1;
         let mut end = rect.max.x - 33.0;
         for (button, word) in [
-            (Button::Full, if s.desk.full { "Small" } else { "Full" }),
+            (Button::Full, if full { "Small" } else { "Full" }),
             (Button::Pin, if s.desk.pinned { "Unpin" } else { "Pin" }),
             (Button::Save, "Save"),
             (Button::ClearAll, if several { "Clear all" } else { "" }),
@@ -288,7 +353,12 @@ impl Scene {
     pub(crate) fn frames(&self, now: f64, measure: Measure) -> Vec<Frame> {
         let up = self.shown.iter().filter(|s| s.is_card() && s.born <= now && s.desk.rect.is_some());
         up.map(|s| {
-            let face = self.face(s, now, measure);
+            let mut face = self.face(s, now, measure);
+            if now < s.born + FADE_S && !self.still {
+                let (min, t) = (face.rect.min, ease_out(part(now - s.born, FADE_S)));
+                let size = (face.rect.size() * t).max(Vec2::splat(3.0 * CELL));
+                face.rect = draw::snap(Rect::from_min_size(min, size));
+            }
             let (rect, id) = (face.rect, s.id.clone());
             let prims = self.draw_card(s, face, now, false);
             Frame { id, rect, prims: sheets::faded(prims, self.left(now, s.until)) }
@@ -310,7 +380,7 @@ impl Scene {
     fn draw_card(&self, s: &Shown, f: Face, now: f64, whole: bool) -> Vec<Prim> {
         let age = if self.still { 1e3 } else { now - s.born };
         let mut ink = Ink { out: vec![], left: 1.0 };
-        ink.slab(f.rect, part(age, FADE_S), false);
+        ink.slab(f.rect, 1.0, false); // while it opens, as large as it is so far
         if age < FADE_S {
             return ink.out;
         }
@@ -351,6 +421,17 @@ impl Scene {
             ring.light(draw::ring(at));
             of.extend(ring.out);
         }
+        let run = age - FADE_S - CARD_S;
+        if (0.0..RUN_S * PASSES).contains(&run) {
+            let dot = |way: &Vec<Option<draw::Cell>>| {
+                let head = (part(run % RUN_S, RUN_S) * way.len() as f32) as usize;
+                [head, head.wrapping_sub(2), head.wrapping_sub(4)].map(|i| way.get(i).copied().flatten())
+            };
+            let ways = f.sheet.ways.iter().filter(|w| !w.is_empty());
+            let mut dots = Ink { out: vec![], left: 1.0 };
+            dots.cells(ways.flat_map(dot).flatten().collect(), CELL, theme::WHITE, false);
+            of.extend(dots.out);
+        }
         let of = of.into_iter().map(|p| draw::shift(p, origin)).collect();
         ink.out.push(Prim::Clip { rect: f.view.expand2(MARGIN), of });
         if whole {
@@ -376,7 +457,7 @@ impl Scene {
             bars.extend((a..b).map(|x| (left + x, bottom)));
         }
         ink.cells(bars, LIT, theme::PRI_DIM, false);
-        if !s.desk.full {
+        if !self.is_full(s) {
             let grip = (0..3).flat_map(|i| (0..=i).map(move |k| (right - k, bottom - i + k)));
             ink.cells(grip.collect(), LIT, theme::PRI_DIM, false);
         }
@@ -386,7 +467,7 @@ impl Scene {
     /// The arrow from a card to the thing it explains.
     pub(crate) fn pointer_of(&self, ink: &mut Ink, s: &Shown, age: f64, view: Rect) {
         let (Some(b), Some(card)) = (beside(s), s.desk.rect) else { return };
-        if !view.contains(b.center()) || s.desk.full || card.intersects(b) {
+        if !view.contains(b.center()) || self.is_full(s) || card.intersects(b) {
             return;
         }
         // From the card's nearest edge to just outside the thing.

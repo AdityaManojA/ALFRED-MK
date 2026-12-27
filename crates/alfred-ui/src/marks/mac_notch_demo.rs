@@ -110,6 +110,16 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
         std::iter::successors(below(&0), below).take(64).any(|n| n == number)
     };
     check("it takes clicks", takes(body().center()));
+    let game = |on| {
+        super::mac_game::turn(on);
+        tick();
+        pump(&app, 0.5);
+    };
+    game(true);
+    let aside = body().max.x < on.frame.min.x + 0.3 * on.frame.width();
+    check("in a game it is shut, in the corner, and takes no clicks", aside && !takes(body().center()));
+    game(false);
+    pump(&app, 0.5);
     let click = |i: usize| {
         let Some((body, key)) = get(|n| n.body().map(|b| (b, n.capsule.keys(b)[i].1.center()))).flatten()
         else {
