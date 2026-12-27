@@ -24,6 +24,8 @@ const RECONNECT_KEYS: [&str; 7] = [
     "assistant_name",
     "user_name",
 ];
+const DREW: &str =
+    "The user drew around this part of their screen and asks about it. Do not save it to memory.";
 const GOODBYE: &str = "Goodbye. You are shutting down now.";
 const SUMMARY: &str = "Summarise this conversation between a user and their voice assistant in two \
                        short sentences, as plain facts worth remembering next time. No greeting.\n\n";
@@ -37,6 +39,11 @@ impl Task {
                 Block::Audio { pcm, loud } => {
                     if loud {
                         self.ts.on_user_speech(now);
+                        if let Some(crop) = self.crop.take()
+                            && !self.send(SendKind::MicAudio, [ClientMsg::Frame(crop.jpeg.clone())]).await
+                        {
+                            self.crop = Some(crop); // the gate is shut or the link is down: not lost
+                        }
                     }
                     self.send(SendKind::MicAudio, [ClientMsg::Audio(pcm)]).await;
                 }
@@ -79,6 +86,7 @@ impl Task {
                 self.last_fragment = text;
             }
             ServerEvent::InputText(text) => {
+                self.private = false;
                 self.ts.on_user_transcript(now);
                 self.heard += &text;
                 self.transcript(Role::User, self.heard.trim(), false);
@@ -142,7 +150,7 @@ impl Task {
     /// turn, because no second TurnDone would close it.
     fn late_text(&mut self, text: &str) {
         let who = format!("{}: ", self.core.config.assistant_name());
-        let said = self.lines.last().and_then(|l| l.strip_prefix(&who)).unwrap_or_default().to_owned();
+        let said = self.lines.last().and_then(|l| l.0.strip_prefix(&who)).unwrap_or_default().to_owned();
         if said.ends_with(text.trim()) || (text.chars().count() >= 12 && said.contains(text)) {
             return; // sent again
         }
@@ -171,7 +179,7 @@ impl Task {
         }
         self.transcript(role, text, true);
         let who = self.who(role);
-        self.lines.push(format!("{who}: {text}"));
+        self.lines.push((format!("{who}: {text}"), self.private));
         let extra = self.lines.len().saturating_sub(200);
         self.lines.drain(..extra);
     }
@@ -294,7 +302,13 @@ impl Task {
     pub async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Say(prompt) => self.say(prompt),
-            Cmd::UserText { text, shown } => self.user_text(&text, &shown).await,
+            Cmd::UserText { text, shown, about_screen } => self.user_text(&text, &shown, about_screen).await,
+            Cmd::Crop(crop) => {
+                if crop.is_some() {
+                    self.interrupt(); // the user has a question: the mic must not wait for the reply
+                }
+                self.crop = crop;
+            }
             Cmd::File(path) => self.file(path),
             Cmd::Image(jpeg, note) => self.image = Some((jpeg, note)), // the newest frame wins
             Cmd::Interrupt => self.interrupt(),
@@ -344,7 +358,7 @@ impl Task {
         self.outbox.put(p, self.now());
     }
 
-    async fn user_text(&mut self, text: &str, shown: &str) {
+    async fn user_text(&mut self, text: &str, shown: &str, about_screen: bool) {
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -352,14 +366,21 @@ impl Task {
         self.interrupt(); // the rest of the reply is not wanted
         self.finish_lines();
         self.ts.on_user_text(self.now()); // bumps the epoch, wakes
+        self.private = about_screen;
         self.line(Role::User, shown);
-        let msg = ClientMsg::Text(text.to_owned());
+        let msg = match self.crop.take().filter(|_| about_screen) {
+            Some(c) => ClientMsg::Image {
+                jpeg: c.jpeg,
+                note: format!("{}\n{}\n\n{DREW}\n\n{text}", c.context, c.note),
+            },
+            None => ClientMsg::Text(text.to_owned()),
+        };
         if matches!(self.phase, Phase::Online) {
-            if !self.send(SendKind::UserText, [msg]).await {
-                self.stash.push(text.to_owned()); // the link just died: the next one gets it
+            if !self.send(SendKind::UserText, [msg.clone()]).await {
+                self.stash.push(msg); // the link just died: the next one gets it
             }
         } else if self.parked || matches!(self.phase, Phase::Connecting(_)) {
-            self.stash.push(text.to_owned());
+            self.stash.push(msg);
             self.unpark();
         } else {
             self.core.bus.toast("I am offline right now.", Level::Warn);
@@ -379,7 +400,7 @@ impl Task {
                 "[FILE_UPLOADED] path={path} | name={name} | type={ext} | size={size} bytes | \
                  Briefly tell the user you have the file and ask what to do with it."
             );
-            let _ = tx.send(Cmd::UserText { text, shown: format!("Attached {name}") });
+            let _ = tx.send(Cmd::UserText { text, shown: format!("Attached {name}"), about_screen: false });
         };
         self.core.workers.spawn("file", Box::new(job));
     }
@@ -510,11 +531,14 @@ impl Task {
     /// Two sentences about this conversation into the long-term memory; the log starts over.
     fn summarise(&mut self) {
         let (Some(llm), Some(memory)) = (self.services.llm.get(), self.services.memory.get()) else { return };
-        if self.lines.len() < 3 {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.retain(|l| !l.1);
+        if lines.len() < 3 {
+            self.lines = lines;
             return;
         }
-        let lines = std::mem::take(&mut self.lines);
         let last = &lines[lines.len().saturating_sub(40)..];
+        let last: Vec<&str> = last.iter().map(|l| l.0.as_str()).collect();
         let ask = Ask::smart(format!("{SUMMARY}{}", last.join("\n"))).timeout(30.0);
         let tx = self.tx.clone();
         self.summaries += 1;

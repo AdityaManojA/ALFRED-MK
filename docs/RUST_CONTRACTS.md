@@ -913,7 +913,7 @@ events! {
     Marks { op: crate::marks::MarkOp },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
-    /// source: "ui" | "phone"
+    /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
@@ -931,6 +931,16 @@ events! {
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
     QuitRequested,
+    // ---- screen mode and shortcuts ----
+    /// A global shortcut other than the talk key.
+    ShortcutPressed { which: crate::keys::Shortcut },
+    /// The settings record a new shortcut: the registered ones let go meanwhile.
+    RecordingShortcut { on: bool },
+    /// The user drew around this place: a picture of it is wanted.
+    ScreenMarked { at: crate::marks::Area },
+    /// That picture; it goes to the model with the user's next words. None: there is none, or the user
+    /// closed screen mode.
+    ScreenCrop { crop: Option<crate::services::Capture> },
 }
 
 pub type Handler = Arc<dyn Fn(&Event) + Send + Sync>;
@@ -2383,6 +2393,8 @@ pub struct OcrLine {
 pub trait Vision: Send + Sync {
     /// Monitors count from 1.
     fn screen(&self, monitor: u32) -> Res<Capture>;
+    /// Only this part of the desktop.
+    fn area(&self, at: crate::marks::Area) -> Res<Capture> { /* unsupported */ }
     fn camera(&self) -> Res<Capture>;
     fn close_camera(&self) -> String;
     fn ocr(&self, image: &[u8]) -> Res<Vec<OcrLine>>;
@@ -3072,6 +3084,8 @@ pub enum ClientMsg {
     Audio(Vec<i16>),
     AudioEnd,
     Text(String),
+    /// What the user shows while speaking: part of their turn, asks for no reply by itself.
+    Frame(Vec<u8>),
     Image { jpeg: Vec<u8>, note: String },
     ToolResponse { id: String, name: String, text: String, scheduling: Option<&'static str> },
     Close,

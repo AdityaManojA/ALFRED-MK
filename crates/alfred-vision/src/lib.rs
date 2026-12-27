@@ -9,9 +9,11 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+use alfred_core::bus::{Event, EventKind, Level};
 use alfred_core::config::Config;
+use alfred_core::marks::Area;
 use alfred_core::paths::Paths;
-use alfred_core::platform::Platform;
+use alfred_core::platform::{Perm, Platform};
 use alfred_core::proc::Proc;
 use alfred_core::services::{Capture, OcrLine, Vision};
 use alfred_core::{Boot, Registry, Res};
@@ -35,6 +37,9 @@ struct VisionService {
 impl Vision for VisionService {
     fn screen(&self, monitor: u32) -> Res<Capture> {
         screen::capture(self, monitor)
+    }
+    fn area(&self, at: Area) -> Res<Capture> {
+        screen::area(self, at)
     }
     fn camera(&self) -> Res<Capture> {
         camera::capture(self)
@@ -66,13 +71,30 @@ pub fn register(reg: &mut Registry) {
 }
 
 pub fn install(boot: &mut Boot) -> Res<()> {
-    boot.services.vision.set(Arc::new(VisionService {
+    let vision = Arc::new(VisionService {
         paths: boot.core.paths.clone(),
         config: boot.core.config.clone(),
         proc: boot.core.proc.clone(),
         platform: boot.platform.clone(),
         shots: AtomicU64::new(0),
-    }));
+    });
+    boot.services.vision.set(vision.clone());
+    let core = boot.core.clone();
+    let marked = move |event: &Event| {
+        let Event::ScreenMarked { at } = *event else { return };
+        let (vision, bus) = (vision.clone(), core.bus.clone());
+        let job = move || {
+            let crop = vision.area(at).map_err(|e| {
+                bus.toast(e.say.clone(), Level::Warn);
+                if let row @ Some(_) = Perm::refused_in(&e.say) {
+                    bus.publish(Event::OpenPermissions { row });
+                }
+            });
+            bus.publish(Event::ScreenCrop { crop: crop.ok() });
+        };
+        core.workers.spawn("screen-crop", Box::new(job));
+    };
+    boot.core.bus.subscribe(&[EventKind::ScreenMarked], Arc::new(marked)).forever();
     register(&mut boot.registry);
     Ok(())
 }

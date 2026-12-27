@@ -24,7 +24,7 @@ fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> St
         let next = folders.lock().pop_front().unwrap();
         done(next)
     });
-    let sheet = SettingsSheet::new(core, &bed.services, pick);
+    let sheet = SettingsSheet::new(core, &bed.services, &(bed.platform.clone() as Arc<dyn Platform>), pick);
     Stage::with(bed, vec![Box::new(sheet)])
 }
 fn sheet(setup: impl FnOnce(&TestBed)) -> Stage {
@@ -112,11 +112,7 @@ fn each_toggle_round_trips() {
 
 #[test]
 fn text_fields_save_when_left() {
-    let fields = [
-        ("Assistant name", "assistant_name"),
-        ("Your name", "user_name"),
-        ("Global hotkey", "global_hotkey"),
-    ];
+    let fields = [("Assistant name", "assistant_name"), ("Your name", "user_name")];
     for (label, key) in fields {
         let mut s = sheet(|bed| bed.core.config.set(key, "before".into()).unwrap());
         open(&mut s);
@@ -124,10 +120,10 @@ fn text_fields_save_when_left() {
         assert_eq!(s.value(label), "before");
         s.press_focus(label);
         s.erase();
-        s.frame(vec![Input::Text("  ctrl+shift+a ".into())]);
+        s.frame(vec![Input::Text("  Bruce W ".into())]);
         assert_eq!(config.get(key), "before", "not while typing");
         s.key(Key::Enter);
-        assert_eq!((config.str(key), s.value(label)), ("ctrl+shift+a".into(), "ctrl+shift+a".into()));
+        assert_eq!((config.str(key), s.value(label)), ("Bruce W".into(), "Bruce W".into()));
         // Closing the sheet over a half-finished edit keeps it.
         s.press_focus(label);
         s.erase();
@@ -429,4 +425,41 @@ fn the_folder_dialog_is_awaited_without_a_runtime() {
     }));
     assert_eq!(answer, 7);
     waker.join().unwrap();
+}
+
+#[test]
+fn a_shortcut_is_recorded_checked_and_removed() {
+    let mut s = sheet(|bed| bed.core.config.set("window_shortcut", "ctrl+shift+w".into()).unwrap());
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    let press = |s: &mut Stage, key, modifiers| {
+        let event = |pressed| Input::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        s.frame(vec![event(true)]);
+        s.frame(vec![event(false)]);
+        s.settle();
+    };
+    let ctrl_shift = egui::Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let recording = |s: &Stage| s.bed.seen(EventKind::RecordingShortcut).len();
+    let talk = Shortcut::Talk.label();
+
+    s.press(talk);
+    assert_eq!(s.bed.seen(EventKind::RecordingShortcut), [Event::RecordingShortcut { on: true }]);
+    press(&mut s, Key::A, egui::Modifiers::NONE);
+    assert!(s.sees("Hold Ctrl, Alt or Cmd with a key, or use a function key."));
+    press(&mut s, Key::W, ctrl_shift);
+    assert!(s.sees("Ctrl + Shift + W is already: Show or hide Alfred."));
+    assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 1));
+    press(&mut s, Key::Space, ctrl_shift);
+    assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), ("ctrl+shift+space", 2));
+    assert!(s.overlays[0].visible() && !s.sees("Press the keys"));
+
+    s.press(talk);
+    press(&mut s, Key::Escape, egui::Modifiers::NONE);
+    assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), ("ctrl+shift+space", 4));
+    s.press(talk);
+    press(&mut s, Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 6));
+    s.press(talk);
+    s.click("Close");
+    assert_eq!(recording(&s), 8, "closing the sheet gives the shortcuts back");
 }

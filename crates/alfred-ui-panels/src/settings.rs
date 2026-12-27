@@ -7,6 +7,8 @@ use std::sync::{Arc, mpsc};
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
 use alfred_core::config::VOICES;
+use alfred_core::keys::Shortcut;
+use alfred_core::platform::Platform;
 use alfred_core::text::elide;
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, theme};
@@ -18,6 +20,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
 use crate::setup::KeyField;
+use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
 const TOGGLES: [&str; 11] = [
@@ -33,7 +36,7 @@ const TOGGLES: [&str; 11] = [
     "screen_marks",
     "start_at_login",
 ];
-const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
+const TEXTS: [&str; 2] = ["assistant_name", "user_name"];
 
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 /// Shows a folder dialog starting at a path and hands over the answer later, on any thread.
@@ -99,6 +102,7 @@ pub struct SettingsSheet {
     /// Inputs and outputs; None until the worker has asked.
     devices: Option<[Vec<String>; 2]>,
     key: KeyField,
+    shortcuts: Shortcuts,
     note: &'static str,
     data_root: String,
     picking: bool,
@@ -111,7 +115,12 @@ pub struct SettingsSheet {
 }
 
 impl SettingsSheet {
-    pub fn new(core: &Arc<Core>, services: &Arc<Services>, pick: PickFolder) -> Self {
+    pub fn new(
+        core: &Arc<Core>,
+        services: &Arc<Services>,
+        platform: &Arc<dyn Platform>,
+        pick: PickFolder,
+    ) -> Self {
         let (rx, _sub) = core.bus.channel(&[
             EventKind::OpenSettings,
             EventKind::WakeStatus,
@@ -137,6 +146,7 @@ impl SettingsSheet {
             saved: HashMap::new(),
             devices: None,
             key: KeyField::new(core, "settings key"),
+            shortcuts: Shortcuts::new(core, platform),
             note: "",
             data_root: String::new(),
             picking: false,
@@ -162,6 +172,7 @@ impl SettingsSheet {
         self.note = "";
         self.enrolling = false; // a run still going disables it again on its next step
         self.devices = None;
+        self.shortcuts.load();
         self.open = true;
 
         let services = self.services.clone();
@@ -229,6 +240,7 @@ impl SettingsSheet {
             self.commit(key);
         }
         self.key.wipe();
+        self.shortcuts.stop();
         self.open = false;
     }
 
@@ -438,7 +450,10 @@ impl SettingsSheet {
         Self::info(ui, &self.enrol);
         Self::section(ui, "Keys");
         self.toggle(ui, "Push to talk", "push_to_talk_enabled");
-        self.text(ui, "Global hotkey", "global_hotkey", "for example ctrl+shift+space");
+        for which in Shortcut::ALL.into_iter().filter(|s| s.available()) {
+            Self::row(ui, which.label(), |ui, width| self.shortcuts.show(ui, which, width));
+        }
+        Self::info(ui, self.shortcuts.note());
         Self::section(ui, "Proactive");
         self.toggle(ui, "Morning brief", "morning_brief_enabled");
         self.toggle(ui, "Check-ins", "proactive_checkins");
@@ -491,6 +506,9 @@ impl Overlay for SettingsSheet {
         }
         while let Ok(done) = self.done.1.try_recv() {
             self.on_done(done);
+        }
+        if let Some((which, combo)) = self.shortcuts.logic(ctx) {
+            self.save(which.setting(), combo.into());
         }
         keep_order(ctx, self.layer, self.open);
         self.covered = question_open(ctx);

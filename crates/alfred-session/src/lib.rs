@@ -12,7 +12,7 @@ mod turn;
 use std::sync::Arc;
 
 use alfred_core::bus::Subscription;
-use alfred_core::services::{Prompt, SessionApi};
+use alfred_core::services::{Capture, Prompt, SessionApi};
 use alfred_core::time::Clock;
 use alfred_core::{Boot, Event, EventKind, Res, State};
 use parking_lot::Mutex;
@@ -27,7 +27,10 @@ pub(crate) enum Cmd {
     UserText {
         text: String,
         shown: String,
+        about_screen: bool,
     },
+    /// What the user drew around; None takes it back.
+    Crop(Option<Capture>),
     File(String),
     Image(Vec<u8>, String),
     Interrupt,
@@ -100,12 +103,18 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
         EventKind::ConfigChanged,
         EventKind::ShuttingDown,
         EventKind::QuitRequested,
+        EventKind::ScreenCrop,
     ];
     bus.subscribe(
         &kinds,
         Arc::new(move |event| {
             let cmd = match event {
-                Event::UserText { text, .. } => Cmd::UserText { text: text.clone(), shown: text.clone() },
+                Event::UserText { text, source } => Cmd::UserText {
+                    text: text.clone(),
+                    shown: text.clone(),
+                    about_screen: source == "screen",
+                },
+                Event::ScreenCrop { crop } => Cmd::Crop(crop.clone()),
                 Event::FileAttached { path } => Cmd::File(path.clone()),
                 Event::Interrupt => Cmd::Interrupt,
                 Event::SetMuted { muted } => Cmd::Mute(*muted),
@@ -143,7 +152,7 @@ impl SessionApi for Session {
         self.post(Cmd::Say(prompt));
     }
     fn send_user_text(&self, text: &str, _source: &str) {
-        self.post(Cmd::UserText { text: text.into(), shown: text.into() });
+        self.post(Cmd::UserText { text: text.into(), shown: text.into(), about_screen: false });
     }
     fn send_image(&self, jpeg: Vec<u8>, note: &str) {
         self.post(Cmd::Image(jpeg, note.into()));

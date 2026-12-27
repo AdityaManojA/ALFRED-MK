@@ -53,8 +53,18 @@ pub enum ClientMsg {
     Audio(Vec<i16>),
     AudioEnd,
     Text(String),
-    Image { jpeg: Vec<u8>, note: String },
-    ToolResponse { id: String, name: String, text: String, scheduling: Option<&'static str> },
+    /// What the user shows while speaking: part of their turn, asks for no reply by itself.
+    Frame(Vec<u8>),
+    Image {
+        jpeg: Vec<u8>,
+        note: String,
+    },
+    ToolResponse {
+        id: String,
+        name: String,
+        text: String,
+        scheduling: Option<&'static str>,
+    },
     Close,
 }
 

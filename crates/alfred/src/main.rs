@@ -11,7 +11,8 @@ use alfred_core::store::{JsonExt, read_json};
 use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
-const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]]
+const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --browser-task GOAL [options] | --point TARGET [options]
+              | --screen-mode FILE X,Y X,Y ... | --shortcut KEYS]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -34,6 +35,11 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --brows
                --hold SECONDS       how long the marks stay (2; at most the 8 of the tool)
                --from page          find it the way browser_task does
                --window ID          as above
+  --screen-mode FILE X,Y X,Y ...
+             screen mode without a human: draw a line through these points of the desktop, take the
+             picture of the place into FILE (JPEG), ask a question, close (2 s). No connection.
+  --shortcut KEYS
+             how a shortcut such as rcmd+down is read, what clashes, and whether macOS takes it
 ";
 
 fn main() {
@@ -50,16 +56,7 @@ fn main() {
             say(&format!("{}\n", boot.registry.names().join("\n")));
             0
         }),
-        ["--overlay-demo"] => match alfred_ui::overlay_demo(&wiring::core(real())) {
-            Ok(said) => {
-                say(&said);
-                i32::from(said.contains("FAIL"))
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
+        ["--overlay-demo"] => report(alfred_ui::overlay_demo(&wiring::core(real()))),
         ["--browser-task", ref job @ ..] => match task_cli::parse(job) {
             Some((job, window)) => with_boot(pinned(window), |boot, _| {
                 say(&format!("{}\n", task_cli::run(boot, job)));
@@ -80,11 +77,39 @@ fn main() {
             }),
             None => usage(),
         },
+        ["--screen-mode", file, ref line @ ..] => {
+            let point =
+                |p: &&str| p.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+            match line.iter().map(point).collect::<Option<Vec<(f32, f32)>>>().filter(|l| l.len() > 1) {
+                Some(line) => with_boot(real(), |boot, _| {
+                    report(alfred_ui::screen_mode_demo(&boot.core, &line).and_then(|(jpeg, said)| {
+                        std::fs::write(file, jpeg)?;
+                        Ok(said)
+                    }))
+                }),
+                None => usage(),
+            }
+        }
+        ["--shortcut", combo] => report(alfred_ui::shortcut_report(&wiring::core(real()), combo)),
         // The child process of one camera picture.
         ["--camera-grab", index] => alfred_vision::camera_child(index.parse().unwrap_or(0)),
         _ => usage(),
     };
     std::process::exit(code); // tool threads that are still busy do not hold the exit up
+}
+
+/// Prints what a test from the shell found.
+fn report(found: Res<String>) -> i32 {
+    match found {
+        Ok(said) => {
+            say(&said);
+            i32::from(said.contains("FAIL"))
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn usage() -> i32 {

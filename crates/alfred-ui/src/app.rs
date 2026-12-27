@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use alfred_core::Core;
 use alfred_core::bus::{Event, EventKind, State, Subscription, VideoCmd};
+use alfred_core::keys::Shortcut;
 use alfred_core::ui::{HostRect, MediaSurface};
 use alfred_ui_kit::{Overlay, UiDeps, primary_button, theme};
 use chrono::Timelike;
@@ -66,6 +67,8 @@ pub(crate) struct App {
     focus_field: bool,
     picking: bool,
     hidden: bool,
+    /// The window has the keyboard.
+    focused: bool,
     /// ShuttingDown came: the window may really close.
     closing: bool,
     /// Shared with run(): the shutdown was asked for or is under way.
@@ -76,6 +79,7 @@ pub(crate) struct App {
         objc2::rc::Retained<crate::mac::DockEvents>,
         Option<tray_icon::menu::Menu>,
         Option<crate::marks::mac::Host>,
+        Option<crate::marks::ask::Host>,
     )>,
 }
 
@@ -100,7 +104,8 @@ impl App {
             transport: Transport::default(),
             frost: Frost::default(),
             frosted: core.config.flag("ui_frosted"),
-            hotkeys: Hotkeys::new(core.bus.clone()),
+            hotkeys: Hotkeys::new(&core),
+            focused: false,
             tray: None,
             field: String::new(),
             focus_field: true,
@@ -159,9 +164,10 @@ impl App {
         {
             let menu = tray::app_menu(&name).map_err(|e| log::error!("menu unavailable: {e}")).ok();
             let dock = crate::mac::DockEvents::listen(app.core.bus.clone());
-            app.native = Some((dock, menu, crate::marks::mac::Host::start(&app.core, false)));
+            let marks = crate::marks::mac::Host::start(&app.core, false);
+            app.native = Some((dock, menu, marks, crate::marks::ask::Host::start(&app.core, false)));
         }
-        let registrar = hotkey::system(&app.hotkeys.shared);
+        let registrar = hotkey::system(&app.core, &app.hotkeys.shared);
         app.hotkeys.start(registrar, &app.core.config);
         app
     }
@@ -234,6 +240,11 @@ impl App {
                 }
                 self.hotkeys.config_changed(&keys, &self.core.config);
             }
+            Event::ShortcutPressed { which: Shortcut::Window } if self.focused && !self.hidden => {
+                self.hide(ctx)
+            }
+            Event::ShortcutPressed { which: Shortcut::Window } => self.show(ctx),
+            Event::RecordingShortcut { on } => self.hotkeys.recording(on, &self.core.config),
             Event::VideoCommand { cmd: VideoCmd::Volume(v) } => self.transport.volume = v.min(100),
             Event::ShuttingDown => {
                 self.closing = true;
@@ -438,7 +449,7 @@ impl App {
             "Mic on"
         };
         let hint = if hold {
-            "Push to talk is on: hold Ctrl+Space or the global hotkey to speak. Turn it off in Settings, Keys."
+            "Push to talk is on: hold Ctrl+Space or the talk key to speak. Turn it off in Settings, Keys."
         } else {
             "Mute or unmute the microphone (F4)"
         };
@@ -558,6 +569,9 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         self.hotkeys.filter(&mut raw.events, raw.focused);
+        if !std::mem::replace(&mut self.focused, raw.focused) && raw.focused {
+            self.hotkeys.retry(&self.core.config);
+        }
     }
 
     /// Every pass, also while the window is hidden.

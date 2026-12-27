@@ -46,7 +46,7 @@ impl State {
     fn judge(&mut self, msg: ClientMsg) {
         let after_tool = matches!(self.sent.last(), Some(ClientMsg::ToolResponse { .. }));
         let barge = match &msg {
-            ClientMsg::Audio(_) | ClientMsg::Text(_) => self.generating,
+            ClientMsg::Audio(_) | ClientMsg::Text(_) | ClientMsg::Frame(_) => self.generating,
             ClientMsg::Image { .. } => self.generating && !after_tool,
             ClientMsg::ToolResponse { id, .. } => {
                 if self.cancelled.contains(id) || !self.live.remove(id) {

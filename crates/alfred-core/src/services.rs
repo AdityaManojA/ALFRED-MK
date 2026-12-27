@@ -210,6 +210,11 @@ pub struct OcrLine {
 pub trait Vision: Send + Sync {
     /// Monitors count from 1.
     fn screen(&self, monitor: u32) -> Res<Capture>;
+    /// Only this part of the desktop.
+    fn area(&self, at: crate::marks::Area) -> Res<Capture> {
+        let _ = at;
+        Err(AlfredError::unsupported())
+    }
     fn camera(&self) -> Res<Capture>;
     fn close_camera(&self) -> String;
     fn ocr(&self, image: &[u8]) -> Res<Vec<OcrLine>>;

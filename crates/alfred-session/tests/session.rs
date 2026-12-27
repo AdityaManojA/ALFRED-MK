@@ -2,6 +2,7 @@
 mod fake_link;
 mod late;
 mod rig;
+mod screen_mode;
 
 use alfred_core::bus::{Level, Link, Role};
 use alfred_core::link::{ClientMsg, ServerEvent as Ev};

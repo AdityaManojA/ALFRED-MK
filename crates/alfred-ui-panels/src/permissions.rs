@@ -43,7 +43,10 @@ fn status(which: Perm, grant: Grant) -> &'static str {
 
 fn without(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "Without it Alfred cannot point at, click or type in other apps.",
+        Perm::Accessibility => {
+            "Without it Alfred cannot point at, click or type in other apps, and shortcuts with the right Command \
+             key do nothing."
+        }
         Perm::Screen => "Without it Alfred cannot see your screen.",
         Perm::Microphone => "Without it Alfred cannot hear you. Typing still works.",
         Perm::Camera => "Without it Alfred cannot look through the camera.",
@@ -61,7 +64,9 @@ fn offers(which: Perm, grant: Grant) -> (bool, bool) {
 
 fn repaired(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing).",
+        Perm::Accessibility => {
+            "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing)."
+        }
         Perm::Screen => {
             "The old entry is gone and System Settings is open. Turn Alfred on in the top list (press + and \
              choose Alfred if it is missing), then quit Alfred and open it again."

@@ -9,7 +9,7 @@ use alfred_core::config::Config;
 use alfred_core::link::{
     ClientMsg, ConnectFuture, LIVE_MODEL, LinkClosed, LinkConn, LinkSetup, ServerEvent, ToolCall,
 };
-use alfred_core::services::Services;
+use alfred_core::services::{Capture, Services};
 use alfred_core::tool::Then;
 use alfred_core::{Boot, Core, Event, Registry, State};
 use parking_lot::Mutex;
@@ -97,7 +97,7 @@ pub(crate) struct Task {
     /// The resume handle: memory only, never on disk.
     pub handle: Option<String>,
     /// User text typed while the link was coming up.
-    pub stash: Vec<String>,
+    pub stash: Vec<ClientMsg>,
     pub go_away_at: Option<f64>,
     keepalive_at: Option<f64>,
     pub slept_at: f64,
@@ -124,8 +124,12 @@ pub(crate) struct Task {
     pub then: Then,
     pub then_armed: bool,
     pub image: Option<(Vec<u8>, String)>,
-    /// This conversation, for the summary.
-    pub lines: Vec<String>,
+    /// What the user drew around, until their next words.
+    pub crop: Option<Capture>,
+    /// This conversation, for the summary, and whether a line stays out of it.
+    pub lines: Vec<(String, bool)>,
+    /// The user's typed words about the screen and the reply to them are not for the memory.
+    pub private: bool,
     pub summaries: u32,
     // shutdown
     pub bye: Option<Bye>,
@@ -224,7 +228,9 @@ impl Task {
             then: Then::Nothing,
             then_armed: false,
             image: None,
+            crop: None,
             lines: vec![],
+            private: false,
             summaries: 0,
             bye: None,
             quit: false,
@@ -534,11 +540,11 @@ impl Task {
         self.policy.on_connected(now);
         self.ts.on_connected(now);
         self.status(Link::Online, "", 0.0);
-        for text in std::mem::take(&mut self.stash) {
-            if self.send(SendKind::UserText, [ClientMsg::Text(text.clone())]).await {
+        for msg in std::mem::take(&mut self.stash) {
+            if self.send(SendKind::UserText, [msg.clone()]).await {
                 self.ts.on_user_speech(now); // his turn: a failed attempt may have cleared it
             } else {
-                self.stash.push(text);
+                self.stash.push(msg);
             }
         }
     }

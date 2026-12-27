@@ -1,7 +1,7 @@
 //! The panels the marks are drawn on, never in the way of the mouse and never with the keyboard. Each
 //! display has a high one over everything, for what is small, and a low one under menus and system
 //! windows, for cards and the spotlight. They exist only while something is up.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -15,14 +15,14 @@ use dispatch2::DispatchQueue;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
-    NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSPanel, NSPopUpMenuWindowLevel, NSScreen,
-    NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-    NSWorkspaceDidActivateApplicationNotification,
+    NSEventModifierFlags, NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightBold,
+    NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSPanel, NSPopUpMenuWindowLevel,
+    NSScreen, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_core_graphics::{CGColor, CGContext};
 use objc2_foundation::{
@@ -253,20 +253,25 @@ impl Glass {
 }
 
 /// The pointer, in points of the desktop.
-fn pointer(screens: &[Rect]) -> Pos2 {
+pub(super) fn pointer(screens: &[Rect]) -> Pos2 {
     let (p, top) = (NSEvent::mouseLocation(), screens.first().map_or(0.0, |s| s.height()));
     pos2(p.x as f32, top - p.y as f32)
 }
 /// Desktop points to AppKit's, whose origin is the bottom left of the main display.
-fn unflip(r: Rect, mtm: MainThreadMarker) -> NSRect {
+pub(super) fn unflip(r: Rect, mtm: MainThreadMarker) -> NSRect {
     let top = NSScreen::screens(mtm).firstObject().map_or(0.0, |s| s.frame().size.height);
     let size = NSSize::new(r.width().into(), r.height().into());
     NSRect::new(NSPoint::new(r.min.x.into(), top - f64::from(r.max.y)), size)
 }
 
-fn glazing(mtm: MainThreadMarker, frame: NSRect, low: bool, photographed: bool) -> Retained<Glazing> {
+pub(super) fn glazing(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    low: bool,
+    photographed: bool,
+) -> Retained<Glazing> {
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let this = Glazing::alloc(mtm).set_ivars(());
+    let this = Glazing::alloc(mtm).set_ivars(Cell::new(false));
     // SAFETY: NSPanel's designated initialiser; Rust owns the panel, so closing must not release it.
     let panel: Retained<Glazing> = unsafe {
         let panel: Retained<Glazing> = msg_send![
@@ -327,10 +332,10 @@ fn text_width(text: &str, size: f32, bold: bool) -> f32 {
     size.width as f32
 }
 /// (red, green, blue, alpha), not premultiplied.
-fn parts(c: Color32) -> [f64; 4] {
+pub(super) fn parts(c: Color32) -> [f64; 4] {
     c.to_srgba_unmultiplied().map(|v| f64::from(v) / 255.0)
 }
-fn draw(prim: &Prim) {
+pub(super) fn draw(prim: &Prim) {
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
     let c = Some(&*ctx);
     let fill = |colour: Color32| {
@@ -375,7 +380,7 @@ fn draw(prim: &Prim) {
         }
     }
 }
-fn ns(r: Rect) -> NSRect {
+pub(super) fn ns(r: Rect) -> NSRect {
     NSRect::new(
         NSPoint::new(r.min.x.into(), r.min.y.into()),
         NSSize::new(r.width().into(), r.height().into()),
@@ -399,19 +404,36 @@ fn reach(prim: &Prim) -> Rect {
 }
 
 define_class!(
-    /// A panel that never takes the keyboard.
-    // SAFETY: NSPanel may be subclassed; both overrides only answer a question.
+    /// A panel that takes the keyboard only when told to, and never the front from the user's app.
+    // SAFETY: NSPanel may be subclassed; the overrides answer a question or pass the event on.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
-    struct Glazing;
+    #[ivars = Cell<bool>]
+    pub(super) struct Glazing;
     impl Glazing {
         #[unsafe(method(canBecomeKeyWindow))]
         fn key(&self) -> bool {
-            false
+            self.ivars().get()
         }
         #[unsafe(method(canBecomeMainWindow))]
         fn main(&self) -> bool {
             false
+        }
+        /// Alfred's menu has no Edit commands, so a text field here gets them this way.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, event: &NSEvent) -> bool {
+            let command = event.modifierFlags().contains(NSEventModifierFlags::Command);
+            let key = event.charactersIgnoringModifiers().filter(|_| command).map(|k| k.to_string());
+            let action = match key.as_deref() {
+                Some("v") => sel!(paste:),
+                Some("c") => sel!(copy:),
+                Some("x") => sel!(cut:),
+                Some("a") => sel!(selectAll:),
+                // SAFETY: NSPanel's own method, with its argument.
+                _ => return unsafe { msg_send![super(self), performKeyEquivalent: event] },
+            };
+            // SAFETY: all four take the sender and return nothing.
+            unsafe { NSApplication::sharedApplication(self.mtm()).sendAction_to_from(action, None, None) }
         }
     }
 );
@@ -479,18 +501,18 @@ define_class!(
     }
 );
 
-fn unavailable() -> alfred_core::AlfredError {
+pub(super) fn unavailable() -> alfred_core::AlfredError {
     alfred_core::AlfredError::internal("The overlay needs the main thread.")
 }
 /// This process as an app without a Dock icon, for a run without Alfred's window.
-fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
+pub(super) fn bare_app(mtm: MainThreadMarker) -> Retained<NSApplication> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
     app
 }
 /// Handles events for `secs`: by hand, so the card's x works without a window too.
-fn pump(app: &NSApplication, secs: f64) {
+pub(super) fn pump(app: &NSApplication, secs: f64) {
     let end = NSDate::dateWithTimeIntervalSinceNow(secs);
     // SAFETY: Foundation's constant.
     let mode = unsafe { NSDefaultRunLoopMode };

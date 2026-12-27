@@ -75,6 +75,8 @@ pub fn client(msg: &ClientMsg) -> Value {
             "audio": {"data": STANDARD.encode(pcm_bytes(pcm)), "mime_type": "audio/pcm"}}}),
         ClientMsg::AudioEnd => json!({"realtime_input": {"audioStreamEnd": true}}),
         ClientMsg::Text(text) => turn(json!([{"text": text}])),
+        ClientMsg::Frame(jpeg) => json!({"realtime_input": {
+            "video": {"data": STANDARD.encode(jpeg), "mime_type": "image/jpeg"}}}),
         ClientMsg::Image { jpeg, note } => turn(json!([
             {"inlineData": {"data": STANDARD.encode(jpeg), "mime_type": "image/jpeg"}},
             {"text": note},
@@ -283,6 +285,10 @@ pub(crate) mod tests {
             (
                 ClientMsg::Audio(vec![1, -2]),
                 r#"{"realtime_input":{"audio":{"data":"AQD+/w==","mime_type":"audio/pcm"}}}"#,
+            ),
+            (
+                ClientMsg::Frame(b"jpg".to_vec()),
+                r#"{"realtime_input":{"video":{"data":"anBn","mime_type":"image/jpeg"}}}"#,
             ),
             (ClientMsg::AudioEnd, r#"{"realtime_input":{"audioStreamEnd":true}}"#),
             (

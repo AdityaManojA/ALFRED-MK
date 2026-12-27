@@ -6,6 +6,7 @@ mod permissions;
 mod pills;
 mod settings;
 mod setup;
+mod shortcuts;
 #[cfg(test)]
 mod stage;
 mod toasts;
@@ -31,7 +32,7 @@ pub fn overlays(
         Box::new(image_view::ImageView::new(core)),
         Box::new(permissions::PermissionNotice::new(core, platform)),
         Box::new(confirm::ConfirmBanner::new(core)),
-        Box::new(settings::SettingsSheet::new(core, services, Box::new(settings::pick_folder))),
+        Box::new(settings::SettingsSheet::new(core, services, platform, Box::new(settings::pick_folder))),
         Box::new(setup::SetupPanel::new(core)),
         Box::new(permissions::PermissionsPanel::new(core, platform)),
     ]

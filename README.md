@@ -93,7 +93,8 @@ macOS asks for each permission the first time it is needed:
 
 - **Microphone**: hearing you and the wake word.
 - **Camera**: "look through the camera".
-- **Accessibility**: typing, clicking and shortcuts in other apps, and moving windows.
+- **Accessibility**: typing, clicking and shortcuts in other apps, moving windows, and Alfred's own
+  shortcuts with the right Command key (right Command + Down: draw on the screen and ask).
 - **Automation**: controlling the browser, Music, Spotify, System Events and Finder.
 - **Screen & System Audio Recording**, **Local Network**: only when you use those features.
 

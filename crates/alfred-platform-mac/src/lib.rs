@@ -150,6 +150,11 @@ impl Platform for MacPlatform {
     fn hotkey(&self, keys: &[&str]) -> Res<()> {
         MacPlatform::hotkey(self, keys)
     }
+    fn right_command(&self) -> bool {
+        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+        let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).0;
+        held & 0x18 == 0x10 // IOKit's bits for the right (0x10) and the left (0x08) Command key
+    }
     fn press(&self, key: &str) -> Res<()> {
         MacPlatform::hotkey(self, &[key])
     }

@@ -7,6 +7,8 @@ mod mac;
 #[cfg(any(target_os = "macos", test))]
 mod marks;
 mod orb;
+#[cfg(target_os = "macos")]
+mod tap;
 mod tray;
 mod video;
 mod window;
@@ -39,6 +41,8 @@ pub fn run(deps: UiDeps) -> Res<()> {
     #[cfg(target_os = "macos")]
     {
         viewport = viewport.with_icon(egui::IconData::default());
+        // The header names the app. Over a clear title bar macOS draws the title as a glowing smear.
+        viewport = viewport.with_title_shown(false);
     }
     #[cfg(not(target_os = "macos"))]
     if let Some(icon) = tray::app_icon(&deps.core, 256) {
@@ -84,6 +88,36 @@ pub fn marks_during(core: &Arc<alfred_core::Core>, hold: f64, job: Box<dyn FnOnc
         let _ = (core, hold, job);
         Err(AlfredError::unsupported())
     }
+}
+
+/// Screen mode from the shell: draws `line` (points of the desktop), takes the picture, asks a question. The
+/// picture as JPEG, and what was checked. Needs the vision service. Main thread.
+pub fn screen_mode_demo(core: &Arc<alfred_core::Core>, line: &[(f32, f32)]) -> Res<(Vec<u8>, String)> {
+    #[cfg(target_os = "macos")]
+    return marks::ask::rehearse(core, line)
+        .map(|(crop, said)| (crop.jpeg, format!("{}\n{said}", crop.context)));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (core, line);
+        Err(AlfredError::unsupported())
+    }
+}
+
+/// How `combo` is understood, one fact a line, and whether the system registers it now. Main thread.
+pub fn shortcut_report(core: &Arc<alfred_core::Core>, combo: &str) -> Res<String> {
+    use alfred_core::keys::{Shortcut, canonical, clash, shown};
+    let Some(name) = canonical(combo) else { alfred_core::bail!("{combo} is not a shortcut.") };
+    let mut said = format!("{name}: {}\n", shown(&name));
+    for which in Shortcut::ALL {
+        let answer = clash(&core.config, which, &name).unwrap_or_else(|| "free".into());
+        said += &format!("  {}: {answer}\n", which.label());
+    }
+    let keys = hotkey::Hotkeys::new(core);
+    if let (Some(combo), Some(system)) = (hotkey::parse(&name)?, hotkey::system(core, &keys.shared)) {
+        let done = system.register(combo).map(|()| system.unregister(combo));
+        said += &format!("  registers: {}\n", done.map_or_else(|e| e.say, |()| "yes".into()));
+    }
+    Ok(said)
 }
 
 /// Where a saved position may be, in points from the top left of the main screen.

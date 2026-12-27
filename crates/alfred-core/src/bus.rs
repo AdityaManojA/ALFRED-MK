@@ -143,7 +143,7 @@ events! {
     Marks { op: crate::marks::MarkOp },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
-    /// source: "ui" | "phone"
+    /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
@@ -161,6 +161,16 @@ events! {
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
     QuitRequested,
+    // ---- screen mode and shortcuts ----
+    /// A global shortcut other than the talk key.
+    ShortcutPressed { which: crate::keys::Shortcut },
+    /// The settings record a new shortcut: the registered ones let go meanwhile.
+    RecordingShortcut { on: bool },
+    /// The user drew around this place: a picture of it is wanted.
+    ScreenMarked { at: crate::marks::Area },
+    /// That picture; it goes to the model with the user's next words. None: there is none, or the user
+    /// closed screen mode.
+    ScreenCrop { crop: Option<crate::services::Capture> },
 }
 
 pub type Handler = Arc<dyn Fn(&Event) + Send + Sync>;

@@ -209,6 +209,10 @@ pub trait Platform: Send + Sync {
     fn hotkey(&self, keys: &[&str]) -> Res<()> {
         no()
     }
+    /// The right Command key is down now and the left one is not.
+    fn right_command(&self) -> bool {
+        false
+    }
     fn press(&self, key: &str) -> Res<()> {
         no()
     }
