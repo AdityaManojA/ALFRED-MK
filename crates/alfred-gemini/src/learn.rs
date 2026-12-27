@@ -16,7 +16,7 @@ use crate::memory::{
 const TYPED: &str = "User (typed): ";
 const SPOKEN: &str = "User: ";
 const MAX_TALKS: usize = 5;
-/// Days on which the model gave no usable answer, before a conversation is given up.
+/// Unusable answers, or days without any answer, before a conversation is given up.
 const MAX_TRIES: f64 = 3.0;
 const MAX_LINES: usize = 120;
 const MAX_CHARS: usize = 12_000;
@@ -87,6 +87,10 @@ fn request(lines: &[(usize, &str)], data: &Map<String, Value>, today: NaiveDate)
     .timeout(30.0)
 }
 
+/// The day the conversation ended, which "tomorrow" in it counts from: it may be read days later.
+fn day_of(talk: &Value, today: NaiveDate) -> NaiveDate {
+    parse_date(talk.s("at")).unwrap_or(today)
+}
 /// `[a-z0-9_]`, 1 to 40 characters.
 fn clean_key(key: &str) -> Option<String> {
     let key: String = slug(&key.replace('-', "_"))
@@ -158,6 +162,13 @@ impl LongTermMemory {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
         }
         self.core.store.change_file(&file, json!([]), 2, "", |talks| {
+            // forget() has cleaned only the talks that were here already; the list is gone after a restart
+            let forgotten = self.forgotten.lock().clone();
+            let gone = |l: &String| forgotten.iter().any(|(k, v)| mentions(l, &k.replace('_', " "), v));
+            let lines: Vec<String> = lines.into_iter().filter(|l| !gone(l)).collect();
+            if lines.is_empty() {
+                return;
+            }
             let talks = talks.arr();
             talks.push(json!({"at": at, "tries": 0, "lines": lines}));
             let extra = talks.len().saturating_sub(MAX_TALKS);
@@ -165,7 +176,8 @@ impl LongTermMemory {
         })
     }
 
-    /// Oldest first. The first one without an answer ends the pass: the others would fail as well.
+    /// Oldest first. No answer (no quota, no network) ends the pass: the others would fail as well. An
+    /// unusable answer is the trouble of that one conversation.
     pub(crate) fn learn_all(&self, llm: &dyn Llm) {
         let _one = self.learning.lock();
         for talk in self.pending() {
@@ -173,32 +185,36 @@ impl LongTermMemory {
             let texts: Vec<String> = texts.filter_map(Value::as_str).map(str::to_owned).collect();
             let (lines, data) = (numbered(&texts), self.load());
             let today = self.core.clock.now().date();
+            let mut answered = true;
             let learned = match lines.is_empty() {
                 true => {
                     Some(Learned { summary: String::new(), facts: vec![], promises: vec![], done: vec![] })
                 }
-                false => llm.json(&request(&lines, &data, today)).and_then(|r| read_reply(&r, &lines, &data)),
+                false => {
+                    let reply = llm.json(&request(&lines, &data, day_of(&talk, today)));
+                    answered = reply.is_some();
+                    reply.and_then(|r| read_reply(&r, &lines, &data))
+                }
             };
-            let missed = learned.is_none();
             let done = match learned {
                 Some(learned) => self.apply(&talk, learned),
-                None => self.tried(&talk, today),
+                None => self.tried(&talk, today, answered),
             };
             if let Err(e) = &done {
                 log::warn!("memory.not_learned {e}");
             }
-            if missed || done.is_err() {
+            if !answered || done.is_err() {
                 return;
             }
         }
     }
 
-    /// Counts one try a day, so that a day without quota does not lose the conversation.
-    fn tried(&self, talk: &Value, today: NaiveDate) -> Res<()> {
+    /// Without an answer it counts one try a day, so that a day without quota does not lose the conversation.
+    fn tried(&self, talk: &Value, today: NaiveDate, answered: bool) -> Res<()> {
         let today = today.to_string();
         self.core.store.change(PENDING, json!([]), "", |talks| {
             let Some(at) = talks.arr().iter().position(|t| t == talk) else { return };
-            let tries = talk.n("tries") + f64::from(talk.s("tried") != today);
+            let tries = talk.n("tries") + f64::from(answered || talk.s("tried") != today);
             if tries >= MAX_TRIES {
                 talks.arr().remove(at);
                 log::warn!("memory.gave_up a conversation could not be summarised");
@@ -215,15 +231,16 @@ impl LongTermMemory {
     fn apply(&self, talk: &Value, learned: Learned) -> Res<()> {
         self.core.store.change(PENDING, json!([]), "", |talks| {
             let Some(at) = talks.arr().iter().position(|t| t == talk) else { return Ok(()) };
-            self.store_learned(talk.s("at"), learned)?;
+            self.store_learned(talk, learned)?;
             talks.arr().remove(at);
             Ok(())
         })?
     }
 
-    fn store_learned(&self, at: &str, learned: Learned) -> Res<()> {
+    fn store_learned(&self, talk: &Value, learned: Learned) -> Res<()> {
         let today = self.core.clock.now().date();
-        let day = today.to_string();
+        let (at, said) = (talk.s("at"), day_of(talk, today));
+        let day = said.to_string();
         let forgotten = self.forgotten.lock().clone();
         let is_forgotten = |key: &str, text: &str| {
             let said = format!("{} {text}", key.replace('_', " "));
@@ -249,11 +266,14 @@ impl LongTermMemory {
             let open = data.obj().entry(PROMISES).or_insert_with(|| json!({})).obj();
             open.retain(|key, entry| !learned.done.contains(key) && !expired(entry, today));
             for p in learned.promises.iter().filter(|p| !is_forgotten(&p.key, &p.text)) {
-                let year = |d: &NaiveDate| (0..=366).contains(&(*d - today).num_days());
-                let due = p.due.filter(year).or_else(|| today.checked_add_days(Days::new(1)));
+                let year = |d: &NaiveDate| (0..=366).contains(&(*d - said).num_days());
+                let due = p.due.filter(year).or_else(|| said.checked_add_days(Days::new(1)));
                 let by = if p.by_user { "user" } else { "assistant" };
                 let entry = json!({"value": p.text, "updated": day,
                     "due": due.map(|d| d.to_string()), "by": by});
+                if expired(&entry, today) {
+                    continue; // the talk waited too long
+                }
                 open.insert(p.key.clone(), entry);
                 promised += 1;
             }

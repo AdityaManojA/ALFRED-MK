@@ -196,13 +196,37 @@ fn forget_everything_leaves_only_the_watches() {
     let (bed, m) = with(legacy());
     let dir = bed.core.paths.memory_file().parent().unwrap().to_owned();
     std::fs::write(dir.join("long_term.damaged-1.json"), "{Aditya").unwrap();
+    let talks = bed.core.paths.store_file(PENDING);
     m.keep_talk(&["User: hello".into()]).unwrap();
+    std::fs::write(&talks, "[{\"lines\": [\"User: hel").unwrap(); // set aside by the next read
+    m.keep_talk(&["User: hello".into()]).unwrap();
+    m.save("notes", "diagnosis", "private").unwrap();
+    m.forget("notes", "diagnosis").unwrap();
+    bed.core.store.push_undo("other", Box::new(|| "Other.".into()));
     m.forget_everything().unwrap();
+    assert_eq!(
+        (bed.core.store.undo().as_str(), bed.core.store.undo().as_str()),
+        ("Other.", "Nothing to undo.")
+    );
+    let left = std::fs::read_dir(talks.parent().unwrap()).unwrap();
+    assert!(!left.flatten().any(|f| f.file_name().to_string_lossy().contains("damaged")));
     assert_eq!(disk(&bed), json!({"monitors": legacy()["monitors"]}));
     assert!(m.pending().is_empty() && m.prompt_block().is_empty());
     for file in std::fs::read_dir(dir).unwrap() {
         assert!(!std::fs::read_to_string(file.unwrap().path()).unwrap().contains("Aditya"));
     }
+}
+
+#[test]
+fn forget_everything_removes_the_copy_when_the_file_is_gone() {
+    let (bed, m) = with(json!({}));
+    m.save("notes", "car", "a red Fiat").unwrap();
+    let (path, copy) =
+        (bed.core.paths.memory_file(), alfred_core::store::good(&bed.core.paths.memory_file()));
+    assert!(copy.exists());
+    std::fs::remove_file(&path).unwrap();
+    m.forget_everything().unwrap();
+    assert!(!copy.exists());
 }
 
 #[test]

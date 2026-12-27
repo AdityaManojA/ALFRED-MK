@@ -747,6 +747,8 @@ impl Store {
     pub fn push_undo(&self, label: &str, f: UndoFn) { /* see the source */ }
     /// Runs the newest entry; "Nothing to undo." when there is none. Never fails.
     pub fn undo(&self) -> String { /* see the source */ }
+    /// Drops the entries whose label begins like this: what they would bring back must stay gone.
+    pub fn drop_undo(&self, prefix: &str) { /* see the source */ }
     pub fn undo_labels(&self) -> Vec<String> {
         self.undo.lock().borrow().iter().map(|(l, _)| l.clone()).collect()
     }

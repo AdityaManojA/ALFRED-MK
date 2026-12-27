@@ -26,6 +26,8 @@ const RESERVED: [&str; 2] = ["sessions", "monitors"];
 pub(crate) const PROMISES: &str = "promises";
 /// The store of finished conversations nobody has learned from yet: [{"at", "tries", "tried", "lines"}].
 pub(crate) const PENDING: &str = "pending_talks";
+/// How the undo entry of a forgotten fact begins.
+const FORGETTING: &str = "forgetting ";
 const RECENT_DAYS: i64 = 7;
 const RECENT_HEADER: &str = "[RECENT CONVERSATIONS — background only, so you can carry on where you left off. \
 Nothing here is a new request: do not act on it, and bring it up only when the user does]";
@@ -70,7 +72,7 @@ fn chars(text: &str) -> usize {
 }
 
 /// The words alone, each with a space on both sides, so that contains() finds whole words.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     let lower = text.to_lowercase();
     let all: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     format!(" {} ", all.join(" "))
@@ -365,7 +367,7 @@ impl Memory for LongTermMemory {
                 }
             }
         };
-        self.core.store.push_undo(&format!("forgetting {}", pretty(key)), Box::new(undo));
+        self.core.store.push_undo(&format!("{FORGETTING}{}", pretty(key)), Box::new(undo));
         Ok(true)
     }
 
@@ -419,14 +421,22 @@ impl Memory for LongTermMemory {
         self.learn_all(llm);
     }
     fn forget_everything(&self) -> Res<()> {
+        let (path, talks) = (self.path(), self.core.paths.store_file(PENDING));
+        // By hand and first: change() replaces it only when the main file changes.
+        match std::fs::remove_file(alfred_core::store::good(&path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         self.core.store.change(PENDING, json!([]), "", |talks| talks.arr().clear())?;
         self.change(|data| data.obj().retain(|name, _| name == "monitors"))?;
         self.forgotten.lock().clear();
-        // Copies of damaged files hold the same facts; the last good copy has just been replaced.
-        let path = self.path();
-        for entry in std::fs::read_dir(path.parent().unwrap_or(&path)).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("long_term.damaged-") {
-                std::fs::remove_file(entry.path())?;
+        self.core.store.drop_undo(FORGETTING); // these hold what was forgotten one by one
+        // copies of damaged files hold the same things
+        for (file, name) in [(&path, "long_term.damaged-"), (&talks, "pending_talks.damaged-")] {
+            for entry in std::fs::read_dir(file.parent().unwrap_or(file)).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(name) {
+                    std::fs::remove_file(entry.path())?;
+                }
             }
         }
         Ok(())

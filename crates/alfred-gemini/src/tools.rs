@@ -1,9 +1,11 @@
 //! Memory and session tools.
 use alfred_core::bus::Level;
 use alfred_core::services::{Ask, Memory, Prompt};
-use alfred_core::text::{head, squeeze};
+use alfred_core::text::{elide, head, squeeze};
 use alfred_core::tool::{Scheduling, Then, boolean, string, strings};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, ToolResult, bail};
+
+use crate::memory::words;
 
 pub fn register(reg: &mut Registry) {
     reg.add(
@@ -147,18 +149,32 @@ fn recall_memory(args: &Args, ctx: &ToolCtx) -> Res<String> {
     Ok(lines.join("\n"))
 }
 
-/// Rows whose key is the query, else rows that contain every word of it: search() takes any one word,
-/// which is too loose for deleting.
-fn matching(rows: Vec<(String, String, String)>, query: &str) -> Vec<(String, String, String)> {
-    let plain = |t: &str| squeeze(&t.replace('_', " ")).to_lowercase();
-    let query = plain(query);
-    let exact: Vec<_> = rows.iter().filter(|r| plain(&r.1) == query).cloned().collect();
+type Row = (String, String, String);
+/// "last media type (interests): a song"
+fn label((category, key, value): &Row) -> String {
+    format!("{} ({}): {}", key.replace('_', " "), category.replace('_', " "), elide(value, 60))
+}
+
+/// Rows named by the query (the key, with or without its category, or a whole label), else rows whose key
+/// and value hold every word of it: search() takes any one word or part of one, too loose for deleting.
+fn matching(rows: Vec<Row>, query: &str) -> Vec<Row> {
+    let query = words(query);
+    if query.trim().is_empty() {
+        return vec![];
+    }
+    let named = |r: &&Row| {
+        let (category, key) = (&r.0, &r.1);
+        [key.clone(), format!("{category} {key}"), format!("{key} {category}"), label(r)]
+            .iter()
+            .any(|name| words(name) == query)
+    };
+    let exact: Vec<_> = rows.iter().filter(named).cloned().collect();
     if !exact.is_empty() {
         return exact;
     }
-    let has = |r: &(String, String, String)| {
-        let all = plain(&format!("{} {} {}", r.0, r.1, r.2));
-        query.split(' ').all(|w| all.contains(w))
+    let has = |r: &Row| {
+        let all = words(&format!("{} {}", r.1, r.2));
+        query.split_whitespace().all(|w| all.contains(&format!(" {w} ")))
     };
     rows.into_iter().filter(has).collect()
 }
@@ -168,18 +184,16 @@ fn forget_memory(query: &str, memory: &dyn Memory) -> Res<String> {
         bail!("Say what to forget.");
     }
     let found = matching(memory.search("", usize::MAX), query);
-    let name = |r: &(String, String, String)| r.1.replace('_', " ");
-    match &found[..] {
-        [] => Ok(format!("Nothing is stored about '{query}'.")),
-        [one] => {
-            memory.forget(&one.0, &one.1)?;
-            Ok(format!("Forgotten: {}.", name(one)))
+    let Some(first) = found.first() else { return Ok(format!("Nothing is stored about '{query}'.")) };
+    // the same fact may be stored in several categories
+    if found.iter().all(|r| words(&r.1) == words(&first.1) && r.2 == first.2) {
+        for (category, key, _) in &found {
+            memory.forget(category, key)?;
         }
-        many => {
-            let names: Vec<String> = many.iter().take(8).map(name).collect();
-            Ok(format!("Several facts match: {}. Ask which one.", names.join(", ")))
-        }
+        return Ok(format!("Forgotten: {}.", squeeze(&first.1.replace('_', " "))));
     }
+    let names: Vec<String> = found.iter().take(8).map(label).collect();
+    Ok(format!("Several facts match: {}. Ask which one.", names.join("; ")))
 }
 
 fn update_daily_briefing(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -323,7 +337,8 @@ mod tests {
         let forget = |q: &str| bed.call("recall_memory", json!({"query": q, "action": "forget"}));
         assert_eq!(forget(""), "Say what to forget.");
         assert_eq!(forget("coffee"), "Nothing is stored about 'coffee'.");
-        assert_eq!(forget("shop tea"), "Several facts match: shop, tea shop. Ask which one.");
+        let both = "shop (notes): sells tea on Mondays; tea shop (preferences): the one on MG Road";
+        assert_eq!(forget("shop tea"), format!("Several facts match: {both}. Ask which one."));
         assert_eq!(forget("Tea"), "Forgotten: tea."); // the exact name beats the parts
         assert_eq!(forget("red fiat"), "Forgotten: car.");
         memory.save("notes", "later", "learned since").unwrap();
@@ -331,6 +346,46 @@ mod tests {
         assert_eq!(memory.get("preferences", "car").as_deref(), Some("a red Fiat"));
         assert!(memory.get("notes", "later").is_some() && memory.get("preferences", "tea").is_none());
         assert_eq!(memory.search("", 99).len(), 4);
+    }
+
+    #[test]
+    fn forgetting_needs_whole_words_and_not_the_category() {
+        let (bed, memory) = bed();
+        memory.save("preferences", "favourite_team", "Kerala Blasters").unwrap();
+        memory.save("preferences", "favourite_food", "steak and chips").unwrap();
+        let forget = |q: &str| bed.call("recall_memory", json!({"query": q, "action": "forget"}));
+        for q in ["tea", "preferences", "?"] {
+            assert_eq!(forget(q), format!("Nothing is stored about '{q}'."));
+        }
+        assert_eq!(memory.search("", 99).len(), 2);
+    }
+
+    #[test]
+    fn facts_with_the_same_name_can_be_told_apart() {
+        let (bed, memory) = bed();
+        for (category, key, value) in [
+            ("identity", "last_media", "a film"),
+            ("interests", "last_media", "a song"),
+            ("notes", "last_media", "a song"),
+            ("preferences", "language_ Malayalam", "speaks it"),
+            ("preferences", "language_malayalam", "speaks it"),
+        ] {
+            memory.save(category, key, value).unwrap();
+        }
+        let forget = |q: &str| bed.call("recall_memory", json!({"query": q, "action": "forget"}));
+        let all = "last media (identity): a film; last media (interests): a song; last media (notes): a song";
+        let mut said = forget("last media");
+        for one in all.split("; ") {
+            assert!(said.contains(one), "{said}");
+        }
+        assert_eq!(forget("identity/last media"), "Forgotten: last media.");
+        assert!(memory.get("identity", "last_media").is_none());
+        assert_eq!(memory.search("song", 9).len(), 2);
+        said = forget("last media (notes): a song");
+        assert_eq!(said, "Forgotten: last media.");
+        assert_eq!(memory.search("song", 9).len(), 1);
+        assert_eq!(forget("language malayalam"), "Forgotten: language Malayalam.");
+        assert!(memory.search("malayalam", 9).is_empty());
     }
 
     #[test]

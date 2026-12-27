@@ -117,3 +117,27 @@ async fn a_cleared_chat_is_not_kept() {
     assert!(r.memory.0.lock().is_empty() && r.llm.asked.lock().is_empty());
     r.finish();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_model_after_sleep_does_not_hold_up_quitting() {
+    let r = Rig::new().start().await;
+    for _ in 0..2 {
+        r.push([Ev::InputText("tea please".into())]).await;
+        r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
+    }
+    *r.memory.1.lock() = Some(r.hold.clone());
+    r.session.sleep("asked");
+    let begun = tokio::time::Instant::now();
+    r.core.bus.publish(Event::ShuttingDown);
+    // settle() would wait for the model, and time must not pass: the goodbye has a limit
+    for _ in 0..2000 {
+        if r.ended() && !r.llm.asked.lock().is_empty() {
+            break;
+        }
+        r.yields().await;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(*r.llm.asked.lock(), ["learn"]);
+    assert!(r.ended() && begun.elapsed().is_zero());
+    r.finish();
+}

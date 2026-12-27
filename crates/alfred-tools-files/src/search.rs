@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use alfred_core::logging::looks_private;
+use alfred_core::logging::{looks_private, redact};
 use alfred_core::text::squeeze;
 use alfred_core::tool::{Args, Tool, ToolCtx, string};
 use alfred_core::{Registry, Res, bail};
@@ -53,7 +53,7 @@ fn around(line: &str, words: &[String], max: usize) -> String {
 }
 
 /// (line number, text) of the lines that hold the most of `words`, best first.
-fn best_lines(text: &str, words: &[String]) -> Vec<(usize, String)> {
+fn best_lines(text: &str, words: &[String], secrets: &[String]) -> Vec<(usize, String)> {
     let held = |line: &str| {
         let line = line.to_lowercase();
         words.iter().filter(|w| line.contains(w.as_str())).count()
@@ -61,7 +61,9 @@ fn best_lines(text: &str, words: &[String]) -> Vec<(usize, String)> {
     let mut found: Vec<_> =
         (1..).zip(text.lines()).map(|(n, l)| (held(l), n, l)).filter(|l| l.0 > 0).collect();
     found.sort_by_key(|(held, n, _)| (std::cmp::Reverse(*held), *n));
-    let shown = |l: &str| if looks_private(l) { "(hidden)".to_owned() } else { around(l, words, LINE) };
+    // a redacted line holds ***, which looks private
+    let private = |l: &str| looks_private(&redact(l, secrets));
+    let shown = |l: &str| if private(l) { "(hidden)".to_owned() } else { around(l, words, LINE) };
     found.into_iter().take(QUOTES).map(|(_, n, l)| (n, shown(l))).collect()
 }
 
@@ -79,6 +81,7 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
     } else {
         vec![(false, guard.check_read(&folder)?)]
     };
+    let secrets = ctx.core.config.secret_values();
     type Hit = (bool, Option<SystemTime>, String, Vec<(usize, String)>);
     let (mut cut, mut hits) = (false, Vec::<Hit>::new());
     // shortcut: plain-text formats only, not PDF or Word; add extraction if users miss it.
@@ -101,7 +104,7 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
             let text = String::from_utf8_lossy(&raw);
             let low = text.to_lowercase();
             if words.iter().all(|w| low.contains(w.as_str())) {
-                let lines = best_lines(&text, &words);
+                let lines = best_lines(&text, &words, &secrets);
                 hits.push((*in_notes, meta.modified().ok(), text_of(&e.path()), lines));
             }
             true

@@ -84,7 +84,7 @@ pub fn read_json(path: &Path, default: Value, quarantine: bool) -> Res<Value> {
 }
 
 /// "long_term.json" -> "long_term.good.json"
-fn good(path: &Path) -> PathBuf {
+pub fn good(path: &Path) -> PathBuf {
     path.with_extension("good.json")
 }
 
@@ -196,6 +196,10 @@ impl Store {
             },
             None => "Nothing to undo.".into(),
         }
+    }
+    /// Drops the entries whose label begins like this: what they would bring back must stay gone.
+    pub fn drop_undo(&self, prefix: &str) {
+        self.undo.lock().borrow_mut().retain(|(label, _)| !label.starts_with(prefix));
     }
     pub fn undo_labels(&self) -> Vec<String> {
         self.undo.lock().borrow().iter().map(|(l, _)| l.clone()).collect()

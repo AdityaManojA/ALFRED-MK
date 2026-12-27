@@ -149,6 +149,63 @@ fn the_sixth_talk_pushes_out_the_first_and_a_failure_ends_the_pass() {
 }
 
 #[test]
+fn an_unusable_answer_does_not_hold_up_the_later_talks() {
+    let (_bed, m, llm) = bed();
+    talk(&m, &["User: the odd one"]);
+    talk(&m, &["User: the good one"]);
+    llm.reply(json!({"facts": []}));
+    llm.reply(json!({"summary": "Good."}));
+    m.learn(&llm);
+    assert_eq!(m.section("sessions", json!([]))[0]["summary"], "Good.");
+    assert_eq!((m.pending().len(), &m.pending()[0]["tries"]), (1, &json!(1.0)));
+    for _ in 0..2 {
+        llm.reply(json!([1])); // each one counts, also on the same day
+        m.learn(&llm);
+    }
+    assert!(m.pending().is_empty());
+}
+
+#[test]
+fn what_was_forgotten_is_not_kept_or_learned_after_a_restart() {
+    let (bed, m, llm) = bed();
+    m.save("preferences", "tea", "green").unwrap();
+    m.forget("preferences", "tea").unwrap();
+    talk(&m, &["User: I like tea"]);
+    assert!(m.pending().is_empty());
+    talk(&m, &["User: I like tea", "User: forget that I like tea", "User: good night"]);
+    let m = LongTermMemory::new(bed.core.clone()); // the next start
+    assert_eq!(m.pending()[0]["lines"], json!(["User: good night"]));
+    assert!(!m.prompt_block().contains("tea"));
+    llm.reply(json!({"summary": "s", "facts": [fact("preferences", "tea", "They like tea", 2)]}));
+    m.learn(&llm);
+    assert!(!llm.asked.lock()[0].contains("like tea"));
+    assert!(m.get("preferences", "tea").is_none(), "the line it names is not there");
+}
+
+#[test]
+fn days_count_from_the_conversation_and_not_from_the_reading() {
+    let promise = |key: &str, due: &str| json!({"key": key, "text": "call the bank", "by": "user", "due": due, "line": 1});
+    let reply = json!({"summary": "s", "facts": [fact("notes", "bank", "Banks in Pune", 1)],
+        "promises": [promise("bank", ""), promise("named", "2026-03-11"), promise("far", "2027-12-01")]});
+    let (bed, m, llm) = bed();
+    talk(&m, &["User: I'll call the bank tomorrow"]);
+    bed.time.advance(2.0 * 86_400.0);
+    llm.reply(reply.clone());
+    m.learn(&llm);
+    assert!(llm.asked.lock()[0].contains("Today: 2026-03-10"));
+    let open = m.section(PROMISES, json!({}));
+    for key in ["bank", "named", "far"] {
+        assert_eq!(open[key]["due"], "2026-03-11", "{key}");
+    }
+    assert_eq!(m.section("notes", json!({}))["bank"]["updated"], "2026-03-10");
+    talk(&m, &["User: I'll call the bank tomorrow"]);
+    bed.time.advance(5.0 * 86_400.0);
+    llm.reply(reply);
+    m.learn(&llm);
+    assert_eq!(m.section(PROMISES, json!({})), json!({}), "all are long over");
+}
+
+#[test]
 fn applying_a_talk_twice_gives_one_summary() {
     let (_bed, m, llm) = bed();
     for _ in 0..2 {

@@ -198,8 +198,9 @@ impl Ducker for Device {
     }
 }
 
+/// The talks it was given; learning waits for the second one, when there is one.
 #[derive(Default)]
-pub struct Summaries(pub Mutex<Vec<String>>);
+pub struct Summaries(pub Mutex<Vec<String>>, pub Mutex<Option<Arc<Hold>>>);
 impl Memory for Summaries {
     fn get(&self, _c: &str, _k: &str) -> Option<String> {
         None
@@ -223,6 +224,10 @@ impl Memory for Summaries {
     fn learn(&self, llm: &dyn alfred_core::services::Llm) {
         if !self.0.lock().is_empty() {
             llm.json(&alfred_core::services::Ask::fast("learn"));
+            let hold = self.1.lock().clone();
+            if let Some(hold) = hold {
+                hold.wait();
+            }
         }
     }
     fn section(&self, _n: &str, default: Value) -> Value {

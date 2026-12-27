@@ -355,6 +355,10 @@ fn search_documents_quotes_lines_and_hides_what_is_private() {
     e.put("Documents/wifi.txt", "the router password is hunter2");
     let out = search(json!({"words": "router"}));
     assert!(out.ends_with("\n  line 1: (hidden)"), "{out}");
+    e.bed.core.config.set("gemini_api_key", "stored-secret-1".into()).unwrap();
+    e.put("Documents/notes.yaml", "gecko_password: hunter2\ngecko: stored-secret-1");
+    let out = search(json!({"words": "gecko"}));
+    assert!(out.ends_with("\n  line 1: (hidden)\n  line 2: (hidden)"), "{out}");
     e.put("Desktop/old/long_term.json", r#"{"notes": "zebra"}"#);
     assert_eq!(search(json!({"words": "zebra"})), "No text file mentions zebra.");
     for i in 0..7 {
