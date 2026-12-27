@@ -332,9 +332,14 @@ pub trait PageDriver: Send + Sync {
     fn switch_tab(&self, app: &str, direction: &str) -> Res<String>;
     /// The open tabs of every window, front window first. Never starts the browser.
     fn list_tabs(&self, app: &str) -> Res<Vec<TabInfo>>;
-    /// Brings forward the open tab whose title or address contains `query`. The error names the
-    /// open tabs.
+    /// Brings forward the open tab whose title or address contains `query`. No match and several
+    /// matches are errors that name the tabs; of several, the one in front is the one meant.
     fn focus_tab(&self, app: &str, query: &str) -> Res<String>;
+    /// Brings forward exactly this one of `list_tabs`.
+    #[allow(unused_variables)]
+    fn show_tab(&self, app: &str, tab: &TabInfo) -> Res<String> {
+        no()
+    }
     fn reopen_tab(&self, app: &str) -> Res<String>;
     fn close_window(&self, app: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<PageSnap>;
@@ -389,6 +394,12 @@ pub trait AxDriver: Send + Sync {
     fn open_app(&self, name: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<AxSnap>;
     fn press(&self, n: usize) -> Res<String>;
+    /// The number of the only control of the last snapshot that carries `words`.
+    #[allow(unused_variables)]
+    fn named(&self, words: &str) -> Res<usize> {
+        no()
+    }
+    /// Reads the field back: an error when it does not hold `text` afterwards.
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String>;
     fn key(&self, combo: &str) -> Res<String>;
     /// path "File > New Window"

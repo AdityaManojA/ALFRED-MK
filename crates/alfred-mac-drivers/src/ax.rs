@@ -2,7 +2,7 @@
 //!
 //! `snapshot` numbers the window's elements; `press` and `set_text` act on a number from the last
 //! snapshot. The C calls are behind `Native`, so everything here is tested without a real app.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -15,6 +15,9 @@ use parking_lot::Mutex;
 
 use crate::page::Part;
 use crate::{cut, quoted};
+
+#[path = "ax_more.rs"]
+mod more;
 
 const MAX_ELEMENTS: usize = 200; // keeps the prompt small
 const MAX_DEPTH: usize = 25; // Finder and Mail nest deep
@@ -192,6 +195,8 @@ pub(crate) struct Ax<N: Native> {
     wins: Mutex<HashMap<String, N::El>>,
     /// The user was told about the missing permission.
     told: AtomicBool,
+    /// Apps that were asked to show their elements.
+    woken: Mutex<HashSet<i32>>,
 }
 
 impl<N: Native> Ax<N> {
@@ -203,6 +208,7 @@ impl<N: Native> Ax<N> {
             bits: Mutex::default(),
             wins: Mutex::default(),
             told: AtomicBool::new(false),
+            woken: Mutex::default(),
         }
     }
     fn pause(&self, secs: f64) {
@@ -245,7 +251,9 @@ impl<N: Native> Ax<N> {
         if is_self(app.pid) {
             bail!("I cannot work in my own window.");
         }
-        Ok(self.native.app_element(app.pid))
+        let root = self.native.app_element(app.pid);
+        self.wake(app.pid, &root);
+        Ok(root)
     }
 
     fn label(&self, el: &N::El) -> String {
@@ -515,6 +523,10 @@ impl<N: Native> AxDriver for Ax<N> {
         Ok(format!("clicked at {},{}", x as i32, y as i32))
     }
 
+    fn named(&self, words: &str) -> Res<usize> {
+        self.by_words(words)
+    }
+
     /// Fills a one-line field; in a text area that is not empty, inserts at the cursor.
     /// Secure (password) fields are refused: only the user types those.
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String> {
@@ -524,29 +536,11 @@ impl<N: Native> AxDriver for Ax<N> {
                 "That is a password field. Please type the password yourself.",
             ));
         }
-        let focused = self.native.set(&el, "AXFocused", &Val::Bool(true))
-            || matches!(self.native.attr(&el, "AXFocused"), Some(Val::Bool(true)));
-        // AXValue of a text area is the whole document; one that cannot be read may not be empty
-        let insert = self.text(&el, "AXRole") == "AXTextArea"
-            && !matches!(self.native.attr(&el, "AXValue"), Some(Val::Text(s)) if s.is_empty());
-        let name = if insert { "AXSelectedText" } else { "AXValue" };
-        if !self.native.set(&el, name, &Val::Text(text.into())) {
-            if !focused {
-                bail!("I could not put the cursor in that field."); // keys would land somewhere else
-            }
-            // the field refuses it: type it (argv, never part of the script)
-            let script =
-                "on run argv\ntell application \"System Events\" to keystroke (item 1 of argv)\nend run";
-            let res = self.core.proc.osascript(script, &[text], 20.0);
-            if !res.ok() {
-                let why = res.err.trim();
-                bail!("{}", if why.is_empty() { "Typing failed." } else { why });
-            }
-        }
+        let said = self.put_text(&el, text)?;
         if submit {
             self.key("return")?;
         }
-        Ok("typed".into())
+        Ok(said)
     }
 
     fn key(&self, combo: &str) -> Res<String> {

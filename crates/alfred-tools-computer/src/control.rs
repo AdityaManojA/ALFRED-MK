@@ -1,7 +1,7 @@
 //! computer_control.
 use std::io::Write;
 
-use alfred_core::marks::{Area, Mark, Pointing};
+use alfred_core::marks::{Area, Mark, Pointing, rank};
 use alfred_core::platform::Button;
 use alfred_core::services::Ask;
 use alfred_core::text::ratio;
@@ -125,6 +125,22 @@ fn click(ctx: &ToolCtx, x: i32, y: i32, button: Button, count: u8, words: &str) 
     ctx.platform.click(x, y, button, count)
 }
 
+/// Presses the one control of the app in front that says `what`. False: there is none or more than one, or
+/// Accessibility cannot tell, so the picture of the screen has to do. "Don't Save" is not "Save".
+fn press_by_words(ctx: &ToolCtx, what: &str) -> Res<bool> {
+    let Some(ax) = ctx.platform.ax().filter(|ax| ax.trusted()) else { return Ok(false) };
+    let app = ctx.platform.frontmost().0;
+    let Ok(n) = ax.snapshot(&app).and_then(|_| ax.named(what)) else { return Ok(false) };
+    let Some(spot) = ax.spot(n).filter(|s| !s.at.is_empty() && rank(&s.name, what) == Some(0)) else {
+        return Ok(false);
+    };
+    let point = Pointing::new(ctx);
+    point.show(&format!("Clicking {what}"), Some(Mark::Target { to: spot.at }))?;
+    no_question_open(ctx)?; // one may have opened meanwhile
+    ax.press(n)?;
+    Ok(true)
+}
+
 fn coordinate(args: &Args, key: &str) -> Res<i32> {
     Ok(args.int(key, 0)?.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
@@ -237,6 +253,9 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
         "screen_find" | "screen_click" => {
             let what = args.str("description");
             let finding = action == "screen_find";
+            if !finding && !what.is_empty() && press_by_words(ctx, &what)? {
+                return Ok(format!("Clicked {what}."));
+            }
             match locate(ctx, &what)? {
                 None if finding => "NOT_FOUND".into(),
                 None => format!("I could not find {what} on screen."),
@@ -393,6 +412,84 @@ mod tests {
         let out = say(&bed, json!({"action": "screen_click", "description": "Yes, do it"}));
         assert!(out.contains("answer that one first"), "{out}");
         assert!(bed.platform.called().is_empty());
+    }
+
+    #[test]
+    fn look_only_blocks_clicks_and_keys_but_not_looking() {
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(Eyes(vec![line("Save", 0.4, 0.6)])));
+        bed.core.config.set("look_only", true.into()).unwrap();
+        for action in ["click", "type", "paste", "hotkey", "press", "clear_field", "screen_click"] {
+            let args = json!({"action": action, "text": "x", "keys": "cmd+s", "key": "enter", "x": 1, "y": 1, "description": "save"});
+            assert!(say(&bed, args).contains("Look only is on"), "{action}");
+        }
+        assert!(bed.platform.called().is_empty());
+        assert_eq!(say(&bed, json!({"action": "screen_find", "description": "save"})), "0.5000,0.7000");
+    }
+
+    /// Element 3 is called so; every press is noted.
+    struct Named(&'static str, std::sync::Mutex<Vec<usize>>);
+    impl alfred_core::platform::AxDriver for Named {
+        fn trusted(&self) -> bool {
+            true
+        }
+        fn permission_hint(&self) -> &'static str {
+            ""
+        }
+        fn open_app(&self, name: &str) -> Res<String> {
+            Ok(name.into())
+        }
+        fn snapshot(&self, _: &str) -> Res<alfred_core::platform::AxSnap> {
+            Ok(Default::default())
+        }
+        fn press(&self, n: usize) -> Res<String> {
+            self.1.lock().unwrap().push(n);
+            Ok("pressed".into())
+        }
+        fn named(&self, _: &str) -> Res<usize> {
+            Ok(3)
+        }
+        fn spot(&self, _: usize) -> Option<alfred_core::marks::Spot> {
+            Some(alfred_core::marks::Spot {
+                name: self.0.into(),
+                at: Area::point(5, 6),
+                ..Default::default()
+            })
+        }
+        fn set_text(&self, _: usize, _: &str, _: bool) -> Res<String> {
+            Err(AlfredError::unsupported())
+        }
+        fn key(&self, _: &str) -> Res<String> {
+            Err(AlfredError::unsupported())
+        }
+        fn menu(&self, _: &str, _: &str) -> Res<String> {
+            Err(AlfredError::unsupported())
+        }
+        fn list_windows(&self) -> Res<Vec<alfred_core::platform::WindowInfo>> {
+            Ok(vec![])
+        }
+        fn move_window(&self, _: &str, _: i32, _: i32, _: i32, _: i32) -> Res<()> {
+            Ok(())
+        }
+        fn set_window_state(&self, _: &str, _: alfred_core::platform::WinState) -> Res<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_control_with_these_very_words_is_pressed_without_looking_at_the_picture() {
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(Eyes(vec![line("Save", 0.4, 0.6)])));
+        for (name, presses, clicks) in [("Save…", vec![3], 0), ("Don't Save", vec![], 1)] {
+            let ax = Arc::new(Named(name, Default::default()));
+            *bed.platform.ax.lock() = Some(ax.clone());
+            assert_eq!(say(&bed, json!({"action": "screen_click", "description": "save"})), "Clicked save.");
+            assert_eq!(
+                (ax.1.lock().unwrap().clone(), bed.platform.called().len()),
+                (presses, clicks),
+                "{name}"
+            );
+        }
     }
 
     #[test]

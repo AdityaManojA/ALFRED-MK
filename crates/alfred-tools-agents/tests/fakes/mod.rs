@@ -4,8 +4,17 @@ use std::collections::HashMap;
 use alfred_core::marks::{Bit, Spot};
 use alfred_core::platform::{AxDriver, AxSnap, PageDriver, PageSnap, TabInfo, WinState, WindowInfo};
 use alfred_core::tool::Cancel;
-use alfred_core::{AlfredError, Res};
+use alfred_core::{AlfredError, Res, Value};
 use parking_lot::Mutex;
+
+/// The step; a "done" without proof gets one that the fake page and the fake window both show.
+pub fn proven(step: &Value) -> Value {
+    let mut step = step.clone();
+    if step["do"] == "done" && step["proof"].is_null() {
+        step["proof"] = "a".into();
+    }
+    step
+}
 
 #[derive(Default)]
 pub struct Log {
@@ -73,6 +82,9 @@ impl PageDriver for FakePage {
     }
     fn focus_tab(&self, _: &str, q: &str) -> Res<String> {
         self.log.did("focus_tab", q.into())
+    }
+    fn show_tab(&self, _: &str, tab: &TabInfo) -> Res<String> {
+        self.log.did("show_tab", tab.url.clone())
     }
     fn reopen_tab(&self, _: &str) -> Res<String> {
         self.log.did("reopen_tab", String::new())
@@ -149,6 +161,8 @@ pub struct FakeAx {
     pub untrusted: Mutex<bool>,
     /// What is in the window, or in a menu when it has a `via`; element n is spots[n - 1].
     pub spots: Mutex<Vec<Spot>>,
+    /// What the window shows once something was pressed.
+    pub after: Mutex<Vec<String>>,
 }
 impl AxDriver for FakeAx {
     fn trusted(&self) -> bool {
@@ -163,10 +177,17 @@ impl AxDriver for FakeAx {
         Ok(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default())
     }
     fn snapshot(&self, app: &str) -> Res<AxSnap> {
-        Ok(AxSnap { app: app.into(), window: "All Notes".into(), elements: vec!["[1] Button".into()] })
+        let mut elements = vec!["[1] Button \"A\"".to_owned()];
+        if self.log.calls().iter().any(|c| c.starts_with("press")) {
+            elements.extend(self.after.lock().clone());
+        }
+        Ok(AxSnap { app: app.into(), window: "All Notes".into(), elements })
     }
     fn press(&self, n: usize) -> Res<String> {
         self.log.did("press", n.to_string())
+    }
+    fn named(&self, words: &str) -> Res<usize> {
+        self.log.did("named", words.into()).map(|_| 7)
     }
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String> {
         self.log.did("set_text", format!("{n}|{text}|{submit}"))

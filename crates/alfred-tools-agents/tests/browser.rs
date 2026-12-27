@@ -6,7 +6,7 @@ use alfred_core::services::{Ask, Llm, Services};
 use alfred_core::testkit::{TestBed, assert_matches_legacy, rt};
 use alfred_core::tool::Cancel;
 use alfred_core::{AlfredError, ToolCtx, Value, json};
-use fakes::{FakeAx, FakePage};
+use fakes::{FakeAx, FakePage, proven};
 
 mod fakes;
 
@@ -28,7 +28,7 @@ fn control(bed: &TestBed, args: Value) -> String {
     bed.call("browser_control", args)
 }
 fn replies(bed: &TestBed, all: &[Value]) {
-    all.iter().for_each(|r| bed.llm.reply(r.clone()));
+    all.iter().for_each(|r| bed.llm.reply(proven(r)));
 }
 fn asked(bed: &TestBed) -> Vec<String> {
     bed.llm.asked.lock().clone()
@@ -274,7 +274,7 @@ fn a_task_reads_on_and_moves_between_tabs() {
     assert!(prompts[1].contains("1 of 3 parts read:\npage words\n"));
     assert!(prompts[3].contains("3 of 3 parts read:\npage words second third\n"));
     assert!(prompts[4].contains("failed: no part 4") && prompts[4].contains("second third"));
-    let (tabs, end) = (prompts[5].find("Open tabs:\n- Bank").unwrap(), prompts[5].find(END).unwrap());
+    let (tabs, end) = (prompts[5].find("Open tabs:\n1. Bank").unwrap(), prompts[5].find(END).unwrap());
     assert!(tabs < end && prompts[5].matches(END).count() == 1); // titles are page content too
     assert!(prompts[5].contains("second third"));
     // another tab, another page: the old text is gone, the list stays, so it need not be asked for again
@@ -294,7 +294,7 @@ fn a_task_sees_the_open_tabs_after_a_wrong_name() {
     assert_eq!(bed.call("browser_task", json!({"goal": "x", "tab": "current"})), "ok");
     let prompts = asked(&bed);
     assert!(!prompts[0].contains("Open tabs:"));
-    assert!(prompts[1].contains("Open tabs:\n- My Bank") && prompts[1].contains("failed: No open tab"));
+    assert!(prompts[1].contains("Open tabs:\n1. My Bank") && prompts[1].contains("failed: No open tab"));
 }
 
 #[test]
@@ -320,8 +320,10 @@ fn browser_task_runs_steps_until_done() {
             "new_tab",
             "goto https://news.ycombinator.com",
             "snapshot",
+            "list_tabs Safari",
             "click [0]",
             "snapshot",
+            "list_tabs Safari",
             "type_text [2]|hi |true",
             "snapshot",
         ]
@@ -352,7 +354,8 @@ fn every_kind_of_page_step_reaches_the_driver() {
     );
     assert_eq!(task(&bed, "x"), "Done.");
     let calls = page.log.calls();
-    let did: Vec<&String> = calls.iter().filter(|c| *c != "snapshot").skip(2).collect();
+    let did: Vec<&String> =
+        calls.iter().filter(|c| *c != "snapshot" && *c != "list_tabs Safari").skip(2).collect();
     let want = [
         "hover [3]",
         "type_text [4]|Blue|false",
@@ -439,7 +442,12 @@ fn page_text_cannot_leave_its_block_or_add_verbs() {
     assert!(prompt[end..].contains("password") && !prompt[end..].contains("\"run\""));
     // the verb the page asked for does not exist: nothing but reading happened
     assert!(prompts[1].contains("unknown step 'run'"));
-    assert!(page.log.calls().iter().all(|c| ["pick_browser", "new_tab", "snapshot"].contains(&c.as_str())));
+    assert!(
+        page.log
+            .calls()
+            .iter()
+            .all(|c| ["pick_browser", "new_tab", "snapshot", "list_tabs Safari"].contains(&c.as_str()))
+    );
 }
 
 #[test]
@@ -455,6 +463,7 @@ fn ask_stops_before_anything_irreversible_and_the_loop_ends_at_25() {
     assert_eq!(task(&bed, "buy it"), "Shall I pay 40 dollars?");
     assert!(!page.log.calls().iter().any(|c| c.starts_with("click")) && asked(&bed).len() == 1);
     bed.llm.replies.lock().clear();
+    *page.clock.lock() = true;
     replies(&bed, &vec![json!({"do": "scroll", "dir": "down"}); 30]);
     assert_eq!(task(&bed, "forever"), "I stopped after 25 steps without finishing. Last: scroll ok.");
     assert_eq!(asked(&bed).len(), 26);

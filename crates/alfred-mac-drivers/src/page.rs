@@ -22,6 +22,9 @@ const SEP: &str = "\u{1f}";
 const STUCK: &str = "\u{1e}";
 /// Alone: no page script can run in this tab.
 const DEAD: &str = "\u{1d}";
+const GONE: &str = "That tab is no longer open.";
+/// What AppleScript says for the address of an empty Safari tab.
+const NO_URL: &str = "missing value";
 const STUCK_SAYS: &str = "The page does not answer: a message box of the page is probably open. Read it \
                           to the user, or press Enter for OK or Escape for Cancel";
 
@@ -67,20 +70,20 @@ fn tab(app: &str) -> &'static str {
 fn title(app: &str) -> &'static str {
     if app == "Safari" { "name" } else { "title" }
 }
-/// AppleScript that runs `found` on the first tab (t, the i-th of window w, titled n) whose title or
-/// address contains an argv item, tried in order. It returns "found <n>" or "none".
+/// AppleScript that runs `found` on the first tab (t, the i-th of window w, titled n) whose address, SEP and
+/// title begin with an argv item, tried in order. It returns "found <n>" or "none".
 /// `get windows` gives windows by id; a plain `windows` loop holds them by number, and `found` may
 /// reorder them. A window that has no tabs is skipped.
 fn find_tab(app: &str, found: &str) -> String {
     let title = title(app);
     format!(
-        "if not (it is running) then return \"none\"\n\
+        "if not (it is running) then return \"none\"\nconsidering case\n\
          repeat with cand in argv\nset c to cand as text\n\
          repeat with w in (get windows)\nset ts to {{}}\ntry\nset ts to tabs of w\nend try\n\
-         set i to 0\nrepeat with t in ts\nset i to i + 1\n\
-         if ({title} of t contains c) or (URL of t contains c) then\n\
-         set n to {title} of t\n{found}\nreturn \"found \" & n\nend if\n\
-         end repeat\nend repeat\nend repeat\nreturn \"none\""
+         set i to 0\nrepeat with t in ts\nset i to i + 1\nset n to ({title} of t) as text\n\
+         if (((URL of t) as text) & (character id 31) & n) starts with c then\n\
+         {found}\nreturn \"found \" & n\nend if\n\
+         end repeat\nend repeat\nend repeat\nend considering\nreturn \"none\""
     )
 }
 /// AppleScript that brings the tab found by find_tab to the front.
@@ -169,6 +172,43 @@ fn tab_candidates(query: &str) -> Vec<String> {
     out
 }
 
+/// The tabs that fit a spoken name: those with this very title, else with it in the title or site, else
+/// in the rest of the address. Of several, the one in front is meant; the same page twice counts once.
+fn matching<'a>(tabs: &'a [TabInfo], query: &str) -> Vec<&'a TabInfo> {
+    let whole = query.trim().to_lowercase();
+    let mut names = tab_candidates(query);
+    if whole.contains("://") {
+        names.retain(|n| n.contains('.')); // a full address means that site, not any with its name
+    }
+    let host = |t: &TabInfo| {
+        let rest = t.url.split_once("://").map_or(t.url.as_str(), |u| u.1);
+        rest.split(['/', '?', '#']).next().unwrap_or_default().to_lowercase()
+    };
+    let exact = |t: &TabInfo| t.title.trim().to_lowercase() == whole;
+    let mut found: Vec<&TabInfo> = tabs.iter().filter(|t| exact(t)).collect();
+    for c in &names {
+        for all in [false, true] {
+            if found.is_empty() {
+                let has = |t: &&TabInfo| {
+                    let place = if all { t.url.to_lowercase() } else { host(t) };
+                    t.title.to_lowercase().contains(c) || place.contains(c)
+                };
+                found = tabs.iter().filter(has).collect();
+            }
+        }
+    }
+    if let Some(front) = found.iter().find(|t| t.active) {
+        return vec![front];
+    }
+    let mut one: Vec<&TabInfo> = vec![];
+    for t in found {
+        if !one.iter().any(|o| o.url == t.url && o.title == t.title) {
+            one.push(t);
+        }
+    }
+    one
+}
+
 /// A page script's refusal as a sentence.
 fn refusal(out: &Value, target: &str) -> AlfredError {
     let text = |key: &str| cut(out[key].as_str().unwrap_or_default(), 400);
@@ -206,6 +246,8 @@ struct Did {
     failed: bool,
     /// The page has not taken the Enter that a script sent: only a real key will do.
     enter: bool,
+    /// The field does not have what was typed.
+    wrong: bool,
 }
 impl Did {
     fn sentence(&self) -> String {
@@ -312,14 +354,38 @@ impl Page {
             say,
             failed: after["failed"] == true,
             enter: after["enter"] == true,
+            wrong: after["wrong"] == true,
         })
     }
-    /// Runs `found` on the first tab that matches `query` (see find_tab); its title, or None.
-    fn on_tab(&self, app: &str, query: &str, found: &str) -> Res<Option<String>> {
-        let names = tab_candidates(query);
-        let argv: Vec<&str> = names.iter().map(String::as_str).collect();
-        let out = self.tell(app, &find_tab(app, found), &argv, 15.0)?;
+    /// Runs `found` on this tab (see find_tab); its title, or None when it is gone.
+    fn on_tab(&self, app: &str, tab: &TabInfo, found: &str) -> Res<Option<String>> {
+        let url = if tab.url.is_empty() { NO_URL } else { &tab.url };
+        let at = format!("{url}{SEP}");
+        // a title may have changed since it was read, as in "(1) Inbox"
+        let out = self.tell(app, &find_tab(app, found), &[&format!("{at}{}", tab.title), &at], 15.0)?;
         Ok(out.strip_prefix("found").map(|name| name.trim_start().to_owned()))
+    }
+    /// The open tab that `query` means. No guess: browser_task would click and type in the wrong site or
+    /// account, and close_tab would close it.
+    fn find_open(&self, app: &str, query: &str) -> Res<TabInfo> {
+        let tabs = self.list_tabs(app)?;
+        if tabs.is_empty() {
+            bail!("No tab is open in {app}.");
+        }
+        let names =
+            |of: &[&TabInfo]| of.iter().map(|t| quoted(&cut(&t.title, 60))).collect::<Vec<_>>().join(", ");
+        match &matching(&tabs, query)[..] {
+            [] => bail!(
+                "No open tab in {app} matches {query}. The open tabs are: {}. For a menu or section inside the \
+                 page in front, use browser_task with tab=current.",
+                names(&tabs.iter().collect::<Vec<_>>())
+            ),
+            [one] => Ok((*one).clone()),
+            many => bail!(
+                "Several open tabs in {app} match {query}: {}. Say which one with a word that only its title has.",
+                names(many)
+            ),
+        }
     }
     /// Presses Cmd+W, or Cmd+Shift+W for the window, like a person. AppleScript's own `close` runs
     /// other code, which crashed Brave and lost the user's tabs. `url`: only when the front tab still
@@ -427,13 +493,13 @@ impl PageDriver for Page {
             return Ok("Closed the tab".into());
         }
         let bring = format!("{}\nreturn \"found \" & (URL of t) & (character id 31) & n", bring(app));
-        match self.on_tab(app, query, &bring)? {
+        match self.on_tab(app, &self.find_open(app, query)?, &bring)? {
             Some(found) => {
                 let (url, name) = found.split_once(SEP).unwrap_or((&found, ""));
                 self.close(app, Some(url), "command down")?;
                 Ok(format!("Closed the tab '{}'", cut(name, 60)))
             }
-            None => bail!("No open tab in {app} matches {query}."),
+            None => bail!("{GONE}"),
         }
     }
 
@@ -454,29 +520,22 @@ impl PageDriver for Page {
             let mut parts = line.splitn(3, SEP);
             let (active, url, title) = (parts.next()? == "true", parts.next()?, parts.next()?);
             // an empty Safari tab has no address
-            let url = if url == "missing value" { "" } else { url };
+            let url = if url == NO_URL { "" } else { url };
             Some(TabInfo { title: title.trim().into(), url: url.into(), active })
         });
         Ok(tabs.collect())
     }
 
     fn focus_tab(&self, app: &str, query: &str) -> Res<String> {
-        if let Some(name) = self.on_tab(app, query, &bring(app))? {
-            // a sleeping tab loads again when shown; without JavaScript there is nothing to wait for
-            let id = action_id();
-            let _ = self.act(app, &page_js::mark(150, false, "", id), id, "", 12.0);
-            return Ok(format!("Switched to the tab '{}'", cut(&name, 60)));
-        }
-        // no guess at a near match: browser_task would click and type in the wrong site or account
-        let open: Vec<String> = self.list_tabs(app)?.iter().map(|t| quoted(&cut(&t.title, 60))).collect();
-        if open.is_empty() {
-            bail!("No tab is open in {app}.");
-        }
-        bail!(
-            "No open tab in {app} matches {query}. The open tabs are: {}. For a menu or section inside the page \
-             in front, use browser_task with tab=current.",
-            open.join(", ")
-        )
+        self.show_tab(app, &self.find_open(app, query)?)
+    }
+
+    fn show_tab(&self, app: &str, tab: &TabInfo) -> Res<String> {
+        let name = self.on_tab(app, tab, &bring(app))?.ok_or_else(|| user!("{GONE}"))?;
+        // a sleeping tab loads again when shown; without JavaScript there is nothing to wait for
+        let id = action_id();
+        let _ = self.act(app, &page_js::mark(150, false, "", id), id, "", 12.0);
+        Ok(format!("Switched to the tab '{}'", cut(&name, 60)))
     }
 
     fn switch_tab(&self, app: &str, direction: &str) -> Res<String> {
@@ -552,6 +611,9 @@ impl PageDriver for Page {
             }
         })?;
         let said = did.sentence();
+        if did.wrong {
+            bail!("{said}. That is not what was to be put in: the field changed or refused it.");
+        }
         if !did.enter {
             return Ok(if submit { format!("{said}. Submitted with Enter") } else { said });
         }

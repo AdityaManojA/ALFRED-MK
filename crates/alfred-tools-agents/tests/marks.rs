@@ -6,7 +6,7 @@ use alfred_core::bus::{Event, EventKind};
 use alfred_core::marks::{Area, Bit, Mark, MarkOp, Spot};
 use alfred_core::testkit::TestBed;
 use alfred_core::{AlfredError, Value, json};
-use fakes::{FakeAx, FakePage};
+use fakes::{FakeAx, FakePage, proven};
 
 #[allow(dead_code)]
 mod fakes;
@@ -47,11 +47,11 @@ fn sent(bed: &TestBed) -> Vec<String> {
     bed.seen(EventKind::Marks).into_iter().map(line).collect()
 }
 fn app(bed: &TestBed, steps: &[Value]) -> String {
-    steps.iter().for_each(|s| bed.llm.reply(s.clone()));
+    steps.iter().for_each(|s| bed.llm.reply(proven(s)));
     bed.call("app_task", json!({"goal": "x", "app": "Notes"}))
 }
 fn web(bed: &TestBed, steps: &[Value]) -> String {
-    steps.iter().for_each(|s| bed.llm.reply(s.clone()));
+    steps.iter().for_each(|s| bed.llm.reply(proven(s)));
     bed.call("browser_task", json!({"goal": "x"}))
 }
 fn show(bed: &TestBed, args: Value) -> String {
@@ -125,8 +125,8 @@ fn with_the_setting_off_nothing_is_sent_looked_up_or_waited_for() {
     off(&bed);
     *ax.spots.lock() = vec![spot("Export")];
     *page.place.lock() = Some(spot("Sign in"));
-    let start = alfred_core::time::Clock::mono(&*bed.time);
     app(&bed, &[json!({"do": "press", "ref": 1}), json!({"do": "done"})]);
+    let start = alfred_core::time::Clock::mono(&*bed.time); // an app step waits for its window
     web(&bed, &[json!({"do": "click", "ref": 1}), json!({"do": "done"})]);
     assert!(show(&bed, json!({"action": "point", "target": "Export"})).contains("switched off"));
     assert!(show(&bed, json!({"action": "card", "title": "x"})).contains("switched off"));

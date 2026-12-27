@@ -1,5 +1,5 @@
 //! weather_report, air_quality.
-use alfred_core::geo::{best_place, split_city, whose};
+use alfred_core::geo::{Near, best_place, split_city, whose};
 use alfred_core::net::Req;
 use alfred_core::tool::{Args, Tool, ToolCtx, string};
 use alfred_core::{Registry, Res, bail};
@@ -9,15 +9,16 @@ pub fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "weather_report",
-            "The real weather now and today's forecast for a city: temperature, feels like, sky, \
-             high and low, chance of rain, wind. Use it for any weather question; never guess the \
-             weather.",
+            "The real weather now and the forecast for today or tomorrow in a city: temperature, feels \
+             like, sky, high and low, chance of rain, wind. Use it for any weather question; never \
+             guess the weather.",
             weather_report,
         )
         .param(
             "city",
             string("City with its country: 'Valencia, Spain'. The user's own city when none is named."),
         )
+        .param("day", string("today | tomorrow (default: today)"))
         .required(&["city"]),
     );
     reg.add(
@@ -55,26 +56,26 @@ fn meteo(ctx: &ToolCtx, host: &str, path: &str, params: &[(&str, String)]) -> Re
     Ok(data)
 }
 
-/// The city named, else the configured one, else the one in memory; and the zone for best_place.
-fn city(a: &Args, ctx: &ToolCtx) -> Res<(String, String)> {
+/// The city named, else the configured one, else the one in memory; and what best_place needs.
+fn city(a: &Args, ctx: &ToolCtx) -> Res<(String, Near)> {
     let named = a.str("city");
     let named = if HERE.contains(&named.to_lowercase().as_str()) { "" } else { &named };
     let memory = || ctx.services.memory.get()?.get("identity", "city");
     let saved = ["city", "default_city"].into_iter().map(|key| ctx.core.config.str(key));
     let saved = saved.into_iter().find(|c| !c.is_empty()).or_else(memory).unwrap_or_default();
-    let (city, zone) = whose(named, saved.trim());
+    let (city, near) = whose(named, saved.trim());
     if city.is_empty() {
         bail!("For which city?");
     }
-    Ok((city, zone))
+    Ok((city, near))
 }
 
 /// (coordinates for the forecast calls, "Name, Country")
-fn locate(ctx: &ToolCtx, (city, zone): &(String, String)) -> Res<([(&'static str, String); 3], String)> {
+fn locate(ctx: &ToolCtx, (city, near): &(String, Near)) -> Res<([(&'static str, String); 3], String)> {
     let (name, region) = split_city(city);
     let params = [("name", name.to_owned()), ("count", "10".to_owned())];
     let found = meteo(ctx, "geocoding-api", "search", &params)?;
-    let Some(hit) = best_place(&found, region, zone) else {
+    let Some(hit) = best_place(&found, region, near) else {
         bail!("I could not find '{city}'.");
     };
     let (Some(lat), Some(lon)) = (hit["latitude"].as_f64(), hit["longitude"].as_f64()) else {
@@ -123,7 +124,11 @@ fn sky(code: f64) -> Option<&'static str> {
 }
 
 fn weather_report(a: &Args, ctx: &ToolCtx) -> Res<String> {
+    let tomorrow = a.choice("day", &["today", "tomorrow"], "today")? == "tomorrow";
     let (at, place) = locate(ctx, &city(a, ctx)?)?;
+    if tomorrow {
+        return forecast(ctx, at, &place);
+    }
     let mut params = vec![
         ("forecast_days", "1".to_owned()),
         (
@@ -162,6 +167,31 @@ fn weather_report(a: &Args, ctx: &ToolCtx) -> Res<String> {
     }
     if let Some(humidity) = now["relative_humidity_2m"].as_f64() {
         text += &format!(", humidity {humidity:.0}%");
+    }
+    Ok(text + ".")
+}
+
+/// Tomorrow, by the clock of the place.
+fn forecast(ctx: &ToolCtx, at: [(&'static str, String); 3], place: &str) -> Res<String> {
+    let daily =
+        "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max";
+    let mut params = vec![("forecast_days", "2".to_owned()), ("daily", daily.into())];
+    params.extend(at);
+    let data = meteo(ctx, "api", "forecast", &params)?;
+    let day = |key: &str| data["daily"][key][1].as_f64();
+    let (Some(high), Some(low)) = (day("temperature_2m_max"), day("temperature_2m_min")) else {
+        bail!("The weather service has no forecast for that place just now.");
+    };
+    let mut text = format!("{place} tomorrow: ");
+    if let Some(word) = day("weather_code").and_then(sky) {
+        text += &format!("{word}, ");
+    }
+    text += &format!("high {high:.0}, low {low:.0} degrees Celsius");
+    if let Some(rain) = day("precipitation_probability_max") {
+        text += &format!(", {rain:.0}% chance of rain");
+    }
+    if let Some(wind) = day("wind_speed_10m_max") {
+        text += &format!(", wind up to {wind:.0} km/h");
     }
     Ok(text + ".")
 }
@@ -269,6 +299,30 @@ mod tests {
         assert_eq!(bed.call("weather_report", json!({"city": "Paris"})), out);
         assert_eq!(bed.net.sent.lock().len(), 2);
         assert_eq!(sent(&bed, "forecast", "latitude"), ["48.85"]);
+    }
+
+    #[test]
+    fn tomorrow_is_the_second_day() {
+        let bed = meteo_bed();
+        bed.net.on_json(
+            "api.open-meteo.com/v1/forecast",
+            json!({"daily": {"weather_code": [0, 63], "temperature_2m_max": [31.2, 24.6],
+                             "temperature_2m_min": [19.4, 17.0], "precipitation_probability_max": [20, 80],
+                             "wind_speed_10m_max": [9.0, 22.4]}}),
+        );
+        assert_eq!(
+            bed.call("weather_report", json!({"city": "Paris", "day": "Tomorrow"})),
+            "Paris, France tomorrow: rain, high 25, low 17 degrees Celsius, 80% chance of rain, wind up to 22 km/h."
+        );
+        assert_eq!(sent(&bed, "forecast", "forecast_days"), ["2"]);
+        assert!(
+            bed.call("weather_report", json!({"city": "Paris", "day": "friday"})).starts_with("Unknown day")
+        );
+        bed.net.on_json("api.open-meteo.com/v1/forecast", json!({"daily": {"temperature_2m_max": [31.2]}}));
+        assert!(
+            bed.call("weather_report", json!({"city": "Paris, Texas", "day": "tomorrow"}))
+                .contains("no forecast")
+        );
     }
 
     #[test]

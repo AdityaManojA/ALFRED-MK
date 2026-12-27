@@ -74,6 +74,28 @@ const cases = {
     await act(type, 'Next', 'er', false, true); eq($('#n').value, 'newer');
     await act(type, 'City', '', false, false); eq($('#q').value, '');
   },
+  async 'a field that did not take the text is told'() {
+    document.body.innerHTML = `<input id=d aria-label=Digits><input id=m aria-label=Money><input id=t type=tel aria-label=Phone><input aria-label=Short maxlength=3>
+      <input type=date aria-label=Day><input aria-label=Free value=old><input type=password aria-label=Pin><textarea aria-label=Text>one</textarea>
+      <select aria-label=Size><option>Small<option>Large</select><div contenteditable aria-label=Rich></div>`;
+    $('#d').onkeydown = e => { if (!/\d/.test(e.key)) e.preventDefault() };
+    $('#m').oninput = e => { e.target.value = '$1,200' };
+    $('#t').oninput = e => { if (!e.target.value.startsWith('+1 ')) e.target.value = '+1 ' + e.target.value };
+    const wrong = async (...a) => (await act(type, ...a)).wrong;
+    eq(await wrong('Digits', 'a1b2', false, false), true);
+    eq(await wrong('Digits', '12', false, false), false);
+    eq(await wrong('Money', '1200', false, false), false);
+    eq(await wrong('Phone', '555 0100', false, false), false);
+    eq(await wrong('Short', 'abcdef', false, false), true);
+    eq(await wrong('Day', '2026-12-31', false, false), false);
+    eq(await wrong('Free', 'new', false, false), false);
+    eq(await wrong('Free', 'er', false, true), false);
+    eq(await wrong('Free', '', false, false), false);
+    eq(await wrong('Free', '!?', false, false), false);
+    eq(await wrong('Text', ' two\nthree', false, true), false);
+    eq(await wrong('Size', 'Large', false, false), false);
+    eq(await wrong('Rich', 'Hello there', false, false), false);
+  },
   async 'the page may take a key itself, and a value it refuses is reported'() {
     document.body.innerHTML = '<input id=q aria-label=Digits><input type=date aria-label=Day>';
     $('#q').onkeydown = e => { if (!/\d/.test(e.key)) e.preventDefault() };

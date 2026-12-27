@@ -15,8 +15,10 @@ pub fn register(reg: &mut Registry) {
     open_app::register(reg);
 }
 
-/// Refuses while a confirmation is on screen: a sent click or key could press its Yes button.
+/// Before every click and key. Refuses while a confirmation is on screen, as one could press its Yes
+/// button, and while the user wants Alfred to look only.
 pub(crate) fn no_question_open(ctx: &ToolCtx) -> Res<()> {
+    ctx.may_act()?;
     if let Some(title) = ctx.gate.pending_title() {
         bail!("{}", confirm::busy(&title));
     }

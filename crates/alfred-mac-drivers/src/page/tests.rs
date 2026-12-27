@@ -261,21 +261,76 @@ fn spoken_tab_names() {
     assert_eq!(tab_candidates("x"), [""; 0]);
 }
 
+/// The browser has these tabs (address, title), the first one in front, and finds the one it is asked for.
+fn with_tabs(tabs: &[(&str, &str)]) -> (TestBed, Page) {
+    let (bed, page) = bed("found it");
+    let line = |(i, t): (usize, &(&str, &str))| format!("{}{SEP}{}{SEP}{}\n", i == 0, t.0, t.1);
+    bed.proc.on(&["osascript", "-", SEP], &tabs.iter().enumerate().map(line).collect::<String>());
+    (bed, page)
+}
+
 #[test]
-fn close_tab_matches_through_argv() {
-    let (bed, page) = bed("found https://youtube.com/\u{1f}YouTube - Home");
+fn close_tab_finds_its_tab_through_argv() {
+    let (bed, page) = with_tabs(&[("https://a.b/", "A"), ("https://you\"tube.com/", "YouTube - Home")]);
+    bed.proc.on(
+        &["osascript", "-", "https://you\"tube.com/\u{1f}YouTube - Home"],
+        "found https://youtube.com/\u{1f}YouTube - Home",
+    );
     let said = page.close_tab("Google Chrome", "you\"tube.com").unwrap();
     assert_eq!(said, "Closed the tab 'YouTube - Home'");
     let (argvs, search) =
-        (bed.proc.argvs(), String::from_utf8(bed.proc.ran.lock()[0].stdin.clone()).unwrap());
-    assert_eq!(argvs[0][..3], ["osascript", "-", "you\"tube.com"]);
-    assert!(!search.contains("you\"tube") && search.contains("title of t contains c"));
+        (bed.proc.argvs(), String::from_utf8(bed.proc.ran.lock()[1].stdin.clone()).unwrap());
+    assert_eq!(argvs[1][3], "https://you\"tube.com/\u{1f}"); // when the title has changed
+    assert!(!search.contains("you\"tube") && search.contains("starts with c"));
     // the key press goes only to the tab that was found, by its address
-    assert_eq!(argvs[1][2..], ["https://youtube.com/"]);
+    assert_eq!(argvs[2][2..], ["https://youtube.com/"]);
     assert!(script(&bed).contains("is not (item 1 of argv) then return \"moved\""));
-    bed.proc.on(OSA, "none");
-    assert_eq!(say(page.close_tab("Safari", "inbox")), "No open tab in Safari matches inbox.");
-    assert!(script(&bed).contains("name of t contains c"));
+    bed.proc.on(&["osascript", "-", "https://a.b/\u{1f}A"], "none");
+    assert_eq!(say(page.close_tab("Safari", "a.b")), "That tab is no longer open.");
+    assert!(script(&bed).contains("name of t"));
+}
+
+#[test]
+fn a_tab_is_never_guessed() {
+    let tab = |url: &str, title: &str, active| TabInfo { title: title.into(), url: url.into(), active };
+    let tabs = [
+        tab("https://docs.test/1", "Plan", false),
+        tab("https://docs.test/2", "Plan for May", false),
+        tab("https://mail.test/", "Inbox (2)", false),
+        tab("https://a.test/?next=mail", "A", false),
+        tab("https://same.test/", "Same", false),
+        tab("https://same.test/", "Same", false),
+    ];
+    let of = |tabs: &[TabInfo], q: &str| matching(tabs, q).iter().map(|t| t.url.clone()).collect::<Vec<_>>();
+    assert_eq!(of(&tabs, "plan"), ["https://docs.test/1"]); // its whole title
+    assert_eq!(of(&tabs, "docs"), ["https://docs.test/1", "https://docs.test/2"]);
+    assert_eq!(of(&tabs, "mail"), ["https://mail.test/"]); // a site before a word deep in an address
+    assert_eq!(of(&tabs, "https://docs.test/2"), ["https://docs.test/2"]);
+    assert_eq!(of(&tabs, "same"), ["https://same.test/"]);
+    let mut front = tabs.clone();
+    front[1].active = true;
+    assert_eq!(of(&front, "docs"), ["https://docs.test/2"]);
+
+    let (bed, page) = with_tabs(&[
+        ("https://a.b/", "A"),
+        ("https://m.test/1", "Mail Ann"),
+        ("https://m.test/2", "Mail Bob"),
+    ]);
+    for said in [say(page.focus_tab("Safari", "mail")), say(page.close_tab("Safari", "mail"))] {
+        assert_eq!(
+            said,
+            "Several open tabs in Safari match mail: 'Mail Ann', 'Mail Bob'. Say which one with a word that only its title has."
+        );
+    }
+    assert_eq!(bed.proc.argvs().len(), 2); // only looked
+}
+
+#[test]
+fn a_field_that_did_not_take_the_text_is_an_error() {
+    let after = json!({"say": "The field now has = \"12\"", "wrong": true});
+    let (_bed, page) = bed(&format!("{}\n{after}", json!({"go": 1, "say": "Typed in 'Digits'"})));
+    let said = say(page.type_text("Safari", "Digits", "a1b2", false, false));
+    assert!(said.contains("now has = \"12\". That is not what was to be put in"), "{said}");
 }
 
 #[test]
@@ -305,28 +360,26 @@ fn lists_the_tabs_of_every_window() {
 }
 
 #[test]
-fn focus_tab_matches_through_argv_and_names_the_open_tabs() {
-    let (bed, page) = bed("found My Bank");
-    let first = |bed: &TestBed| String::from_utf8(bed.proc.ran.lock()[0].stdin.clone()).unwrap();
-    assert_eq!(page.focus_tab("Brave Browser", HOSTILE).unwrap(), "Switched to the tab 'My Bank'");
-    assert_eq!(bed.proc.argvs()[0][2], HOSTILE.to_lowercase());
-    let s = first(&bed);
-    assert!(!s.contains("rm -rf") && s.contains("title of t contains c"));
+fn focus_tab_finds_its_tab_through_argv_and_names_the_open_tabs() {
+    let (bed, page) = with_tabs(&[("https://a.b/", "A"), ("https://bank.test/", HOSTILE)]);
+    let search = |bed: &TestBed| String::from_utf8(bed.proc.ran.lock()[1].stdin.clone()).unwrap();
+    assert_eq!(page.focus_tab("Brave Browser", HOSTILE).unwrap(), "Switched to the tab 'it'");
+    assert_eq!(bed.proc.argvs()[1][2], format!("https://bank.test/{SEP}{HOSTILE}"));
+    let s = search(&bed);
+    assert!(!s.contains("rm -rf") && s.contains("starts with c"));
     // by id: un-minimising reorders the windows, and a window held by number is then another one
     assert!(s.contains("repeat with w in (get windows)") && s.contains("if minimized of w then"));
     let at = |part: &str| s.find(part).unwrap();
     assert!(at("set active tab index of w to i") < at("set index of w to 1"));
     assert!(at("set index of w to 1") < at("activate") && at("activate") < at("return \"found \""));
 
-    let (bed, page) = self::bed("found Inbox");
+    let (bed, page) = with_tabs(&[("https://m.test/", "Inbox")]);
     page.focus_tab("Safari", "inbox").unwrap();
-    assert!(first(&bed).contains("set current tab of w to t"));
-    assert!(!first(&bed).contains("make new"));
+    assert!(search(&bed).contains("set current tab of w to t"));
+    assert!(!search(&bed).contains("make new"));
 
-    // "none" to the search; read as a list it holds no tab
-    let (bed, page) = self::bed("none");
+    let (bed, page) = self::bed("");
     assert_eq!(say(page.focus_tab("Safari", "mail")), "No tab is open in Safari.");
-    assert_eq!(bed.proc.argvs().len(), 2);
     bed.proc.on(OSA, "true\u{1f}https://bank.test/\u{1f}My Bank\nfalse\u{1f}https://a.b/\u{1f}A");
     assert_eq!(
         say(page.focus_tab("Safari", "mail")),

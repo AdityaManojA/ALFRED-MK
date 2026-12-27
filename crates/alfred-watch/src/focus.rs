@@ -23,6 +23,19 @@ const NAG_MIN_S: f64 = 10.0;
 const NAG_MAX_S: f64 = 120.0;
 /// Timers stand still while the machine sleeps.
 const RECHECK_S: f64 = 300.0;
+/// A page changes without a word from macOS, so while a browser is in front its title is read this often.
+const LOOK_S: f64 = 10.0;
+const BROWSERS: [&str; 9] = [
+    "safari",
+    "google chrome",
+    "brave browser",
+    "microsoft edge",
+    "firefox",
+    "arc",
+    "opera",
+    "opera gx",
+    "vivaldi",
+];
 const IDLE: &str = "No focus session is running.";
 const STATE: &str = "focus_state";
 
@@ -33,6 +46,28 @@ fn tab_of(title: &str) -> String {
     let title = title.trim();
     let last = SEP.as_ref().and_then(|r| r.split(title).last());
     last.unwrap_or(title).to_lowercase()
+}
+
+/// The site of the user's list that a browser window shows, by its title: "(3) Video - YouTube". Its first part
+/// must be the name; a later one may go on, as in "Ann • Instagram photos".
+/// shortcut: a page that does not name its site in the title is missed, read the address if that turns up
+fn distraction(title: &str, sites: &str) -> Option<String> {
+    static SEP: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\s+[-|·•—–:/]\s+").ok());
+    static COUNT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\(\d+\+?\)\s*").ok());
+    static ENDS: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"^(https?://)?(www\.)?|\.(com|org|net|tv|io|co|in)(/.*)?$").ok());
+    let title = title.trim().to_lowercase();
+    let title = COUNT.as_ref()?.replace(&title, "");
+    let parts: Vec<&str> = SEP.as_ref()?.split(&title).collect();
+    sites.split(',').map(str::trim).find_map(|site| {
+        let name = ENDS.as_ref()?.replace_all(&site.to_lowercase(), "").into_owned();
+        let on = |(i, part): (usize, &&str)| {
+            *part == name
+                || i > 0 && name.len() > 1 && part.starts_with(&format!("{name} "))
+                || name == "reddit" && part.starts_with("r/")
+        };
+        (!name.is_empty() && parts.iter().enumerate().any(on)).then(|| site.to_owned())
+    })
 }
 
 fn is_self(app: &str) -> bool {
@@ -66,6 +101,8 @@ struct Session {
     last_nudge: f64,
     snooze_until: f64,
     excused: bool,
+    /// When to read the title of the browser in front again; infinite when none is.
+    look_at: f64,
 }
 
 impl Session {
@@ -184,7 +221,7 @@ impl FocusSessions {
             let inner = self.inner.lock();
             match &inner.session {
                 Some(s) if inner.running && s.paused_left.is_none() => {
-                    Some(s.ends_at.min(inner.nudge_due(s)))
+                    Some(s.ends_at.min(inner.nudge_due(s)).min(s.look_at))
                 }
                 _ => None,
             }
@@ -212,6 +249,11 @@ impl FocusSessions {
             let nudge = self.inner.lock().nudge_due(&s);
             if now >= s.ends_at {
                 self.finish(s, now);
+            } else if now >= s.look_at {
+                let (app, title) = self.platform.frontmost();
+                self.look_later(&mut s, &app, now); // also when nothing is known to be in front
+                self.put(&s);
+                self.on_front(&app, &title);
             } else if now >= nudge {
                 self.nudge(&mut s, now);
             }
@@ -293,6 +335,7 @@ impl FocusSessions {
             last_nudge: -1e9,
             snooze_until: 0.0,
             excused: false,
+            look_at: f64::INFINITY,
         }
     }
 
@@ -389,6 +432,14 @@ impl FocusSessions {
         );
     }
 
+    /// A tab that the user locked on is watched for what it is, not for what it says.
+    fn look_later(&self, s: &mut Session, app: &str, now: f64) {
+        let watch = BROWSERS.contains(&app.to_lowercase().as_str())
+            && !s.lock_tab
+            && !self.core.config.str("distracting_sites").is_empty();
+        s.look_at = if watch { now + LOOK_S } else { f64::INFINITY };
+    }
+
     /// An unknown app and Alfred's own window count as on target.
     fn on_front(&self, app: &str, title: &str) {
         let _op = self.op.lock();
@@ -397,6 +448,12 @@ impl FocusSessions {
         if app.is_empty() {
             return;
         }
+        self.look_later(&mut s, app, now);
+        let site = if s.look_at.is_finite() {
+            distraction(title, &self.core.config.str("distracting_sites"))
+        } else {
+            None
+        };
         let mut locked = false;
         let on = if is_self(app) {
             true
@@ -407,7 +464,9 @@ impl FocusSessions {
             locked = true;
             true
         } else {
-            app.to_lowercase() == s.app.to_lowercase() && (s.tab.is_empty() || tab_of(title) == s.tab)
+            site.is_none()
+                && app.to_lowercase() == s.app.to_lowercase()
+                && (s.tab.is_empty() || tab_of(title) == s.tab)
         };
         if on {
             s.end_drift(now);
@@ -417,7 +476,7 @@ impl FocusSessions {
                 self.say(format!("Focus is locked on {app}."), "focus_lock", 60.0);
             }
         } else {
-            s.away_in = app.to_owned();
+            s.away_in = site.unwrap_or_else(|| app.to_owned());
             if !s.drifting {
                 (s.drifting, s.drift_since) = (true, now);
                 s.drifts += 1;
@@ -451,6 +510,8 @@ impl FocusSessions {
         let (app, title) = self.platform.frontmost();
         if !app.is_empty() && !is_self(&app) {
             s.tab = if lock_tab { tab_of(&title) } else { String::new() };
+            let now = self.now();
+            self.look_later(&mut s, &app, now);
             s.app = app;
         }
         self.put(&s);

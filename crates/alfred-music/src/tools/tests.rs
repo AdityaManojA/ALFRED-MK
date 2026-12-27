@@ -51,7 +51,7 @@ fn player(bed: &TestBed) -> Arc<Mutex<Vec<MusicCmd>>> {
 }
 
 #[test]
-fn playback_actions_succeed_silently() {
+fn playback_actions_are_told_in_a_short_line() {
     let bed = tools();
     let cases: [(Value, &str); 12] = [
         (json!({"query": "derezzed"}), "Playing Derezzed by Daft Punk on Spotify."),
@@ -75,7 +75,7 @@ fn playback_actions_succeed_silently() {
     ];
     for (args, text) in cases {
         let out = bed.run("spotify_control", args);
-        assert_eq!((out.text.as_str(), out.silent, out.quiet_s), (text, true, 15.0));
+        assert_eq!((out.text.as_str(), out.silent, out.quiet_s), (text, false, 15.0));
     }
 }
 
@@ -87,7 +87,8 @@ fn another_song_than_the_one_asked_for_is_told() {
     let want =
         "Asked for theme song from Obsession; the closest was Derezzed by Daft Punk, which is playing now.";
     assert_eq!((out.text.as_str(), out.silent, out.quiet_s), (want, false, 15.0));
-    assert!(play("the song Derezzed by DAFT punk").silent && !play("Derezzed remix").silent);
+    assert!(!play("the song Derezzed by DAFT punk").text.starts_with("Asked for"));
+    assert!(play("Derezzed remix").text.starts_with("Asked for"));
     for (found, asked) in [
         ("Don't Stop Me Now by Queen", "dont stop me now"),
         ("Halo by Beyoncé", "Halo Beyonce"),

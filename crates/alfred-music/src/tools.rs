@@ -61,8 +61,9 @@ fn action(args: &Args, default: &str) -> String {
     raw.to_lowercase().replace([' ', '-'], "_")
 }
 
+/// He says it in a short line; what the app itself has to say waits.
 fn quiet(text: impl Into<String>) -> ToolResult {
-    ToolResult { text: text.into(), silent: true, quiet_s: QUIET_S, ..ToolResult::default() }
+    ToolResult { text: text.into(), quiet_s: QUIET_S, ..ToolResult::default() }
 }
 
 fn title(row: &Row) -> String {
@@ -178,9 +179,7 @@ fn spotify_control(args: &Args, ctx: &ToolCtx) -> Res<ToolResult> {
             if found.is_empty() {
                 quiet("Playing on Spotify.")
             } else if uri.is_empty() && !holds(&found, &query) {
-                // he must be able to say so: not silent
-                let text = format!("Asked for {query}; the closest was {found}, which is playing now.");
-                ToolResult { silent: false, ..quiet(text) }
+                quiet(format!("Asked for {query}; the closest was {found}, which is playing now."))
             } else {
                 quiet(format!("Playing {found} on Spotify."))
             }

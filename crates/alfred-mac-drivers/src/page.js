@@ -630,7 +630,9 @@ const type = (t, v, submit, add, id) => {
     if (secret(into) && into !== e) return;
     A.act.field = into;
     if (active() !== into) into.focus({ preventScroll: true });
+    const had = add ? held(into) : '';
     insert(into, v, add);
+    if (!submit) A.act.want = had + v; // what is sent off may leave the field
     if (submit || !suggests(into)) fire(into, Event, 'change', { cancelable: false });
     if (!submit) return;
     const n = active() || into, f = into.form, free = key(n, 'keydown', 'Enter') && key(n, 'keypress', 'Enter');
@@ -648,7 +650,7 @@ const choose = (e, v, id) => {
   const os = [...e.options], l = low(v), o = os.find(o => low(o.text) === l) || os.find(o => o.value.toLowerCase() === l) || (os.filter(o => l && low(o.text).includes(l)).length === 1 ? os.find(o => low(o.text).includes(l)) : null);
   if (!o) return { err: 'nooption', say: os.slice(0, 40).map(o => cut(o.text, 40)).join(', ') };
   if (o.disabled) return { err: 'disabled', say: o.text };
-  begin(id, 250, e); A.act.field = e;
+  begin(id, 250, e); A.act.field = e; if (!e.multiple) A.act.want = o.text;
   return later("Chose '" + cut(o.text, 60) + "' in " + quoted(e), () => {
     e.scrollIntoView({ block: 'nearest', behavior: 'instant' }); e.focus({ preventScroll: true });
     if (e.multiple) o.selected = true; else e.selectedIndex = o.index;
@@ -724,6 +726,18 @@ const check = id => {
   }
   return send(difference(a, facts()));
 };
+const held = e => e.localName === 'select' ? [...e.selectedOptions].map(o => o.text).join() : e.isContentEditable ? text(e) : e.value;
+/// The field does not have what was put in: it refused it, cut it off or changed it. A field may add to it and set
+/// its own punctuation ("1,200"); a box for one digit of a code passes the rest on.
+const wrong = (f, want) => {
+  if (want === undefined || secret(f) || f.maxLength === 1) return false;
+  const has = held(f), bare = s => low(s).replace(/[^\p{L}\p{N}]/gu, '');
+  if (/^(date|time|month|week|datetime-local|range|color)$/.test(f.type)) return !!want && !has;
+  if (!want) return !!has.trim();
+  if (!bare(want)) return !low(has).includes(low(want));
+  // a phone field puts the country in front
+  return f.type === 'tel' ? !bare(has).includes(bare(want)) : !bare(has).startsWith(bare(want));
+};
 const difference = (a, is) => {
   const was = a.was, out = [], minus = (x, y) => { const n = new Map(); y.forEach(l => n.set(l, (n.get(l) || 0) + 1)); return x.filter(l => { const k = n.get(l) || 0; if (k) n.set(l, k - 1); return !k }) };
   if (is.url !== was.url) out.push('The address is now ' + is.url);
@@ -740,5 +754,5 @@ const difference = (a, is) => {
   if (a.fault) out.push('The page made an error: ' + cut(a.fault, 100));
   const same = !out.length || f && out.length === 1;
   if (!out.length && !a.quiet) out.push(A.leaving ? 'No new page opened; it may be a download' : 'Nothing on the page changed');
-  return { say: out.join('. '), same, enter: !!(a.enter && same) };
+  return { say: out.join('. '), same, enter: !!(a.enter && same), wrong: !!f && wrong(f, a.want) };
 };

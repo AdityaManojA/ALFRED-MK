@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use alfred_core::geo::{best_place, split_city, whose};
+use alfred_core::geo::{Near, best_place, split_city, whose};
 use alfred_core::net::Req;
 use alfred_core::store::JsonExt;
 use alfred_core::text::{commas, parse_date};
@@ -161,8 +161,8 @@ fn greeting(ctx: &ToolCtx, now: NaiveDateTime) -> String {
     format!("{part}{name}. It is {}", day_name(now.date()))
 }
 
-/// The city, and the zone for best_place.
-fn city(args: &Args, ctx: &ToolCtx) -> (String, String) {
+/// The city, and what best_place needs.
+fn city(args: &Args, ctx: &ToolCtx) -> (String, Near) {
     let memory = || {
         let m = ctx.services.memory.get()?;
         m.get("identity", "city").filter(|c| !c.is_empty()).or_else(|| m.get("identity", "location"))
@@ -172,7 +172,7 @@ fn city(args: &Args, ctx: &ToolCtx) -> (String, String) {
     whose(&args.str("city"), saved.trim())
 }
 
-fn weather(ctx: &ToolCtx, city: &str, zone: &str) -> Res<String> {
+fn weather(ctx: &ToolCtx, city: &str, near: &Near) -> Res<String> {
     let key = format!("brief_weather:city={}", city.to_lowercase());
     if let Some(Value::String(hit)) = ctx.core.cache.get(&key) {
         return Ok(hit);
@@ -181,7 +181,7 @@ fn weather(ctx: &ToolCtx, city: &str, zone: &str) -> Res<String> {
     let req =
         Req::get("https://geocoding-api.open-meteo.com/v1/search").query("name", name).query("count", 10);
     let found = ctx.core.net.json(&req.timeout(4.0))?;
-    let Some(place) = best_place(&found, region, zone) else { return Ok(String::new()) };
+    let Some(place) = best_place(&found, region, near) else { return Ok(String::new()) };
     let req = Req::get("https://api.open-meteo.com/v1/forecast")
         .query("latitude", &place["latitude"])
         .query("longitude", &place["longitude"])
@@ -323,14 +323,14 @@ fn gather(jobs: Vec<Section>, workers: &dyn Workers, bound_s: f64) -> Vec<String
 fn daily_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let now = ctx.core.clock.now();
     let today = now.date();
-    let (city, zone) = if args.bool("include_weather", true) { city(args, ctx) } else { Default::default() };
+    let (city, near) = if args.bool("include_weather", true) { city(args, ctx) } else { Default::default() };
     let mut jobs: Vec<Section> = vec![];
     let mut add = |name, job: Read| {
         let ctx = ctx.clone();
         jobs.push((name, Box::new(move || job(&ctx))));
     };
     if !city.is_empty() {
-        add("weather", Box::new(move |c| weather(c, &city, &zone)));
+        add("weather", Box::new(move |c| weather(c, &city, &near)));
     }
     if args.bool("include_email", true) {
         add("mail", Box::new(mail));

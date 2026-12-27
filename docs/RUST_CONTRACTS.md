@@ -1989,6 +1989,8 @@ pub enum Then {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolResult {
     pub text: String,
+    /// The tool did not do it, and `text` says why. The model gets it as an error, not as a result.
+    pub failed: bool,
     /// The reply goes with SILENT scheduling; the model stays quiet.
     pub silent: bool,
     /// Hold app prompts back this long afterwards (music just started).
@@ -2051,6 +2053,8 @@ impl ToolCtx {
     pub fn toast(&self, text: &str, level: Level) {
         self.core.bus.toast(text, level);
     }
+    /// Refuses while the user has "Look only" on. Before every click, key and typed text.
+    pub fn may_act(&self) -> Res<()> { /* see the source */ }
     /// Parks a destructive action behind the on-screen Yes/No. Return this unchanged.
     pub fn confirm(
         &self,
@@ -2859,6 +2863,8 @@ pub trait PageDriver: Send + Sync {
     /// Brings forward the open tab whose title or address contains `query`. The error names the
     /// open tabs.
     fn focus_tab(&self, app: &str, query: &str) -> Res<String>;
+    /// Brings forward exactly this one of `list_tabs`.
+    fn show_tab(&self, app: &str, tab: &TabInfo) -> Res<String> { /* default: unsupported */ }
     fn reopen_tab(&self, app: &str) -> Res<String>;
     fn close_window(&self, app: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<PageSnap>;
@@ -2913,6 +2919,8 @@ pub trait AxDriver: Send + Sync {
     fn open_app(&self, name: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<AxSnap>;
     fn press(&self, n: usize) -> Res<String>;
+    /// The number of the only control of the last snapshot that carries `words`.
+    fn named(&self, words: &str) -> Res<usize> { /* default: unsupported */ }
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String>;
     fn key(&self, combo: &str) -> Res<String>;
     /// path "File > New Window"
@@ -3075,7 +3083,7 @@ pub enum ClientMsg {
     /// Earlier turns, {"role", "parts"} in Gemini's own form, that the model does not answer.
     History(Vec<Value>),
     Image { jpeg: Vec<u8>, note: String },
-    ToolResponse { id: String, name: String, text: String, scheduling: Option<&'static str> },
+    ToolResponse { id: String, name: String, text: String, failed: bool, scheduling: Option<&'static str> },
     Close,
 }
 

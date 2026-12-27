@@ -39,6 +39,11 @@ fn quote_plus(text: &str) -> String {
         .collect()
 }
 
+/// The results page of a search engine.
+pub(crate) fn is_search(url: &str) -> bool {
+    ENGINES.iter().any(|e| url.starts_with(e.1))
+}
+
 /// A full web address: a bare word becomes https://word.com, several words a search.
 pub(crate) fn web_url(raw: &str) -> Res<String> {
     let mut url = raw.trim().to_owned();
@@ -139,6 +144,9 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok("Browser screenshots are not available. A screenshot of the screen is.".into());
     }
 
+    if matches!(action.as_str(), "click" | "type" | "fill_form" | "press") {
+        ctx.may_act()?;
+    }
     let Some(page) = ctx.platform.page() else { return Ok(MAC_ONLY.into()) };
     let app = pick(page.as_ref(), ctx, named)?;
     let target = first(args, &["selector", "text", "description"]);

@@ -93,7 +93,7 @@ fn drift_nudges_come_from_the_callback_with_a_cooldown() {
     f.begin(25, "", false);
     bed.platform.switch_to("Safari", "Cat videos - YouTube");
     let first = bed.session.said.lock()[0].clone();
-    assert_eq!(first.text, "You have drifted to Safari. 25 minutes of focus remain.");
+    assert_eq!(first.text, "You have drifted to youtube. 25 minutes of focus remain.");
     assert_eq!(first.key, "focus_nudge");
     bed.platform.switch_to("Slack", "");
     assert_eq!(bed.session.said.lock().len(), 1);
@@ -121,6 +121,43 @@ fn drift_nudges_come_from_the_callback_with_a_cooldown() {
     let l = ledger(&bed);
     assert_eq!((l.n("clean_streak"), l.n("total_drift_count")), (0.0, 2.0));
     assert!(l.n("total_on_target_seconds") > 0.0 && l.n("total_on_target_seconds") < 1500.0);
+}
+
+#[test]
+fn a_distracting_site_is_drift_also_in_the_browser_one_works_in() {
+    let (bed, f) = rig();
+    let front = |title: &str| *bed.platform.front.lock() = ("Safari".into(), title.into());
+    front("Report draft - Google Docs");
+    f.begin(25, "", false);
+    bed.time.advance(LOOK_S + 1.0);
+    assert!(!f.session().unwrap().drifting);
+    front("(3) Cat videos - YouTube"); // another tab: macOS says nothing
+    bed.time.advance(LOOK_S + 1.0);
+    assert!(last(&bed).starts_with("You have drifted to youtube."), "{}", last(&bed));
+    front("Report draft - Google Docs");
+    bed.time.advance(LOOK_S + 1.0);
+    assert!(!f.session().unwrap().drifting);
+    bed.core.config.set("distracting_sites", "".into()).unwrap();
+    front("Cat videos - YouTube");
+    bed.time.advance(60.0);
+    assert_eq!(f.session().unwrap().drifts, 1);
+}
+
+#[test]
+fn only_the_site_itself_is_distracting() {
+    let sites = "youtube.com, https://www.Netflix.com/browse, x, reddit, ";
+    for (title, site) in [
+        ("Cat videos - YouTube", Some("youtube.com")),
+        ("Netflix", Some("https://www.Netflix.com/browse")),
+        ("(12) Home / X", Some("x")),
+        ("Odd question : r/askhistorians", Some("reddit")),
+        ("How to embed YouTube videos - MDN", None),
+        ("Mac OS X - Wikipedia", None),
+        ("Films - X Factor", None),
+        ("", None),
+    ] {
+        assert_eq!(distraction(title, sites).as_deref(), site, "{title}");
+    }
 }
 
 #[test]

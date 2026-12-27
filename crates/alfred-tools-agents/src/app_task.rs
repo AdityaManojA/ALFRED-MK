@@ -1,10 +1,11 @@
 //! app_task.
 use alfred_core::marks::Pointing;
-use alfred_core::platform::AxDriver;
+use alfred_core::platform::{AxDriver, AxSnap};
+use alfred_core::text::elide;
 use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
-use crate::browser_task::{Brief, Job, TIMEOUT_S, needed, run_loop, text_of};
+use crate::browser_task::{Brief, Job, NO_CHANGE, TIMEOUT_S, needed, run_loop, text_of};
 use crate::show::{key_words, no_question, ring_on};
 
 const SHELLS: [&str; 11] = [
@@ -20,7 +21,8 @@ const SHELLS: [&str; 11] = [
     "automator",
     "shortcuts",
 ];
-const APP_STEPS: &str = r#"{"do":"press","ref":12}        press or click element 12
+const APP_STEPS: &str = r#"{"do":"press","ref":12}        press or click element 12; "text":"Save" instead of ref does it by
+                               the words on it, when only one control has them
 {"do":"type","ref":7,"text":"...","submit":false}   put text in field 7; submit presses Return.
                                A text area that has text gets it at the cursor, which may be
                                at the start: move there first (cmd+down is the end). To
@@ -30,19 +32,82 @@ const APP_STEPS: &str = r#"{"do":"press","ref":12}        press or click element
 {"do":"menu","path":"File > New Note"}   choose a menu-bar item; often quicker than buttons
 {"do":"open","app":"Finder"}   switch to (or start) another app"#;
 
+/// How long a window may take to come to rest after a step, and how long one that does not react is watched.
+const REST_S: f64 = 3.0;
+const REACT_S: f64 = 1.0;
+const LOOK_S: f64 = 0.3;
+
 struct App<'a> {
     ctx: &'a ToolCtx,
     ax: &'a dyn AxDriver,
     app: String,
     point: Pointing<'a>,
+    /// The window as it was seen last.
+    seen: Option<AxSnap>,
+    /// `seen` was read after the last step: the next look needs no other one.
+    fresh: bool,
 }
+/// What is in the window now and was not before, and the other way round.
+fn difference(was: &AxSnap, is: &AxSnap) -> String {
+    // without its number, which changes with everything before it
+    let bare = |s: &AxSnap| -> Vec<String> {
+        s.elements.iter().map(|e| e.split_once("] ").map_or(e.as_str(), |p| p.1).to_owned()).collect()
+    };
+    let minus = |from: &[String], mut gone: Vec<String>| -> String {
+        let mut left = vec![];
+        for line in from {
+            match gone.iter().position(|g| g == line) {
+                Some(at) => drop(gone.swap_remove(at)),
+                None => left.push(line.as_str()),
+            }
+        }
+        elide(&left.join(" / "), 300)
+    };
+    let (old, new) = (bare(was), bare(is));
+    let parts = [
+        ("The window is now", if was.window == is.window { String::new() } else { is.window.clone() }),
+        ("New in it", minus(&new, old.clone())),
+        ("No longer there", minus(&old, new.clone())),
+    ];
+    let said: Vec<String> =
+        parts.into_iter().filter(|p| !p.1.is_empty()).map(|(what, text)| format!("{what}: {text}")).collect();
+    if said.is_empty() { NO_CHANGE.into() } else { said.join(". ") }
+}
+
 impl App<'_> {
+    /// Waits until the window rests after a step, and says what the step changed.
+    fn settled(&mut self) -> String {
+        let Some(before) = self.seen.take() else { return String::new() };
+        let clock = &self.ctx.core.clock;
+        let start = clock.mono();
+        let mut last: Option<AxSnap> = None;
+        loop {
+            if self.ctx.wait(LOOK_S) {
+                return String::new();
+            }
+            let Ok(now) = self.ax.snapshot(&self.app) else { return String::new() }; // it may have quit
+            let (took, still) = (clock.mono() - start, last.as_ref() == Some(&now));
+            if took >= REST_S || still && (now != before || took >= REACT_S) {
+                let said = difference(&before, &now);
+                (self.seen, self.fresh) = (Some(now), true);
+                return said;
+            }
+            last = Some(now);
+        }
+    }
+    /// The element a step means, by its number or by its words.
+    fn element(&self, step: &Value) -> Res<usize> {
+        match needed(step, "text") {
+            Ok(words) if step.get("ref").is_none_or(Value::is_null) => self.ax.named(&words),
+            _ => number(step),
+        }
+    }
     /// A sent click or key could press Yes. Asked at every step: a question can open mid-job.
     fn no_question(&self) -> Res<()> {
         no_question(self.ctx)
     }
     /// Shows what the step will do and where, before it is done.
-    fn announce(&self, verb: &str, step: &Value) -> Res<()> {
+    fn announce(&self, verb: &str, step: &Value, element: usize) -> Res<()> {
         if !self.point.on() {
             return Ok(());
         }
@@ -50,7 +115,7 @@ impl App<'_> {
         let words = match verb {
             "press" | "type" => {
                 let doing = if verb == "press" { "Pressing" } else { "Typing in" };
-                match self.ax.spot(number(step)?) {
+                match self.ax.spot(element) {
                     Some(spot) => {
                         mark = ring_on(self.ctx, &self.app, &spot, false);
                         format!("{doing} {}", spot.name)
@@ -94,12 +159,18 @@ fn number(step: &Value) -> Res<usize> {
 
 impl Job for App<'_> {
     fn observe(&mut self) -> Res<String> {
-        let s = self.ax.snapshot(&self.app)?;
+        let s = match self.seen.take().filter(|_| self.fresh) {
+            Some(s) => s,
+            None => self.ax.snapshot(&self.app)?,
+        };
+        self.fresh = false;
         let elements = if s.elements.is_empty() { "(none)".into() } else { s.elements.join("\n") };
-        Ok(format!(
+        let out = format!(
             "Front window of {}: {}\nElements in it (number, role, \"label | value\"):\n{elements}",
             self.app, s.window
-        ))
+        );
+        self.seen = Some(s);
+        Ok(out)
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
@@ -107,12 +178,20 @@ impl Job for App<'_> {
         if verb == "open" {
             refuse_shell(needed(step, "app")?.trim(), &self.app)?;
         }
-        self.announce(verb, step)?;
-        match verb {
-            "press" => self.ax.press(number(step)?),
+        if matches!(verb, "press" | "type" | "key" | "menu") {
+            self.ctx.may_act()?;
+        }
+        let element = match verb {
+            "press" => self.element(step)?,
+            "type" => number(step)?,
+            _ => 0,
+        };
+        self.announce(verb, step, element)?;
+        let did = match verb {
+            "press" => self.ax.press(element),
             "type" => {
                 let submit = step.get("submit").is_some_and(|v| v == true || v == "true");
-                self.ax.set_text(number(step)?, &text_of(step, "text", ""), submit)
+                self.ax.set_text(element, &text_of(step, "text", ""), submit)
             }
             "key" => {
                 self.ax.open_app(&self.app)?; // keys go to the front app: make sure it is this one
@@ -124,10 +203,13 @@ impl Job for App<'_> {
                 let opened = self.ax.open_app(&want)?;
                 refuse_shell(&opened, &self.app)?; // a loose name can still resolve to one
                 self.app = opened;
+                self.seen = None; // another window: nothing to compare with
                 Ok(format!("now in {}", self.app))
             }
             _ => bail!("unknown step '{verb}'"),
-        }
+        }?;
+        let changed = self.settled();
+        Ok(if changed.is_empty() { did } else { format!("{did}. {changed}") })
     }
 }
 
@@ -136,7 +218,7 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok("Multi-step app tasks work on the Mac only so far.".into());
     };
     if !ax.trusted() {
-        return Ok(ax.permission_hint().into());
+        return Err(AlfredError::needs_user(ax.permission_hint()));
     }
     let app = ax.open_app(&args.str("app"))?; // reuses and brings forward a running app
     let goal = args.str("goal");
@@ -147,7 +229,8 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         steps: APP_STEPS,
         rules: "",
     };
-    run_loop(ctx, &brief, &mut App { ctx, ax: ax.as_ref(), app, point: Pointing::new(ctx) }, vec![])
+    let mut job = App { ctx, ax: ax.as_ref(), app, point: Pointing::new(ctx), seen: None, fresh: false };
+    run_loop(ctx, &brief, &mut job, vec![])
 }
 
 pub(crate) fn register(reg: &mut Registry) {

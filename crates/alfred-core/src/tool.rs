@@ -133,6 +133,8 @@ pub enum Then {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolResult {
     pub text: String,
+    /// The tool did not do it, and `text` says why. The model gets it as an error, not as a result.
+    pub failed: bool,
     /// The reply goes with SILENT scheduling; the model stays quiet.
     pub silent: bool,
     /// Hold app prompts back this long afterwards (music just started).
@@ -152,6 +154,11 @@ impl From<String> for ToolResult {
 impl From<&str> for ToolResult {
     fn from(text: &str) -> Self {
         text.to_owned().into()
+    }
+}
+impl ToolResult {
+    pub fn failure(text: impl Into<String>) -> Self {
+        Self { text: text.into(), failed: true, ..Self::default() }
     }
 }
 pub type ToolOut = Res<ToolResult>;
@@ -205,6 +212,13 @@ impl ToolCtx {
     }
     pub fn toast(&self, text: &str, level: Level) {
         self.core.bus.toast(text, level);
+    }
+    /// Refuses while the user has "Look only" on. Before every click, key and typed text.
+    pub fn may_act(&self) -> Res<()> {
+        if self.core.config.flag("look_only") {
+            bail!("Look only is on in Settings, so I do not click or type anything.");
+        }
+        Ok(())
     }
     /// Parks a destructive action behind the on-screen Yes/No. Return this unchanged.
     pub fn confirm(
@@ -413,25 +427,27 @@ impl Registry {
     }
     /// Runs one tool. Never fails and never panics. No loop guard here: that is the Dispatcher.
     pub fn call(&self, name: &str, args: Value, ctx: &ToolCtx, cap: usize) -> ToolResult {
-        let Some(tool) = self.tools.get(name) else { return format!("Unknown tool: {name}").into() };
+        let Some(tool) = self.tools.get(name) else {
+            return ToolResult::failure(format!("Unknown tool: {name}"));
+        };
         if !tool.runs_here() {
-            return format!("{name} is not available on this system.").into();
+            return ToolResult::failure(format!("{name} is not available on this system."));
         }
         let args = Args::from_value(args);
         let missing: Vec<&str> =
             tool.required.iter().copied().filter(|k| args.0.get(*k).is_none_or(|v| v == "")).collect();
         if !missing.is_empty() {
-            return format!("Missing: {}.", missing.join(", ")).into();
+            return ToolResult::failure(format!("Missing: {}.", missing.join(", ")));
         }
         let mut out = match catch_unwind(AssertUnwindSafe(|| (tool.f)(&args, ctx))) {
             Ok(Ok(r)) => r,
             Ok(Err(AlfredError { kind: ErrorKind::Internal, say })) => {
                 log::error!("tool {name} failed: {say}");
-                format!("Tool '{name}' failed: {say}").into()
+                ToolResult::failure(format!("Tool '{name}' failed: {say}"))
             }
-            Ok(Err(e)) if e.say.is_empty() => format!("{name} could not do that.").into(),
-            Ok(Err(e)) => e.say.into(),
-            Err(_) => format!("Tool '{name}' failed: an internal error.").into(),
+            Ok(Err(e)) if e.say.is_empty() => ToolResult::failure(format!("{name} could not do that.")),
+            Ok(Err(e)) => ToolResult::failure(e.say),
+            Err(_) => ToolResult::failure(format!("Tool '{name}' failed: an internal error.")),
         };
         let text = out.text.trim();
         // Here, because a tool may also return a refusal as its answer.
@@ -524,6 +540,11 @@ mod tests {
         assert_eq!((say("which").as_str(), say("mute").as_str()), ("Which file?", "mute could not do that."));
         assert!(say("io").starts_with("Tool 'io' failed: No such file"));
         assert_eq!(say("crash"), "Tool 'crash' failed: an internal error.");
+        for (name, failed) in
+            [("hi", false), ("none", false), ("which", true), ("mute", true), ("crash", true), ("nope", true)]
+        {
+            assert_eq!(bed.run(name, json!({})).failed, failed, "{name}");
+        }
     }
 
     #[test]

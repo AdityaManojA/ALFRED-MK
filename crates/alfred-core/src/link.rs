@@ -63,6 +63,8 @@ pub enum ClientMsg {
         id: String,
         name: String,
         text: String,
+        /// `text` says why it was not done.
+        failed: bool,
         scheduling: Option<&'static str>,
     },
     Close,

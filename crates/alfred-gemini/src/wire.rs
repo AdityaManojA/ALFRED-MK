@@ -80,14 +80,17 @@ pub fn client(msg: &ClientMsg) -> Value {
             {"inlineData": {"data": STANDARD.encode(jpeg), "mime_type": "image/jpeg"}},
             {"text": note},
         ])),
-        ClientMsg::ToolResponse { id, name, text, scheduling } => {
+        ClientMsg::ToolResponse { id, name, text, failed, scheduling } => {
             let mut reply = Map::new();
             if let Some(s) = scheduling {
                 reply.insert("scheduling".into(), (*s).into());
             }
             reply.insert("id".into(), id.as_str().into());
             reply.insert("name".into(), name.as_str().into());
-            reply.insert("response".into(), json!({"result": text}));
+            reply.insert(
+                "response".into(),
+                if *failed { json!({"error": text}) } else { json!({"result": text}) },
+            );
             json!({"tool_response": {"functionResponses": [reply]}})
         }
         ClientMsg::Close => Value::Null,
@@ -273,10 +276,11 @@ pub(crate) mod tests {
 
     #[test]
     fn client_messages() {
-        let reply = |scheduling| ClientMsg::ToolResponse {
+        let reply = |scheduling, failed| ClientMsg::ToolResponse {
             id: "1".into(),
             name: "t".into(),
             text: "ok".into(),
+            failed,
             scheduling,
         };
         let note = "note".to_owned();
@@ -299,12 +303,16 @@ pub(crate) mod tests {
                 r#"{"client_content":{"turns":[{"parts":[{"inlineData":{"data":"anBn","mime_type":"image/jpeg"}},{"text":"note"}],"role":"user"}],"turnComplete":true}}"#,
             ),
             (
-                reply(Some("SILENT")),
+                reply(Some("SILENT"), false),
                 r#"{"tool_response":{"functionResponses":[{"scheduling":"SILENT","id":"1","name":"t","response":{"result":"ok"}}]}}"#,
             ),
             (
-                reply(None),
+                reply(None, false),
                 r#"{"tool_response":{"functionResponses":[{"id":"1","name":"t","response":{"result":"ok"}}]}}"#,
+            ),
+            (
+                reply(None, true),
+                r#"{"tool_response":{"functionResponses":[{"id":"1","name":"t","response":{"error":"ok"}}]}}"#,
             ),
             (ClientMsg::Close, "null"),
         ] {

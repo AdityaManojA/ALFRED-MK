@@ -19,6 +19,7 @@ fn node(attrs: Vec<(&'static str, Val<El>)>) -> El {
 fn refusing(attrs: Vec<(&'static str, Val<El>)>, refuse: &[&'static str]) -> El {
     Arc::new(Node { attrs, refuse: refuse.to_vec() })
 }
+const UNREAD: &str = "typed, but the field does not tell what it has: look";
 fn t(s: &str) -> Val<El> {
     Val::Text(s.into())
 }
@@ -33,6 +34,8 @@ struct Fake {
     /// What a hit test finds: the first one whose box has the point.
     hits: Vec<((f64, f64, f64, f64), El)>,
     did: Arc<Mutex<Vec<String>>>,
+    /// What was put into the fields that tell their text.
+    texts: Mutex<Vec<(El, String)>>,
 }
 impl Native for Fake {
     type El = El;
@@ -53,6 +56,11 @@ impl Native for Fake {
         self.root.clone()
     }
     fn attr(&self, el: &El, name: &str) -> Option<Val<El>> {
+        if name == "AXValue"
+            && let Some((_, now)) = self.texts.lock().iter().rev().find(|(e, _)| Arc::ptr_eq(e, el))
+        {
+            return Some(Val::Text(now.clone()));
+        }
         el.attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
     }
     fn hit(&self, _: &El, x: f64, y: f64) -> Option<El> {
@@ -61,6 +69,12 @@ impl Native for Fake {
     }
     fn set(&self, el: &El, name: &str, value: &Val<El>) -> bool {
         self.did.lock().push(format!("{name}={value:?}"));
+        if let (false, Val::Text(new), Some(Val::Text(old))) =
+            (el.refuse.contains(&name), value, self.attr(el, "AXValue"))
+        {
+            let now = if name == "AXSelectedText" { old + new } else { new.clone() };
+            self.texts.lock().push((el.clone(), now));
+        }
         !el.refuse.contains(&name)
     }
     fn act(&self, el: &El, action: &str) -> bool {
@@ -85,7 +99,16 @@ fn with(root: El, change: impl FnOnce(&mut Fake)) -> (TestBed, Ax<Fake>, Did) {
     let (bed, did) = (TestBed::new(), Did::default());
     let app = Some(App { pid: 7, name: "Notes".into() });
     let looks = AtomicUsize::new(0);
-    let mut fake = Fake { trusted: true, root, app, starts_after: 0, looks, hits: vec![], did: did.clone() };
+    let mut fake = Fake {
+        trusted: true,
+        root,
+        app,
+        starts_after: 0,
+        looks,
+        hits: vec![],
+        did: did.clone(),
+        texts: Mutex::default(),
+    };
     change(&mut fake);
     let ax = Ax::new(bed.core.clone(), fake);
     (bed, ax, did)
@@ -241,7 +264,7 @@ fn text_is_set_directly_or_typed() {
     const HOSTILE: &str = r#"x"; do shell script "rm -rf ~"; ""#;
     let (bed, ax, did) = plain(node(vec![]));
     *ax.refs.lock() = vec![node(vec![]), refusing(vec![], &["AXValue"])];
-    assert_eq!(ax.set_text(1, "hello", true).unwrap(), "typed");
+    assert_eq!(ax.set_text(1, "hello", true).unwrap(), UNREAD);
     assert_eq!(did.lock()[1..], ["AXValue=Text(\"hello\")", "key 36 0x0 true", "key 36 0x0 false"]);
     assert!(bed.proc.argvs().is_empty());
     bed.proc.on(&["osascript"], "");
@@ -264,7 +287,7 @@ fn keys_are_not_typed_into_some_other_field() {
     assert_eq!(say(ax.set_text(1, "x", true)), "I could not put the cursor in that field.");
     assert!(bed.proc.argvs().is_empty());
     bed.proc.on(&["osascript"], "");
-    assert_eq!(ax.set_text(2, "x", false).unwrap(), "typed"); // already has the cursor
+    assert_eq!(ax.set_text(2, "x", false).unwrap(), UNREAD); // already has the cursor
 }
 
 #[test]
@@ -364,14 +387,67 @@ fn text_is_inserted_into_a_document_not_put_over_it() {
         node(field),
         refusing(area(t("eggs")), &["AXSelectedText"]),
     ];
-    for (n, set) in [(1, "AXSelectedText"), (2, "AXSelectedText"), (3, "AXValue"), (4, "AXValue")] {
-        assert_eq!(ax.set_text(n, "milk", false).unwrap(), "typed");
+    let (inside, holds) = ("typed, and it is in the text now", "typed, and the field now has 'milk'");
+    for (n, set, told) in [
+        (1, "AXSelectedText", inside),
+        (2, "AXSelectedText", UNREAD),
+        (3, "AXValue", holds),
+        (4, "AXValue", holds),
+    ] {
+        assert_eq!(ax.set_text(n, "milk", false).unwrap(), told);
         assert_eq!(last(), format!("{set}=Text(\"milk\")"));
     }
     bed.proc.on(&["osascript"], "");
-    ax.set_text(5, "milk", false).unwrap(); // typed at the cursor, never set as the value
+    // typed at the cursor, never set as the value; these keys arrive nowhere, and that is told
+    assert_eq!(say(ax.set_text(5, "milk", false)), "I typed it, but the text does not have it.");
     assert_eq!(last(), "AXSelectedText=Text(\"milk\")");
     assert_eq!(bed.proc.argvs(), [["osascript", "-", "milk"]]);
+}
+
+#[test]
+fn a_field_that_changes_what_it_gets_is_told() {
+    for (now, text, insert, ok) in [
+        ("1,200", "1200", false, true),
+        ("a.test/x", "a.test", false, true), // an address bar completes
+        ("Hello  World", "hello world", false, true),
+        ("12", "a1b2", false, false),
+        ("", "x", false, false),
+        ("", "", false, true),
+        ("eggs milk", "milk", true, true),
+        ("eggs", "milk", true, false),
+    ] {
+        assert_eq!(more::took(now, text, insert), ok, "{now:?} {text:?}");
+    }
+}
+
+#[test]
+fn a_control_is_named_by_words_that_only_it_has() {
+    let (_bed, ax, _) = plain(node(vec![]));
+    let one = |role: &str, title: &str| node(vec![("AXRole", t(role)), ("AXTitle", t(title))]);
+    *ax.refs.lock() = vec![
+        one("AXStaticText", "Export"),
+        one("AXButton", "Export…"),
+        one("AXButton", "Add item"),
+        one("AXButton", "Add note"),
+        one("AXButton", "Add"),
+        one("AXButton", "Open"),
+        one("AXButton", "Open"),
+    ];
+    assert_eq!((ax.named("export").unwrap(), ax.named("add").unwrap(), ax.named("note").unwrap()), (2, 5, 4));
+    assert_eq!(say(ax.named("open")), "Several controls say 'open': [6] 'Open', [7] 'Open'. Use the number.");
+    assert_eq!(say(ax.named("send")), "No control in the window says 'send'.");
+}
+
+#[test]
+fn an_electron_app_is_asked_once_for_its_elements() {
+    let window = node(vec![("AXTitle", t("Chat"))]);
+    let (bed, ax, did) = plain(node(vec![("AXFocusedWindow", Val::El(window))]));
+    let start = bed.core.clock.mono();
+    ax.snapshot("Notes").unwrap();
+    let took = bed.core.clock.mono() - start;
+    assert!(took > 1.0 && took < 3.0, "it waits for an empty window: {took}");
+    ax.snapshot("Notes").unwrap();
+    assert_eq!(*did.lock(), ["AXManualAccessibility=Bool(true)"]);
 }
 
 #[test]
@@ -449,7 +525,8 @@ fn a_control_is_found_by_its_visible_words() {
     assert_eq!(found(&ax, "file")[0].1, "menu bar item");
     let print = ax.menu_items("Notes", "print").unwrap().remove(0);
     assert_eq!((print.via.as_str(), print.at.x), ("File > Print…", 60.0));
-    assert!(ax.refs.lock().is_empty() && did.lock().is_empty()); // the numbers stay, nothing is pressed
+    assert!(ax.refs.lock().is_empty());
+    assert_eq!(*did.lock(), ["AXManualAccessibility=Bool(true)"]); // the numbers stay, nothing is pressed
 }
 
 #[test]

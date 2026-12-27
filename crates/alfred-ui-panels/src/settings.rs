@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::setup::KeyField;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 11] = [
+const TOGGLES: [&str; 12] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -32,8 +32,9 @@ const TOGGLES: [&str; 11] = [
     "ui_frosted",
     "screen_marks",
     "start_at_login",
+    "look_only",
 ];
-const TEXTS: [&str; 3] = ["assistant_name", "user_name", "global_hotkey"];
+const TEXTS: [&str; 4] = ["assistant_name", "user_name", "global_hotkey", "distracting_sites"];
 
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 /// Shows a folder dialog starting at a path and hands over the answer later, on any thread.
@@ -451,6 +452,9 @@ impl SettingsSheet {
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });
         }
+        Self::section(ui, "Jobs and focus");
+        self.toggle(ui, "Look only: never click or type", "look_only");
+        self.text(ui, "Distracting sites", "distracting_sites", "for example youtube, reddit");
         Self::section(ui, "Data");
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {

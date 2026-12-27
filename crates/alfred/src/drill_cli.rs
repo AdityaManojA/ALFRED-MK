@@ -228,6 +228,7 @@ async fn one(
                         id: call.id,
                         name: call.name,
                         text: plain(silent.unwrap_or(canned)),
+                        failed: false,
                         scheduling: if silent.is_some() { Some("SILENT") } else { wish },
                     };
                     tx.send(reply).await.map_err(gone)?;

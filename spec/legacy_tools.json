@@ -1122,7 +1122,8 @@
   },
   "weather_report": {
     "params": {
-      "city": "STRING"
+      "city": "STRING",
+      "day": "STRING"
     },
     "required": [
       "city"

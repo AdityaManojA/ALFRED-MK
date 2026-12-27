@@ -208,7 +208,13 @@ mod tests {
         }
     }
     fn answer(id: &str) -> ClientMsg {
-        ClientMsg::ToolResponse { id: id.into(), name: "t".into(), text: "ok".into(), scheduling: None }
+        ClientMsg::ToolResponse {
+            id: id.into(),
+            name: "t".into(),
+            text: "ok".into(),
+            failed: false,
+            scheduling: None,
+        }
     }
 
     #[tokio::test(start_paused = true)]

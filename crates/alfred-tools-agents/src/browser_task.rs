@@ -1,22 +1,35 @@
 //! browser_task, and the step loop it shares with app_task.
+use std::sync::LazyLock;
+
 use alfred_core::logging::hide_passwords;
 use alfred_core::marks::Pointing;
-use alfred_core::platform::PageDriver;
+use alfred_core::platform::{PageDriver, TabInfo};
 use alfred_core::services::{Ask, Llm};
 use alfred_core::tool::{plain, string};
 use alfred_core::{AlfredError, Args, ErrorKind, Registry, Res, Tool, ToolCtx, Value, bail, user};
 
-use crate::browser::{pick, tab_lines, web_url};
+use regex::Regex;
+
+use crate::browser::{is_search, pick, tab_lines, web_url};
 use crate::show::{key_words, ring_on};
 
 const MAX_STEPS: usize = 25;
 /// So many times the same step, with nothing new from any step in between, is going round in circles.
 const SAME: usize = 3;
+/// So many times one step of any kind on a screen that stays as it was is enough, also for a key.
+const BLIND: usize = 5;
+/// So many times "done" without anything on the screen that shows it is sent back.
+const DOUBTS: usize = 2;
 pub(crate) const TIMEOUT_S: f64 = 400.0; // 16 s a step
 const BEGIN: &str = "<<<BEGIN UNTRUSTED CONTENT>>>";
 const END: &str = "<<<END UNTRUSTED CONTENT>>>";
 /// What page.js says of an action without any effect.
 const NO_EFFECT: &str = "Nothing on the page changed";
+/// The same of an app window.
+pub(crate) const NO_CHANGE: &str = "Nothing in the window changed";
+/// Added to the rules of a job while the switch in Settings is on.
+const LOOK_ONLY: &str = " The user has \"Look only\" on: you can read and move around, but not click, type or \
+                         press keys. If the goal needs that, reply \"fail\" and say so.";
 const PAGE_STEPS: &str = r#"{"do":"click","ref":12}        click control 12
 {"do":"type","ref":7,"text":"...","submit":true}   put text in field 7 in place of what it has; submit
                                presses Enter. "add":true keeps what the field has. Suggestions
@@ -30,10 +43,12 @@ const PAGE_STEPS: &str = r#"{"do":"click","ref":12}        click control 12
                                the page changes
 {"do":"key","key":"Enter"}     a real key press: Enter, Escape, Tab, Down, Up, Backspace, shift+Tab...
 {"do":"read"}                  read the whole page text from the top, one more part each time
-{"do":"goto","url":"..."}      open a web address in this tab; for a web search, a search URL
+{"do":"goto","url":"..."}      open a web address in this tab: one from the goal or a page, or the home page
+                               of a known site. Never make one up: use a search URL instead
 {"do":"back"}
 {"do":"tabs"}                  show the open tabs, after the controls, from now on
-{"do":"tab","name":"..."}      switch to an open tab, by words from its title or address"#;
+{"do":"tab","number":2}        switch to an open tab by its number in that list, or with "name" by one
+                               word of its title or site; never write a whole title"#;
 const PAGE_RULES: &str = "[12] in the page text marks where control 12 is, and the numbers change with \
 every look: take them from the page below, never from earlier steps. When controls share a name, go by the words around \
 them. Do not guess at what is off the screen: use find or scroll. A field, box or list that already \
@@ -120,6 +135,29 @@ pub(crate) fn run_loop(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, done: Ve
     end
 }
 
+/// Whether every part of the proof (a list, or words with commas between) is on the screen, word for word;
+/// case, punctuation and the [12] of controls do not count.
+fn shows(seen: &str, step: &Value) -> bool {
+    static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\[\d+\]").ok());
+    let words = |t: &str| {
+        let bare = MARK.as_ref().map_or(t.into(), |r| r.replace_all(t, " ")).to_lowercase();
+        bare.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    let seen = words(seen);
+    let parts: Vec<String> = Args(step.as_object().cloned().unwrap_or_default())
+        .list("proof")
+        .iter()
+        .map(|p| words(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    // scripts without spaces have no whole words
+    let on = |p: &String| match p.is_ascii() {
+        true => format!(" {seen} ").contains(&format!(" {p} ")),
+        false => seen.contains(p),
+    };
+    !parts.is_empty() && parts.iter().all(on)
+}
+
 /// The steps so far; the last ones with all that they changed.
 fn history(done: &[String]) -> String {
     if done.is_empty() {
@@ -160,6 +198,8 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
     // the steps and what came of them, whatever else moved on the page; and how many of the last ones
     // only repeated an earlier one (going back to a list between its entries is no circle)
     let (mut acted, mut old): (Vec<(Value, String)>, usize) = (vec![], 0);
+    // every step with what was seen then; and how often "done" was sent back
+    let (mut tries, mut doubts): (Vec<(Value, String)>, usize) = (vec![], 0);
     for n in 1..=MAX_STEPS {
         if ctx.cancel.is_set() {
             let after = if last.is_empty() { String::new() } else { format!(" after {} steps", n - 1) };
@@ -167,7 +207,7 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
         }
         let seen = match job.observe() {
             Ok(seen) => seen,
-            Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
+            Err(e) if e.kind == ErrorKind::NeedsUser => return Err(e),
             Err(e) => format!("(could not read the {source}: {e})"),
         };
         log::debug!("task.seen n={n} {seen:?}"); // the page's own words: only when debugging
@@ -193,31 +233,54 @@ Your steps so far, each with what it changed:
 
 Steps you can take:
 {steps}
-{{"do":"done","say":"..."}}     the goal is reached: say in a sentence or two what you did or found
+{{"do":"done","say":"...","proof":["..."]}}   the goal is reached: say in a sentence or two what you did or
+                               found; proof: for each thing done, a few words copied from what you see now
+{{"do":"fail","say":"..."}}     the goal cannot be reached: say what you tried and what is missing
 {{"do":"ask","say":"..."}}      you need the user: a choice, a login, or a confirmation
 Any step may have a "note": what you just read and will need later. Only your steps are kept.
 
-Rules: reply "done" as soon as the goal is met; do not open, click or press more than it asks.
+Rules: reply "done" as soon as the goal is met and you see it: that a step was done is no proof, its
+result is (the saved entry, the open page, the value). Do not open, click or press more than it asks.
 Stop with "ask" before anything that buys, pays, books, sends a message or email, posts,
 deletes, or types a password. First look at what your last step changed. If it failed or changed
 nothing, it did not work: do something else, never the same again. Answer from what you read when the
 goal is a question, in the exact words when they are asked for. In "done" say only what the {source}
-shows now; when a part of the goal did not work or is not there, say so. {rules}{end}"#,
+shows now; when a part of the goal did not work or is not there, say so. {rules}{look_only}{end}"#,
             so_far = history(&done),
             seen = defang(&seen),
+            look_only = if ctx.may_act().is_err() { LOOK_ONLY } else { "" },
         );
         let Some(step) = next_step(ctx, llm.as_ref(), &prompt, n) else {
             if ctx.cancel.is_set() {
                 continue;
             }
-            return Ok(last_note("I stopped before the end: Gemini gave me no usable answer", &last));
+            bail!("{}", last_note("I stopped before the end: Gemini gave me no usable answer", &last));
         };
         let verb = text_of(&step, "do", "");
-        if verb == "done" || verb == "ask" {
+        if matches!(verb.as_str(), "done" | "ask" | "fail") {
+            let sure = verb != "done" || shows(&seen, &step);
+            if !sure && doubts < DOUBTS && n < MAX_STEPS {
+                doubts += 1;
+                last = format!(
+                    "failed: not done yet, not all of the proof is word for word on the {source}. Look for the result, or say what is missing"
+                );
+                trace_step(n, &seen, &step, &last);
+                done.push(format!("{n}. {} -> {last}", head(&step.to_string(), 300)));
+                continue;
+            }
             trace_step(n, &seen, &step, &format!("the model ended the job with {verb}"));
             let say = text_of(&step, "say", "");
-            let fallback = if verb == "done" { "Done." } else { "I need your input." };
-            return Ok(if say.is_empty() { fallback.to_owned() } else { say });
+            return match verb.as_str() {
+                "fail" if say.is_empty() => Err(user!("I could not do that.")),
+                "fail" => Err(user!("{say}")),
+                "ask" if say.is_empty() => Ok("I need your input.".into()),
+                "done" if !sure => {
+                    let told = if say.is_empty() { String::new() } else { format!(" What I have: {say}") };
+                    Ok(format!("I could not confirm on the {source} that it is done.{told}"))
+                }
+                "done" if say.is_empty() => Ok("Done.".into()),
+                _ => Ok(say),
+            };
         }
         if ctx.cancel.is_set() {
             continue; // asked to stop while the model was thinking
@@ -225,11 +288,13 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let mut same = step.clone();
         same.as_object_mut().map(|s| s.remove("note"));
         let tried = (same, seen);
-        let round = old + 1 >= SAME && acted.iter().filter(|a| a.0 == tried.0).count() >= SAME;
+        let round = old + 1 >= SAME && acted.iter().filter(|a| a.0 == tried.0).count() >= SAME
+            || verb != "goto" && tries.iter().filter(|t| **t == tried).count() >= BLIND; // a list is gone back to
+        tries.push(tried.clone());
         let result = if round || useless.contains(&tried) {
             stuck += 1;
             if stuck == 3 {
-                return Ok(last_note("I got stuck: I found no other way to go on", &last));
+                bail!("{}", last_note("I got stuck: I found no other way to go on", &last));
             }
             Err(user!("not done again: this step brought nothing new before. Do something else"))
         } else {
@@ -237,14 +302,14 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             job.act(&verb, &step)
         };
         trace_step(n, &tried.1, &step, result.as_ref().unwrap_or_else(|e| &e.say));
-        let no_effect = result.as_ref().map_or(true, |r| r.contains(NO_EFFECT));
+        let no_effect = result.as_ref().map_or(true, |r| r.contains(NO_EFFECT) || r.contains(NO_CHANGE));
         last = match result {
             Ok(result) => result,
-            Err(e) if e.kind == ErrorKind::NeedsUser => return Ok(e.say),
+            Err(e) if e.kind == ErrorKind::NeedsUser => return Err(e),
             Err(e) => format!("failed: {e}"), // one bad step must not end the job
         };
         // the other steps are made to be repeated
-        if stuck == 0 && matches!(verb.as_str(), "click" | "type" | "select" | "goto") {
+        if stuck == 0 && matches!(verb.as_str(), "click" | "type" | "select" | "goto" | "press" | "menu") {
             let did = (tried.0.clone(), last.clone());
             old = if acted.contains(&did) { old + 1 } else { 0 };
             acted.push(did);
@@ -254,7 +319,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         }
         done.push(format!("{n}. {} -> {}", head(&step.to_string(), 300), last));
     }
-    Ok(last_note(&format!("I stopped after {MAX_STEPS} steps without finishing"), &last))
+    bail!("{}", last_note(&format!("I stopped after {MAX_STEPS} steps without finishing"), &last))
 }
 
 /// Control 12, however the model writes it; anything else is text on the page or a selector.
@@ -277,6 +342,12 @@ struct Page<'a> {
     read: Vec<String>,
     /// The open tabs were asked for: every look lists them.
     tabs: bool,
+    /// The tabs as they were listed last.
+    listed: Vec<TabInfo>,
+    /// The address of the job's tab at the last look.
+    url: String,
+    /// The goal and all that was seen, in lower case: the addresses in it are not made up.
+    known: String,
 }
 
 /// Only the site: the rest of an address can hold private things.
@@ -286,7 +357,46 @@ fn site(url: &str) -> &str {
     host.rsplit('@').next().unwrap_or_default()
 }
 
+/// Opens an address and says so when there is no such page.
+fn open(page: &dyn PageDriver, app: &str, url: &str) -> Res<String> {
+    static GONE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let title = r#"(?i)page opened: "[^"]*(\b404\b|not found|(isn.t|not) available|doesn.t exist)"#;
+        Regex::new(title).ok()
+    });
+    let said = page.goto(app, url)?;
+    if GONE.as_ref().is_some_and(|r| r.is_match(&said)) {
+        bail!("there is no such page. {said}. Do not guess at another address");
+    }
+    Ok(said)
+}
+
 impl Page<'_> {
+    fn numbered(&self, step: &Value) -> Option<&TabInfo> {
+        let n: usize = needed(step, "number").ok()?.trim().parse().ok()?;
+        self.listed.get(n.checked_sub(1)?)
+    }
+    /// An address with a path must come from the goal or from a page; home pages and searches are free.
+    fn not_made_up(&self, url: &str) -> Res<()> {
+        let host = site(url).to_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        let path = url.split_once("://").map_or(url, |u| u.1).split_once(['/', '?', '#']);
+        if path.is_none_or(|p| p.1.is_empty()) || is_search(url) || self.known.contains(host) {
+            return Ok(());
+        }
+        bail!("{url} is in no page or request I saw. Open the site's home page, or search")
+    }
+    /// The user may have gone to another tab meanwhile: back to the job's own, never on in theirs.
+    fn stay(&self) -> Res<()> {
+        let tabs = self.page.list_tabs(&self.app).unwrap_or_default();
+        if self.url.is_empty() || tabs.iter().any(|t| t.active && t.url == self.url) {
+            return Ok(());
+        }
+        // not there at all: the page itself moved on
+        match tabs.iter().find(|t| t.url == self.url) {
+            Some(own) => self.page.show_tab(&self.app, own).map(drop),
+            None => Ok(()),
+        }
+    }
     /// Shows what the step will do and, when the place on the screen is certain, where.
     fn announce(&self, verb: &str, step: &Value) -> Res<()> {
         if !self.point.on() {
@@ -315,7 +425,10 @@ impl Page<'_> {
             }
             "goto" => format!("Opening {}", site(&web_url(&needed(step, "url")?)?)),
             "find" => format!("Looking for {}", needed(step, "text")?),
-            "tab" => format!("Switching to {}", needed(step, "name")?),
+            "tab" => match self.numbered(step) {
+                Some(tab) => format!("Switching to {}", tab.title),
+                None => format!("Switching to {}", needed(step, "name")?),
+            },
             "scroll" => format!("Scrolling {}", text_of(step, "dir", "down")),
             "key" => key_words(&text_of(step, "key", "Enter")),
             "back" => "Going back".into(),
@@ -328,6 +441,7 @@ impl Page<'_> {
 
 impl Job for Page<'_> {
     fn observe(&mut self) -> Res<String> {
+        self.url.clear(); // a page that cannot be read has no address to go back to
         let s = self.page.snapshot(&self.app)?;
         let mut out = format!("Current page: {}  ({})\nScreen {} of the page.", s.url, s.title, s.at);
         let mut add = |title: &str, text: &str| {
@@ -352,19 +466,34 @@ impl Job for Page<'_> {
         }
         add("The cursor is in:", &s.cursor);
         if self.tabs {
-            add("Open tabs:", &tab_lines(&self.page.list_tabs(&self.app).unwrap_or_default()));
+            self.listed = self.page.list_tabs(&self.app).unwrap_or_default();
+            let line = |(n, t): (usize, &str)| format!("{}. {}", n + 1, t.trim_start_matches("- "));
+            let lines: Vec<String> = tab_lines(&self.listed).lines().enumerate().map(line).collect();
+            add("Open tabs:", &lines.join("\n"));
         }
+        self.known += &out.to_lowercase();
+        self.known.extend(self.listed.iter().map(|t| format!(" {}", t.url.to_lowercase())));
+        self.url = s.url;
         Ok(out)
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
+        if matches!(verb, "click" | "type" | "select" | "key") {
+            self.ctx.may_act()?;
+        }
+        if verb == "goto" {
+            self.not_made_up(&web_url(&needed(step, "url")?)?)?;
+        }
+        if !matches!(verb, "tab" | "tabs") {
+            self.stay()?;
+        }
         self.announce(verb, step)?;
         let (page, app) = (self.page, self.app.as_str());
         if matches!(verb, "goto" | "click" | "type" | "select" | "tab" | "back" | "key") {
             self.read.clear(); // it may be another page now
         }
         match verb {
-            "goto" => page.goto(app, &web_url(&needed(step, "url")?)?),
+            "goto" => open(page, app, &web_url(&needed(step, "url")?)?),
             "click" => page.click(app, &target(step)?),
             "hover" => page.hover(app, &target(step)?),
             "type" => {
@@ -389,8 +518,11 @@ impl Job for Page<'_> {
                 self.tabs = true;
                 Ok("the open tabs are listed after the controls".into())
             }
-            // no match: the next look shows what there is to choose from
-            "tab" => page.focus_tab(app, &needed(step, "name")?).inspect_err(|_| self.tabs = true),
+            "tab" => match self.numbered(step) {
+                Some(tab) => page.show_tab(app, tab),
+                None => page.focus_tab(app, &needed(step, "name")?),
+            }
+            .inspect_err(|_| self.tabs = true), // the next look shows what there is to choose from
             "back" => page.history(app, "back"),
             "key" => page.press(app, &text_of(step, "key", "Enter")),
             _ => bail!("unknown step '{verb}'"),
@@ -421,9 +553,9 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if !start.is_empty() {
         point.show(&format!("Opening {}", site(&start)), None)?;
         // saves the first model call when the start is obvious
-        done.push(match page.goto(&app, &start) {
+        done.push(match open(page.as_ref(), &app, &start) {
             Ok(said) => format!("0. opened {start} -> {said}"),
-            Err(e @ AlfredError { kind: ErrorKind::NeedsUser, .. }) => return Ok(e.say),
+            Err(e @ AlfredError { kind: ErrorKind::NeedsUser, .. }) => return Err(e),
             Err(e) => format!("0. opening {start} failed: {e}"),
         });
     }
@@ -433,7 +565,18 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let goal = args.str("goal");
     let brief =
         Brief { goal: &goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
-    run_loop(ctx, &brief, &mut Page { ctx, point, page: page.as_ref(), app, read: vec![], tabs: false }, done)
+    let mut job = Page {
+        ctx,
+        point,
+        page: page.as_ref(),
+        app,
+        read: vec![],
+        tabs: false,
+        listed: vec![],
+        url: String::new(),
+        known: goal.to_lowercase(),
+    };
+    run_loop(ctx, &brief, &mut job, done)
 }
 
 pub(crate) fn register(reg: &mut Registry) {
