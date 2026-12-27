@@ -948,7 +948,8 @@ events! {
     OpenSettingsPage { page: String },
     /// The first-start guide, from its first step.
     OpenGuide,
-    /// Alfred opened the page of the system settings that has the switch for this one.
+    /// Alfred opened the page of the system settings that has the switch for this one, or asked a question
+    /// that leads there.
     PermissionPage { which: crate::platform::Perm },
     /// A fresh conversation; what is remembered stays.
     NewChat,
@@ -2923,7 +2924,7 @@ pub trait Platform: Send + Sync {
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         vec![]
     }
-    /// One of them, tested alone.
+    /// One of them, tested alone; for other apps those that `permission_settings` was opened for.
     fn permission(&self, which: Perm) -> Grant {
         self.permissions().into_iter().find(|r| r.0 == which).map_or(Grant::Unknown, |r| r.1)
     }

@@ -8,6 +8,9 @@ use super::draw::{CELL, Prim, cell, inside, line};
 use super::scene::Ink;
 use super::sheets::Measure;
 
+/// Between two tests of the permission; a picture of the screen, to see whether that works, costs more.
+const TEST_S: f64 = 1.0;
+const PICTURE_S: f64 = 5.0;
 /// The window has to be in view at least this often, else the user is somewhere else.
 const LOST_S: f64 = 60.0;
 /// "All set!" stays for this long; its tick draws itself first.
@@ -27,9 +30,15 @@ const DONE: &str = "All set!";
 pub(crate) enum Page {
     /// The app does not run.
     Closed,
-    /// It runs, but shows no window here.
+    /// It runs, but shows no window here, or the user is at another app.
     Away,
     At(Rect),
+}
+impl Page {
+    /// `front`: the user is at System Settings or at Alfred. A window behind another app is still listed.
+    pub(crate) fn of(window: Option<Rect>, front: bool) -> Self {
+        window.filter(|_| front).map_or(Page::Away, Page::At)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
@@ -59,8 +68,12 @@ impl Helper {
     }
     /// What the test of the permission says.
     pub(crate) fn told(&mut self, grant: Grant, now: f64) {
+        if grant == Grant::Unknown && self.grant.is_some() {
+            return; // the other app was closed: no news
+        }
         match (self.grant.replace(grant), grant) {
-            (None, Grant::Granted) => self.over = true, // the user only wanted to look
+            // It was allowed all the time.
+            (None | Some(Grant::Unknown), Grant::Granted) => self.over = true,
             (_, Grant::Granted) if self.done.is_none() => self.done = Some(now),
             _ => {}
         }
@@ -88,6 +101,10 @@ impl Helper {
     pub(crate) fn waits(&self) -> bool {
         self.done.is_none() && !self.over
     }
+    /// Seconds until the next test.
+    pub(crate) fn test_in(&self) -> f64 {
+        if self.grant == Some(Grant::NotWorking) { PICTURE_S } else { TEST_S }
+    }
     /// Seconds until the next look.
     pub(crate) fn next(&self, step: Step, now: f64) -> f64 {
         match self.done {
@@ -106,6 +123,15 @@ impl Helper {
         }
         let app = if self.app.is_empty() { "ALFRED" } else { &self.app };
         let what = match self.which {
+            // Before the first question of macOS the list has no line for it.
+            _ if self.grant == Some(Grant::NotAsked) => {
+                format!("There is no switch for this yet. Press Ask in {app} first.")
+            }
+            // Its switch works from the next start on.
+            Perm::Screen if self.drags() => {
+                format!("Drag this icon onto the list, turn {app} on and let macOS reopen it.")
+            }
+            Perm::Screen => format!("Turn on the switch beside {app} and let macOS reopen it."),
             _ if self.drags() => format!("Drag this icon onto the list and turn {app} on."),
             Perm::Browser => format!("Under {app}, turn on your browser."),
             Perm::Apps => format!("Under {app}, turn on every app in the list."),
@@ -225,6 +251,45 @@ mod tests {
         let mut h = Helper::new(Perm::Camera, "ALFRED", 0.0);
         h.told(Grant::Granted, 0.1);
         assert!(!h.waits() && h.step(Page::At(WINDOW), 0.2) == Step::Over);
+    }
+
+    #[test]
+    fn it_leaves_with_the_user_and_comes_back() {
+        assert_eq!(Page::of(Some(WINDOW), true), Page::At(WINDOW));
+        assert_eq!((Page::of(Some(WINDOW), false), Page::of(None, true)), (Page::Away, Page::Away));
+        // System Settings stays open behind the other app.
+        let mut h = up(Perm::Camera);
+        assert_eq!(h.step(Page::of(Some(WINDOW), false), 2.0), Step::Hidden);
+        assert_eq!(h.step(Page::of(Some(WINDOW), true), 40.0), Step::Beside(WINDOW));
+        assert_eq!(h.step(Page::of(Some(WINDOW), false), 40.0 + LOST_S), Step::Over);
+    }
+
+    #[test]
+    fn a_closed_app_is_no_news_and_what_was_allowed_before_is_no_success() {
+        let mut h = up(Perm::Browser);
+        h.told(Grant::Unknown, 2.0);
+        assert!(h.waits() && h.grant == Some(Grant::Denied));
+        h.told(Grant::Granted, 3.0);
+        assert!(h.spoken().starts_with(DONE));
+        let mut h = Helper::new(Perm::Browser, "ALFRED", 0.0);
+        h.told(Grant::Unknown, 0.1);
+        h.told(Grant::Granted, 1.0);
+        assert!(h.over && h.done.is_none());
+    }
+
+    #[test]
+    fn it_says_what_can_be_done_now() {
+        let mut h = up(Perm::Screen);
+        assert!(h.spoken().contains("reopen") && h.test_in() == TEST_S);
+        h.told(Grant::NotWorking, 1.0);
+        assert_eq!(h.test_in(), PICTURE_S);
+        for which in [Perm::Microphone, Perm::Camera, Perm::Browser, Perm::Apps] {
+            let mut h = Helper::new(which, "ALFRED", 0.0);
+            h.told(Grant::NotAsked, 0.1);
+            assert!(h.spoken().contains("Press Ask") && !h.spoken().contains("urn on"), "{which:?}");
+            h.told(Grant::Denied, 1.0);
+            assert!(!h.spoken().contains("Press Ask") && h.spoken().contains("urn on"), "{which:?}");
+        }
     }
 
     #[test]

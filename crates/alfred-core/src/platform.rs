@@ -265,7 +265,7 @@ pub trait Platform: Send + Sync {
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         vec![]
     }
-    /// One of them, tested alone.
+    /// One of them, tested alone; for other apps those that `permission_settings` was opened for.
     fn permission(&self, which: Perm) -> Grant {
         self.permissions().into_iter().find(|r| r.0 == which).map_or(Grant::Unknown, |r| r.1)
     }

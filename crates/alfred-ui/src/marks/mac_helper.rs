@@ -34,8 +34,6 @@ use super::helper::{Helper, Page, Step, place};
 use super::mac::{Glazing, bare_app, draw, glazing, ns, pump, text_width, unavailable, unflip};
 
 const SETTINGS: &str = "com.apple.systempreferences";
-/// Between two tests of the permission.
-const TEST_S: f64 = 1.0;
 
 /// Tests one permission; on a worker.
 pub(crate) type Test = Arc<dyn Fn(Perm) -> Grant + Send + Sync>;
@@ -145,7 +143,8 @@ impl Desk {
             return (Page::Closed, false);
         };
         let front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
-        (window_of(pid).map_or(Page::Away, Page::At), front.is_some_and(|f| f == pid || f == me))
+        let front = front.is_some_and(|f| f == pid || f == me);
+        (Page::of(front.then(|| window_of(pid)).flatten(), front), front)
     }
     fn tick(&mut self, mtm: MainThreadMarker) {
         let now = self.core.clock.mono();
@@ -163,7 +162,7 @@ impl Desk {
         }
         // Not behind the back of the user: on a locked screen macOS can leave a test hanging.
         if up.helper.waits() && front && !up.testing && now >= up.test_at {
-            (up.testing, up.test_at) = (true, now + TEST_S);
+            (up.testing, up.test_at) = (true, now + up.helper.test_in());
             let (test, which, tell) = (self.test.clone(), up.helper.which, up.answers.0.clone());
             let job = move || {
                 let _ = tell.send(test(which));

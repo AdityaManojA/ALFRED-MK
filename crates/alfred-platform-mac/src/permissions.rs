@@ -67,16 +67,44 @@ impl MacPlatform {
         }
     }
 
-    /// The app that a row of the panel is about: one that macOS keeps from Alfred, else the usual one.
-    fn other_app(&self, which: Perm) -> &'static str {
-        let (usual, all): (_, Vec<_>) = if which == Perm::Apps {
+    /// The usual app for this row of the panel, and all of them.
+    fn apps_of(&self, which: Perm) -> (&'static str, Vec<&'static str>) {
+        if which == Perm::Apps {
             (SYSTEM_EVENTS, std::iter::once(SYSTEM_EVENTS).chain(sound::PLAYERS.map(|p| p.1)).collect())
         } else {
             let name = self.os.default_browser().map(|p| apps::stem(&p)).unwrap_or_default();
             let usual = BROWSERS.iter().find(|b| b.0 == name).unwrap_or(&BROWSERS[0]).1;
             (usual, BROWSERS.map(|b| b.1).into())
-        };
+        }
+    }
+    /// The app that a row of the panel is about: one that macOS keeps from Alfred, else the usual one.
+    fn other_app(&self, which: Perm) -> &'static str {
+        let (usual, all) = self.apps_of(which);
         all.into_iter().find(|app| self.automation_of(app) == Grant::Denied).unwrap_or(usual)
+    }
+
+    /// For who waits beside the page that is open: the same apps each time, whichever of them close meanwhile.
+    pub(crate) fn grant_on_page(&self, which: Perm) -> Grant {
+        let apps = self.on_page.lock().clone();
+        if apps.is_empty() || !matches!(which, Perm::Browser | Perm::Apps) {
+            return self.grant(which);
+        }
+        apps.iter()
+            .map(|app| self.automation_of(app))
+            .find(|g| *g != Grant::Granted)
+            .unwrap_or(Grant::Granted)
+    }
+    fn show_page(&self, which: Perm) {
+        let mut apps = vec![];
+        if matches!(which, Perm::Browser | Perm::Apps) {
+            let (usual, all) = self.apps_of(which);
+            apps = all.into_iter().filter(|app| self.automation_of(app) == Grant::Denied).collect();
+            if apps.is_empty() {
+                apps.push(usual);
+            }
+        }
+        *self.on_page.lock() = apps;
+        self.core.bus.publish(Event::PermissionPage { which });
     }
 
     /// macOS can leave this question open for good, as it did while the screen was locked.
@@ -92,6 +120,7 @@ impl MacPlatform {
 
     /// The menu bar first; in a full screen app that can be plain black, so then a line down the middle.
     fn sees_the_screen(&self) -> bool {
+        let _one = self.looking.lock(); // the tests share one file
         if self.seen.load(Relaxed) {
             return true;
         }
@@ -117,6 +146,13 @@ impl MacPlatform {
     }
 
     pub(crate) fn ask_permission(&self, which: Perm) -> Res<()> {
+        self.ask(which)?;
+        if matches!(which, Perm::Accessibility | Perm::Screen) {
+            self.show_page(which); // the question of macOS leads there
+        }
+        Ok(())
+    }
+    fn ask(&self, which: Perm) -> Res<()> {
         match which {
             Perm::Accessibility => self.os.ask_accessibility(),
             Perm::Screen => self.os.ask_screen(),
@@ -158,18 +194,18 @@ impl MacPlatform {
             Perm::Browser | Perm::Apps => self.ask_about(refused),
             Perm::Accessibility | Perm::Screen => {
                 // The reset takes Alfred off the list; asking puts it back, and the page is where the switch is.
-                self.ask_permission(which)?;
+                self.ask(which)?;
                 let _ = self.permission_settings(which);
                 Ok(())
             }
-            _ => self.ask_permission(which),
+            _ => self.ask(which),
         }
     }
 
     pub(crate) fn permission_settings(&self, which: Perm) -> Res<()> {
         let page = format!("x-apple.systempreferences:com.apple.preference.security?{}", names(which).0);
         self.run(&["open", &page], "I could not open System Settings.")?;
-        self.core.bus.publish(Event::PermissionPage { which });
+        self.show_page(which);
         Ok(())
     }
 }
@@ -245,6 +281,7 @@ mod tests {
             assert_eq!(argvs.len(), 1 + opens_page as usize, "{which:?}");
             assert!(!opens_page || argvs[1][0] == "open" && argvs[1][1].ends_with(names(which).0));
             assert_eq!(r.os.done(), [asked]);
+            assert_eq!(r.bed.seen(EventKind::PermissionPage).len(), opens_page as usize, "one card");
         }
         let r = Rig::new();
         *r.os.bundle.lock() = ALFRED.into();
@@ -281,5 +318,38 @@ mod tests {
         r.bed.proc.on_result(&["open"], 1, "", "no");
         assert!(r.p().permission_settings(Perm::Camera).is_err());
         assert_eq!(r.bed.seen(EventKind::PermissionPage), told, "no page, no card");
+    }
+
+    #[test]
+    fn a_question_that_leads_to_system_settings_brings_the_card_too() {
+        for which in Perm::ALL {
+            let r = Rig::new();
+            r.bed.proc.on(&["open"], "");
+            r.p().ask_permission(which).unwrap();
+            let leads = matches!(which, Perm::Accessibility | Perm::Screen);
+            let told = if leads { vec![Event::PermissionPage { which }] } else { vec![] };
+            assert_eq!(r.bed.seen(EventKind::PermissionPage), told);
+        }
+    }
+
+    #[test]
+    fn the_card_watches_the_apps_that_were_refused_and_no_others() {
+        const CHROME: &str = "com.google.Chrome";
+        let r = Rig::new();
+        r.bed.proc.on(&["open"], "");
+        *r.os.bundles.lock() = vec!["com.brave.Browser", CHROME, "com.spotify.client"];
+        *r.os.refused.lock() = vec![CHROME, "com.spotify.client"];
+        r.p().permission_settings(Perm::Browser).unwrap();
+        assert_eq!(r.p().permission(Perm::Browser), Grant::Denied);
+        r.os.bundles.lock().retain(|b| *b != CHROME);
+        assert_eq!(r.p().permission(Perm::Browser), Grant::Unknown, "closed is not allowed");
+        r.os.bundles.lock().push(CHROME);
+        r.os.refused.lock().retain(|b| *b != CHROME);
+        assert_eq!(r.p().permission(Perm::Browser), Grant::Granted);
+        // System Events, the usual one, does not run.
+        r.p().permission_settings(Perm::Apps).unwrap();
+        assert_eq!(r.p().permission(Perm::Apps), Grant::Denied);
+        r.os.refused.lock().clear();
+        assert_eq!(r.p().permission(Perm::Apps), Grant::Granted);
     }
 }

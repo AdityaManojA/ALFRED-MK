@@ -34,6 +34,7 @@ const CHEER_S: f64 = 3.0;
 const ALLOWED: &str = "Thank you. That is all I need.";
 const HEARD: &str = "Splendid. We understand each other.";
 const FAREWELL: &str = "That is everything. I am at your service.";
+const BEGIN: &str = "Very good. A few questions, then.";
 
 /// The step a guide that is under way has reached.
 pub(crate) fn step(core: &Core) -> Option<usize> {
@@ -62,6 +63,8 @@ pub struct Guide {
     since: f64,
     /// The user has said or asked something in the third step.
     heard: bool,
+    /// What a linked phone sent last: its line in the transcript is no practice at this Mac.
+    from_phone: String,
     /// What he says about a finished step, and since when.
     cheer: Option<(String, f64)>,
     /// The steps that had theirs.
@@ -98,6 +101,7 @@ impl Guide {
             step: 0,
             since: 0.0,
             heard: false,
+            from_phone: String::new(),
             cheer: None,
             cheered: Default::default(),
             leaving: false,
@@ -150,6 +154,14 @@ impl Guide {
             _ => true,
         }
     }
+    fn offline(&self) -> bool {
+        self.services.session.get().is_none_or(|s| s.is_offline())
+    }
+    /// What he says when this step is done, once.
+    fn praise(&self) -> Option<&'static str> {
+        let line = [None, Some(ALLOWED), Some(HEARD), None][self.step]?;
+        (!self.cheered[self.step] && self.met()).then_some(line)
+    }
     fn say(&mut self, line: String) {
         self.cheered[self.step] = true;
         self.cheer = Some((line, self.core.clock.mono()));
@@ -161,12 +173,11 @@ impl Guide {
         if self.cheer.is_none() && self.leaving {
             (self.open, self.leaving) = (false, false);
         }
-        if self.cheer.is_none() && self.visible() && !self.cheered[self.step] && self.met() {
-            match self.step {
-                1 => self.say(ALLOWED.into()),
-                2 => self.say(HEARD.into()),
-                _ => {}
-            }
+        if self.cheer.is_none()
+            && self.visible()
+            && let Some(line) = self.praise()
+        {
+            self.say(line.into());
         }
         if let Some((_, since)) = &self.cheer {
             ctx.request_repaint_after_secs((since + CHEER_S - now) as f32);
@@ -178,16 +189,21 @@ impl Guide {
         let (first, comma) = (self.step == 0, if name.is_empty() { "" } else { ", " });
         let hello = format!("Good to meet you{comma}{name}.");
         if self.step + 1 == TITLES.len() {
-            self.finish();
-            self.say(FAREWELL.into());
-            (self.open, self.leaving) = (true, true);
-            return;
+            return self.leave(FAREWELL);
         }
         self.keep_name();
         if first {
             self.say(hello);
+        } else if let Some(line) = self.praise() {
+            self.say(line.into()); // the word before it was still up
         }
         self.go(self.step + 1);
+    }
+    /// Over, with a last word.
+    fn leave(&mut self, line: &str) {
+        self.finish();
+        self.say(line.into());
+        (self.open, self.leaving) = (true, true);
     }
     fn finish(&mut self) {
         self.keep_name();
@@ -224,7 +240,7 @@ impl Guide {
     }
     fn samples(&mut self, ui: &mut Ui) {
         ui.add(Label::new(TRY).wrap());
-        if self.services.session.get().is_none_or(|s| s.is_offline()) {
+        if self.offline() {
             ui.add(Label::new("Alfred is offline right now. He needs the internet and a Gemini key.").wrap());
             if ui.button("Enter a key").clicked() {
                 self.core.bus.publish(Event::NeedsSetup { reason: "missing_key".into() });
@@ -235,8 +251,8 @@ impl Guide {
             (which.available() && !combo.is_empty()).then(|| shown(&combo))
         };
         let (talk, screen) = (key(Shortcut::Talk), key(Shortcut::Screen));
-        // Only while somebody looks; behind another app it is a picture.
-        let moves = ui.input(|i| i.focused) && !self.platform.reduce_motion();
+        // Only while somebody looks and still has to try; behind another app it is a picture.
+        let moves = !self.heard && ui.input(|i| i.focused) && !self.platform.reduce_motion();
         let age = moves.then(|| self.core.clock.mono() - self.since);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -291,7 +307,7 @@ impl Guide {
                 ui.add(Label::new(memory::OFFER).wrap());
                 if ui.button("Get to know me").clicked() {
                     match memory::first_conversation(&self.services) {
-                        Ok(()) => self.finish(),
+                        Ok(()) => self.leave(BEGIN),
                         Err(note) => self.note = note,
                     }
                 }
@@ -340,9 +356,11 @@ impl Overlay for Guide {
                 Event::NeedsSetup { reason } if reason == "missing_key" && !self.open && first() => {
                     self.open_at(0)
                 }
-                // Whatever it was: the words themselves do not matter here.
+                Event::UserText { text, source } if source == "phone" => self.from_phone = text,
+                Event::Transcript { text, .. } if text == self.from_phone => self.from_phone.clear(),
+                // Whatever it was: the words do not matter here. Offline they are shown, but reach nobody.
                 Event::UserText { .. } | Event::Transcript { role: Role::User, is_final: true, .. } => {
-                    self.heard |= self.open && self.step == 2
+                    self.heard |= self.open && self.step == 2 && !self.offline()
                 }
                 _ => {}
             }

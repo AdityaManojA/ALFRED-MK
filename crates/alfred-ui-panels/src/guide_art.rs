@@ -31,6 +31,8 @@ const HIGH: i32 = 33;
 /// One round, and when nothing moves any more in it.
 const ROUND_S: f64 = 5.5;
 const RESTS_S: f64 = 3.4;
+/// After four rounds the finished picture stays.
+pub(crate) const LESSON_S: f64 = 4.0 * ROUND_S;
 const WORD: &str = "pelican";
 const QUESTION: &str = "What is this?";
 const WORD_AT: Cell = (25, 11);
@@ -79,6 +81,7 @@ pub(crate) fn show_lesson(ui: &mut Ui, age: Option<f64>) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(WIDE as f32, HIGH as f32) * CELL, Sense::hover());
     let about = "Drawing: the pointer draws a ring around a word, and a box for your question opens.";
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, about));
+    let age = age.filter(|age| *age < LESSON_S);
     if let Some(age) = age {
         ui.ctx().request_repaint_after_secs(lesson_waits(age) as f32);
     }

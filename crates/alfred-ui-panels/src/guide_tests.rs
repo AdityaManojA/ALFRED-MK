@@ -51,7 +51,10 @@ fn a_first_start_goes_from_the_key_to_the_questions() {
     press(&mut s, "Continue");
     press(&mut s, "Get to know me");
     assert_eq!(s.bed.session.said.lock()[0].tag, "FIRST_CONVERSATION");
-    assert!(!s.overlays[GUIDE].visible() && saved(&s) == Some(-1.0) && s.grey);
+    assert!(s.sees(BEGIN) && saved(&s) == Some(-1.0) && s.grey);
+    s.bed.time.advance(CHEER_S);
+    s.settle();
+    assert!(!s.overlays[GUIDE].visible());
 }
 
 #[test]
@@ -90,8 +93,46 @@ fn an_offline_try_leads_to_the_key() {
     *s.bed.session.now.lock() = State::Offline;
     s.bed.core.config.set(STEP, 2.into()).unwrap();
     s.settle();
+    // The session shows the words of an offline user too, but nobody hears them.
+    press(&mut s, SAMPLES[0]);
+    publish(&mut s, Event::Transcript { role: Role::User, text: SAMPLES[0].into(), is_final: true });
+    assert!(s.disabled("Continue") && !s.ever_saw(HEARD));
     press(&mut s, "Enter a key");
     assert!(s.overlays[SETUP].visible());
+}
+
+#[test]
+fn a_question_from_the_phone_is_no_practice() {
+    let line = |text: &str| Event::Transcript { role: Role::User, text: text.into(), is_final: true };
+    let mut s = Stage::all();
+    s.bed.core.config.set(STEP, 2.into()).unwrap();
+    s.settle();
+    publish(&mut s, Event::UserText { text: "lights off".into(), source: "phone".into() });
+    publish(&mut s, line("lights off"));
+    assert!(s.disabled("Continue") && !s.ever_saw(HEARD));
+    publish(&mut s, line("lights off"));
+    assert!(!s.disabled("Continue") && s.sees(HEARD), "said here");
+}
+
+#[test]
+fn a_step_left_in_a_hurry_still_gets_its_word() {
+    let mut s = Stage::all();
+    s.bed.core.config.set("user_name", "Bruce".into()).unwrap();
+    publish(&mut s, Event::OpenGuide);
+    press(&mut s, "Continue");
+    s.bed.time.advance(1.0);
+    s.settle();
+    assert!(s.sees("Good to meet you, Bruce.") && !s.sees(ALLOWED));
+    press(&mut s, "Continue");
+    assert!(s.sees("Step 3 of 4") && s.sees(ALLOWED) && !s.sees("Good to meet you, Bruce."));
+    press(&mut s, SAMPLES[0]);
+    press(&mut s, "Continue");
+    assert!(s.sees("Step 4 of 4") && s.sees(HEARD));
+    s.bed.time.advance(CHEER_S);
+    s.settle();
+    press(&mut s, "Back");
+    press(&mut s, "Continue");
+    assert!(!s.sees(HEARD), "said once");
 }
 
 #[test]
@@ -240,6 +281,24 @@ fn the_drawings_stand_still_for_who_wants_no_motion_and_behind_other_apps() {
         s.frame(vec![]);
         assert!(s.repaint.as_secs_f64() > 1.0 && s.sees("What is this?"));
         s.leave_and_return();
+        s.frame(vec![]);
+        assert!(s.repaint.as_secs_f64() < 0.05);
+        s.bed.time.advance(crate::guide_art::LESSON_S);
+        s.settle();
+        assert!(s.repaint.as_secs() > 3600 && s.sees("What is this?"), "it does not go on for ever");
+        press(&mut s, "Back");
+        press(&mut s, "Continue");
+        assert!(s.repaint.as_secs_f64() < 0.05, "coming back shows it again");
+        s.bed.time.advance(CHEER_S);
+        publish(&mut s, Event::UserText { text: "x".into(), source: "ui".into() });
+        s.bed.time.advance(1.0); // the tick
+        s.settle();
+        assert!(s.sees(HEARD) && s.repaint.as_secs_f64() > 1.0, "who has tried it needs no lesson");
+        publish(&mut s, Event::OpenGuide);
+        press(&mut s, "Continue");
+        press(&mut s, "Continue");
+        s.bed.time.advance(CHEER_S);
+        s.settle();
     }
     *s.bed.platform.still.lock() = true;
     s.bed.core.bus.publish(Event::UserText { text: "x".into(), source: "ui".into() });
