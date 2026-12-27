@@ -124,7 +124,7 @@ pub(crate) struct Look<'a> {
     pub(crate) voice: f32,
     /// How to end the conversation.
     pub(crate) hint: &'a str,
-    /// The crosshair is up: the orb is at work there.
+    /// The orb is on its way as the crosshair.
     pub(crate) away: bool,
     pub(crate) measure: Measure<'a>,
 }

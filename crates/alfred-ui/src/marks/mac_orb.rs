@@ -68,7 +68,7 @@ impl Glass {
             levels: self.levels.make_contiguous(),
             voice: self.core.meter.out(),
             hint: &self.hint,
-            away: self.scene.cursor_at(now).is_some(),
+            away: self.scene.travels(),
             measure: &text_width,
         };
         let (picture, rect) = self.orb.paint(now, &look);

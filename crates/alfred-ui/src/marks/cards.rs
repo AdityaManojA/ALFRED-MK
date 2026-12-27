@@ -194,7 +194,7 @@ impl Scene {
         others.filter_map(place).chain(self.panel).chain(self.capsule).collect()
     }
     fn is_full(&self, s: &Shown) -> bool {
-        s.desk.full && !self.game
+        s.desk.full && (self.game.is_none() || s.desk.rect.map(|r| self.screen_of(r)) != self.game)
     }
     /// A free place for the card `id`.
     fn spot(
@@ -208,7 +208,7 @@ impl Scene {
     ) -> Rect {
         let mut taken = self.taken(id, now);
         taken.extend(also);
-        if !self.game {
+        if self.game != Some(screen) {
             return draw::place_free(size, by, &taken, screen);
         }
         taken.extend(by);
@@ -221,14 +221,22 @@ impl Scene {
         let place = first(&taken).or_else(|| first(&taken[..taken.len() - 1]));
         place.unwrap_or_else(|| draw::place_free(size, None, &taken, sides(screen)[0]))
     }
-    /// A game begins: every card goes to the side. It ends: they go back.
-    pub(crate) fn play(&mut self, game: bool) {
-        if std::mem::replace(&mut self.game, game) == game {
+    /// A game begins on this display: the cards there go to its sides. It ends: they go back.
+    pub(crate) fn play(&mut self, game: Option<Rect>) {
+        let old = std::mem::replace(&mut self.game, game);
+        if old == game {
             return;
         }
         (self.hold, self.hot) = (None, None);
-        for d in self.shown.iter_mut().map(|s| &mut s.desk) {
-            if game { d.before = d.rect.take() } else { d.rect = d.before.take() }
+        for i in 0..self.shown.len() {
+            let Some(r) = self.shown[i].desk.rect else { continue };
+            let on = Some(self.screen_of(r));
+            let d = &mut self.shown[i].desk;
+            if on == old {
+                d.rect = d.before.take();
+            } else if on == game {
+                d.before = d.rect.take();
+            }
         }
     }
     /// Something at `at` is about to be pointed at: a card that hides it moves, or ends when there is no
@@ -272,9 +280,12 @@ impl Scene {
             let lost = |r: &Rect| !self.screens.iter().any(|s| s.intersects(r.shrink(CELL)));
             if s.desk.rect.as_ref().is_none_or(lost) {
                 let by = beside(s);
-                let about = Rect::from_center_size(by.map_or(pointer, |b| b.center()), Vec2::ZERO);
+                // In a game it stays on its display, wherever the pointer is.
+                let about = s.desk.before.filter(|_| self.game.is_some()).or(by);
+                let about = Rect::from_center_size(about.map_or(pointer, |b| b.center()), Vec2::ZERO);
                 let screen = self.screen_of(about);
-                let size = natural(title, body, if self.game { sides(screen)[0] } else { screen }, measure);
+                let room = if self.game == Some(screen) { sides(screen)[0] } else { screen };
+                let size = natural(title, body, room, measure);
                 let place = self.spot(&s.id, size, by, None, screen, now);
                 self.shown[i].desk.rect = Some(place);
             }

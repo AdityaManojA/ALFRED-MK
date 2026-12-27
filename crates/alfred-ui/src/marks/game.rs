@@ -1,4 +1,5 @@
 //! Game mode: when it is on, and where everything goes meanwhile. Pure.
+use alfred_core::config::Config;
 use alfred_core::marks::rank;
 use egui::{Pos2, Rect, pos2, vec2};
 
@@ -11,6 +12,7 @@ pub(crate) struct Front {
     pub(crate) name: String,
     /// LSApplicationCategoryType of its bundle: "public.app-category.puzzle-games".
     pub(crate) category: String,
+    pub(crate) pid: i32,
     pub(crate) windows: Vec<Rect>,
 }
 impl Front {
@@ -29,6 +31,24 @@ impl Front {
         };
         screens.iter().find(full).map(|s| s.0)
     }
+}
+
+/// Whether a game is in front, and the display it fills. Without the setting nothing is looked at, and only
+/// of a game the `windows`.
+pub(crate) fn decide(
+    config: &Config,
+    front: impl FnOnce() -> Option<Front>,
+    windows: impl FnOnce(i32) -> Vec<Rect>,
+    screens: &[(Rect, f32)],
+) -> (bool, Option<Rect>) {
+    if !config.flag("game_mode") {
+        return (false, None);
+    }
+    let Some(mut front) = front().filter(|f| f.is_game(&config.str("game_apps"))) else {
+        return (false, None);
+    };
+    front.windows = windows(front.pid);
+    (true, front.fills(screens))
 }
 
 /// The parts of a display where cards may lie, the better one first.

@@ -9,6 +9,7 @@ use alfred_core::marks::{Area, Mark, MarkOp};
 use egui::{Pos2, Rect, pos2, vec2};
 use objc2_app_kit::NSApplication;
 
+use super::draw::{LIT, Prim};
 use super::game::sides;
 use super::mac::{Glass, pump, text_width, tick, with};
 use super::mac_demo::samples;
@@ -109,13 +110,24 @@ pub(super) fn demo_motion(
     };
     let there = |x: f32| cross().is_some_and(|c| c.distance(place + vec2(x + 45.0, 15.0)) < 90.0);
     let waits = || get(|g, _| g.scene.waits()).flatten().is_some();
+    // The middle of the orb is lit; its bubble and pills lie beside it.
+    let orb = || {
+        let lit = |p: &Prim| matches!(p, Prim::Cells { at, size: LIT, .. } if at.contains(&(0, 0)));
+        get(|g, _| g.orb_panel.as_ref().is_some_and(|o| o.canvas.picture().iter().any(lit))) == Some(true)
+    };
     job(Some("Opening example.com"), None);
     ring(0.0);
     pump(app, 1.3);
     let first = waits() && there(0.0);
+    // A step that points at nothing, as Pointing::show sends it.
+    send(MarkOp::Clear { group: "task/ring".into() });
+    pump(app, 0.5);
+    let first = first && waits() && there(0.0);
+    let back = orb();
     ring(240.0);
     pump(app, 0.2);
     let moves = !waits();
+    let left = !orb();
     pump(app, 1.2);
     let second = waits() && there(240.0);
     send(MarkOp::Clear { group: "task/".into() });
@@ -131,6 +143,7 @@ pub(super) fn demo_motion(
     } else {
         check("thinking dots wait at the crosshair between two steps", first && moves && second && gone);
         check("and at the box of a walkthrough", walks);
+        check("the orb is back at the pointer while they wait", back && left);
     }
 
     pump(app, 0.8);
@@ -179,7 +192,6 @@ pub(super) fn demo_motion(
 
 #[cfg(test)]
 mod tests {
-    use super::super::draw::Prim;
     use super::super::mac_cards::png;
     use super::super::scene::{Scene, View};
     use super::*;

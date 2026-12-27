@@ -1,11 +1,12 @@
 //! What moves on and around the cards, and game mode.
 use alfred_core::bus::State;
 use alfred_core::marks::{Area, Body, Edge, Mark, MarkOp, Node};
+use alfred_core::testkit::TestBed;
 use egui::{Pos2, Rect, pos2, vec2};
 
 use super::cards::{Button, RUN_S};
 use super::draw::{CELL, Prim};
-use super::game::{Front, park, parked, sides};
+use super::game::{Front, decide, park, parked, sides};
 use super::orb::Companion;
 use super::scene::{Scene, View};
 
@@ -89,6 +90,49 @@ fn the_crosshair_opens_a_new_card_from_its_corner() {
 }
 
 #[test]
+fn a_card_that_ends_before_it_opens_is_never_seen() {
+    let near = Area { x: 200.0, y: 300.0, w: 90.0, h: 30.0 };
+    let send = |s: &mut Scene, id: &str, now| {
+        let mark = Mark::Board { title: "Title".into(), body: flow(), beside: Some(near) };
+        s.apply(MarkOp::Put { id: id.into(), mark, secs: 100.0 }, now, pos2(640.0, 700.0));
+        s.arrange(now, Pos2::ZERO, &measure);
+    };
+    let never = |s: &mut Scene, name: &str| {
+        for now in [0.2, 0.3, 0.36, 0.4, 0.44, 0.46] {
+            s.arrange(now, Pos2::ZERO, &measure);
+            s.next(now);
+            assert_eq!(place(s, "card/a", now), None, "{name} at {now}");
+        }
+        assert_eq!(s.cursor_at(0.46), None, "{name}: and the crosshair goes too");
+        assert!(s.gone.contains(&"card/a".to_owned()), "{name}: whoever sent it is told");
+    };
+    let mut s = scene();
+    send(&mut s, "card/a", 0.0);
+    s.moved(0.2);
+    never(&mut s, "another app");
+
+    // Something is pointed at that fills the display: there is no other place for the card.
+    let mut s = scene();
+    send(&mut s, "card/a", 0.0);
+    assert!(!s.make_room(SCREEN, 0.2, false), "only what is pointed at ends it");
+    s.make_room(SCREEN, 0.2, true);
+    never(&mut s, "no room");
+
+    // Too many at once: the oldest goes.
+    let mut s = scene();
+    for id in ["card/a", "1", "2", "3", "4", "5", "6", "7", "8"] {
+        send(&mut s, id, 0.2);
+    }
+    never(&mut s, "too many");
+
+    let mut s = scene();
+    put(&mut s, "card/a", flow(), 0.0);
+    s.moved(0.2);
+    s.next(0.2);
+    assert!(place(&s, "card/a", 0.7).is_some(), "one that points at nothing opens");
+}
+
+#[test]
 fn dots_run_along_the_arrows_and_then_the_card_rests() {
     let mut s = scene();
     put(&mut s, "card/a", flow(), 0.0);
@@ -146,6 +190,23 @@ fn the_crosshair_waits_between_two_steps_while_work_goes_on() {
     assert_eq!(look(&mut s, 13.0), None);
     assert!(s.is_empty());
 
+    // Steps that point at nothing: a key, a scroll. Pointing::show clears only the ring then.
+    let bare = |s: &mut Scene, now| {
+        s.apply(MarkOp::Clear { group: "task/ring".into() }, now, Pos2::ZERO);
+        look(s, now + 0.5)
+    };
+    s.busy = true;
+    ring(&mut s, "task/ring", 100.0, 13.0);
+    assert!(s.travels() && look(&mut s, 13.5).is_none());
+    assert_eq!((bare(&mut s, 14.0), bare(&mut s, 15.0)), (at, at));
+    assert!(!s.travels(), "the orb is back at the pointer meanwhile");
+    s.moved(16.0);
+    assert_eq!(look(&mut s, 16.1), None, "another app is in front");
+    ring(&mut s, "task/ring", 100.0, 17.0);
+    assert_eq!(bare(&mut s, 18.0), at);
+    s.stop(19.0);
+    assert_eq!(look(&mut s, 19.1), None);
+
     // Of an answer only while its mark is up: the next question has nothing to do with it.
     ring(&mut s, "show/mark", 100.0, 20.0);
     assert!(look(&mut s, 22.0).is_some() && look(&mut s, 24.0).is_none());
@@ -167,6 +228,7 @@ fn only_a_game_that_fills_a_display_is_one() {
         name: name.into(),
         category: category.into(),
         windows: vec![Rect::from_min_size(pos2(5.0, 5.0), vec2(80.0, 20.0)), window],
+        pid: 0,
     };
     for (name, category, list, want) in [
         ("Chess", "public.app-category.board-games", "", true),
@@ -193,6 +255,29 @@ fn only_a_game_that_fills_a_display_is_one() {
     ] {
         assert_eq!(front("Chess", "", window).fills(&screens), want, "{window:?}");
     }
+}
+
+#[test]
+fn game_mode_is_off_until_the_user_wants_it() {
+    let bed = TestBed::new();
+    let config = &bed.core.config;
+    let looks = |name: &str, category: &str, window: Rect| {
+        let front = Front { name: name.into(), category: category.into(), pid: 7, windows: vec![] };
+        let windows = |pid| if pid == 7 { vec![window] } else { vec![] };
+        decide(config, || Some(front), windows, &[(SCREEN, 32.0)])
+    };
+    let (chess, small) = ("public.app-category.board-games", SCREEN.shrink(50.0));
+    let never = |_| -> Vec<Rect> { panic!("no game: its windows are not looked at") };
+    assert_eq!(decide(config, || panic!("it is off"), never, &[]), (false, None));
+    config.set("game_mode", true.into()).unwrap();
+    assert_eq!(looks("Chess", chess, SCREEN), (true, Some(SCREEN)));
+    assert_eq!(looks("Chess", chess, small), (true, None), "it looks again soon");
+    assert_eq!(looks("Roblox", "", SCREEN), (true, Some(SCREEN)), "on the list from the start");
+    assert_eq!(decide(config, || Some(Front::default()), never, &[]), (false, None));
+    assert_eq!(decide(config, || None, never, &[]), (false, None));
+    config.set("game_apps", "Tetris".into()).unwrap();
+    assert_eq!(looks("Roblox", "", SCREEN), (false, None));
+    assert_eq!(looks("Tetris", "", SCREEN), (true, Some(SCREEN)));
 }
 
 #[test]
@@ -224,7 +309,7 @@ fn in_a_game_cards_lie_at_the_sides_and_take_no_clicks() {
     let at = s.button("card/a", Button::Full, 5.0, &measure).unwrap();
     s.press("card/a", at, 5.0, &measure);
     let was = [place(&s, "card/a", 5.0), place(&s, "card/b", 5.0)];
-    s.play(true);
+    s.play(Some(SCREEN));
     s.arrange(6.0, Pos2::ZERO, &measure);
     for i in 0..5 {
         put(&mut s, &format!("card/{i}"), if i % 2 == 0 { flow() } else { long() }, 6.0);
@@ -240,9 +325,46 @@ fn in_a_game_cards_lie_at_the_sides_and_take_no_clicks() {
     assert!(!a.intersects(b) && !a.intersects(parked(SCREEN)), "{a:?} {b:?}");
     assert!(!s.takes_clicks(14.0));
     assert_eq!(s.next(14.0).map(|w| w > 1.0), Some(true), "and it does not look all the time");
-    s.play(false);
+    s.play(None);
     s.arrange(15.0, Pos2::ZERO, &measure);
     assert!(s.takes_clicks(15.0));
     assert_eq!([place(&s, "card/a", 15.0), place(&s, "card/b", 15.0)], was, "as they were");
     assert!(place(&s, "card/1", 15.0).is_some_and(|r| SCREEN.contains_rect(r)));
+}
+
+#[test]
+fn a_game_moves_only_the_cards_on_its_own_display() {
+    let second = Rect::from_min_size(pos2(1280.0, 0.0), vec2(1920.0, 1080.0));
+    let mut s = scene();
+    s.screens.push(second);
+    let send = |s: &mut Scene, id: &str, pointer| {
+        let mark = Mark::Board { title: "Title".into(), body: flow(), beside: None };
+        s.apply(MarkOp::Put { id: id.into(), mark, secs: 100.0 }, 0.0, pointer);
+        s.arrange(0.0, pointer, &measure);
+    };
+    let (here, there) = (SCREEN.center(), second.center());
+    send(&mut s, "a", here);
+    send(&mut s, "b", there);
+    send(&mut s, "full", there);
+    let at = s.button("full", Button::Full, 5.0, &measure).unwrap();
+    s.press("full", at, 5.0, &measure);
+    let all = |s: &Scene| ["a", "b", "full"].map(|id| place(s, id, 5.0).unwrap());
+    let game = |s: &mut Scene, on| {
+        s.play(on);
+        s.arrange(5.0, here, &measure); // the pointer is in the game
+        all(s)
+    };
+    let aside = |r: Rect, on: Rect| sides(on).iter().any(|side| side.contains_rect(r));
+    let was = all(&s);
+    assert!(SCREEN.contains_rect(was[0]) && second.contains_rect(was[1]) && was[2].width() > 1800.0);
+    let first = game(&mut s, Some(SCREEN));
+    assert!(aside(first[0], SCREEN) && first[1..] == was[1..], "{first:?}");
+    assert!(!s.takes_clicks(5.0));
+    send(&mut s, "new", there);
+    let new = place(&s, "new", 5.0).unwrap();
+    assert!(second.contains_rect(new));
+    // The game goes to the other display, and ends.
+    let other = game(&mut s, Some(second));
+    assert!(other[0] == was[0] && aside(other[1], second) && aside(other[2], second), "{other:?}");
+    assert_eq!((game(&mut s, None), place(&s, "new", 5.0)), (was, Some(new)));
 }

@@ -12,7 +12,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
-use super::game::Front;
+use super::game::{Front, decide};
 use super::mac::Glass;
 use super::mac_notch;
 
@@ -40,7 +40,7 @@ impl Glass {
                 None => look(&self.core.config, &self.scene.screens, mtm),
             };
             self.game_at = now;
-            self.scene.play(self.game.is_some());
+            self.scene.play(self.game);
             if turn(self.game.is_some()) {
                 mac_notch::later();
             }
@@ -49,21 +49,17 @@ impl Glass {
     }
 }
 
-/// Whether a game is in front, and the display it fills. Without the setting nothing is looked at.
+/// `decide` with what macOS says.
 fn look(config: &Config, screens: &[Rect], mtm: MainThreadMarker) -> (bool, Option<Rect>) {
-    if !config.flag("game_mode") {
-        return (false, None);
-    }
-    let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return (false, None) };
-    let name = app.localizedName().map(|n| n.to_string()).unwrap_or_default();
-    let mut front = Front { name, category: category(app.bundleURL().as_deref()), windows: vec![] };
-    if !front.is_game(&config.str("game_apps")) {
-        return (false, None);
-    }
-    front.windows = windows(app.processIdentifier());
+    let front = || {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let name = app.localizedName().map(|n| n.to_string()).unwrap_or_default();
+        let category = category(app.bundleURL().as_deref());
+        Some(Front { name, category, pid: app.processIdentifier(), windows: vec![] })
+    };
     let notches = NSScreen::screens(mtm).iter().map(|s| s.safeAreaInsets().top as f32).collect::<Vec<_>>();
     let screens: Vec<_> = screens.iter().copied().zip(notches).collect();
-    (true, front.fills(&screens))
+    decide(config, front, windows, &screens)
 }
 fn category(bundle: Option<&NSURL>) -> String {
     let value = bundle

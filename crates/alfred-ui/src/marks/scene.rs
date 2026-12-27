@@ -85,12 +85,13 @@ pub(crate) struct Scene {
     pub(crate) capsule: Option<Rect>,
     /// He thinks, or a job goes on.
     pub(crate) busy: bool,
-    /// What the crosshair pointed at last, until that is cleared.
+    /// What the crosshair pointed at last, until that is cleared. Of a job this is "task/": the next step
+    /// may point at nothing and clears only "task/ring".
     last: Option<(String, Pos2)>,
     /// Where the crosshair waits for the next step.
     waits: Option<Pos2>,
-    /// A game fills a display: the cards keep to the sides and take no clicks.
-    pub(super) game: bool,
+    /// The display that a game fills: there the cards keep to the sides. None takes clicks meanwhile.
+    pub(super) game: Option<Rect>,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {
@@ -268,7 +269,8 @@ impl Scene {
                 bobs,
                 pulls: None,
             });
-            self.last = Some((id.clone(), to));
+            let whose = if id.starts_with("task/") { "task/" } else { &id };
+            self.last = Some((whose.to_owned(), to));
         }
         if let Mark::Heard { .. } = mark
             && let Some(old) = self.shown.iter_mut().find(|s| s.id == id && s.until > now)
@@ -350,15 +352,13 @@ impl Scene {
             }
         }
         self.end(now, |id| id == "task/ring" || id.starts_with("show/"));
+        self.last = None;
     }
     /// The user pressed Stop: all goes but the cards that are pinned.
     pub(crate) fn stop(&mut self, now: f64) {
         self.end(now, |_| true);
     }
     fn end(&mut self, now: f64, which: impl Fn(&str) -> bool) {
-        // One that has not appeared yet has nothing to fade.
-        let unborn = self.shown.extract_if(.., |s| s.born > now && which(&s.id));
-        self.gone.extend(unborn.filter(Shown::is_card).map(|s| s.id));
         self.last.take_if(|l| which(&l.0));
         for s in self.shown.iter_mut().filter(|s| which(&s.id) && !s.is_pinned()) {
             s.until = s.until.min(now);
@@ -379,7 +379,7 @@ impl Scene {
         now < self.through
     }
     pub(crate) fn takes_clicks(&self, now: f64) -> bool {
-        !self.game && !self.lets_through(now)
+        self.game.is_none() && !self.lets_through(now)
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.shown.is_empty() && self.cursor.is_none() && self.waits.is_none()
@@ -394,9 +394,15 @@ impl Scene {
     /// Drops what has expired and faded; seconds until the picture changes, None when it never does.
     pub(crate) fn next(&mut self, now: f64) -> Option<f64> {
         let fade = if self.still { 0.0 } else { FADE_S };
-        let over = |s: &mut Shown| now >= s.until + fade;
+        // One that ended before it appeared has nothing to fade.
+        let over = |s: &mut Shown| now >= s.until + fade || s.until <= s.born;
         let ended = self.shown.extract_if(.., over).filter(Shown::is_card).map(|s| s.id);
         self.gone.extend(ended);
+        // The card it opens may have ended meanwhile.
+        let open = |id: &str| self.shown.iter().any(|s| s.id == id && s.until > now);
+        if let Some(c) = self.cursor.as_mut().filter(|c| c.pulls.is_some() && !open(&c.id)) {
+            c.until = c.until.min(now);
+        }
         self.cursor.take_if(|c| now >= c.until + fade);
         let marks = self.shown.iter().map(|s| {
             let moving = (now < s.born + settles(&s.mark) || s.steps(now)) && !self.still;
@@ -429,6 +435,10 @@ impl Scene {
         let t = if c.takes > 0.0 { ease_in_out(part(now - c.at, c.takes)) } else { 1.0 };
         let bob = c.bobs && !self.still && t >= 1.0 && (now - c.at).rem_euclid(1.0) >= 0.5;
         Some(c.from.lerp(c.to, t) + vec2(0.0, if bob { CELL } else { 0.0 }))
+    }
+    /// The orb itself is on its way as the crosshair. While that only waits, the orb is back at the pointer.
+    pub(crate) fn travels(&self) -> bool {
+        self.cursor.is_some() && self.waits.is_none()
     }
     /// How much is left of something that ends at `until`.
     pub(super) fn left(&self, now: f64, until: f64) -> f32 {
