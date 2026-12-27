@@ -73,6 +73,9 @@ impl Search for FakeSearch {
         if *self.offline.lock() {
             return Err(AlfredError::user("offline"));
         }
+        if self.title.lock().is_empty() {
+            return Ok(vec![]);
+        }
         Ok(vec![NewsItem { title: self.title.lock().clone(), source: "Wire".into(), ..Default::default() }])
     }
 }

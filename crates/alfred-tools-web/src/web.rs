@@ -1,6 +1,9 @@
 //! web_search and news_brief.
+use alfred_core::services::NewsItem;
 use alfred_core::tool::{integer, string, strings};
-use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
+
+use crate::news;
 
 /// The text cut at a sentence end: the full answer is on screen.
 pub(crate) fn spoken(text: &str, limit: usize) -> String {
@@ -17,13 +20,13 @@ pub fn register(reg: &mut Registry) {
         Tool::new(
             "web_search",
             "Searches the web. Use for current facts, events, prices or anything you are unsure of, instead \
-             of guessing; not for settled facts you know. Modes: search (default), news (headlines only: no \
-             dates, no details), research (a thorough answer), price (what something costs), compare (items \
-             side by side).",
+             of guessing; not for settled facts you know. Modes: search (default), news (headlines and \
+             the day they were published, no details), research (a thorough answer), price (what something \
+             costs), compare (items side by side).",
             web_search,
         )
         .param("query", string("Search query or topic."))
-        .param("mode", string("Leave out for a normal search, and always for when, where, who or why something happened. news = only a list of headlines, without dates | research | price | compare. If one mode did not answer, change the mode, not the words"))
+        .param("mode", string("Leave out for a normal search, and always for when, where, who or why something happened. news = only a list of headlines | research | price | compare. If one mode did not answer, change the mode, not the words"))
         .param("items", strings("Items to compare (compare mode)."))
         .param("aspect", string("What to compare: price | specs | reviews | features"))
         .required(&["query"])
@@ -49,20 +52,13 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let query = args.str("query");
     let items = args.list("items");
     let mode = if items.is_empty() { args.str_or("mode", "search").to_lowercase() } else { "compare".into() };
-    let asked = match mode.as_str() {
-        "compare" => {
-            let aspect = Some(args.str("aspect"))
-                .filter(|a| !a.is_empty())
-                .unwrap_or_else(|| "features, price and reviews".into());
-            let what = if items.is_empty() { query.clone() } else { items.join(", ") };
-            format!("Compare {what} in terms of {aspect}. Give specific facts.")
-        }
-        "research" => format!(
-            "Comprehensive, detailed explanation of: {query}. Include background, key facts and the \
-             current state."
-        ),
-        "price" => format!("Current price of {query}: how much does it cost today?"),
-        _ => query.clone(),
+    let asked = if mode == "compare" {
+        let aspect = Some(args.str("aspect")).filter(|a| !a.is_empty());
+        let aspect = aspect.unwrap_or_else(|| "features, price and reviews".into());
+        let what = if items.is_empty() { query.clone() } else { items.join(", ") };
+        format!("{what} in terms of {aspect}")
+    } else {
+        query.clone()
     };
     let search = ctx.services.search.need()?;
     // headlines cannot answer these, and the model asks for news all the same
@@ -75,16 +71,24 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
     };
     let news = mode == "news" && !words.iter().enumerate().any(asks);
     let research = mode == "research";
-    let mode = if news { "news" } else { "search" };
+    let mode = match mode.as_str() {
+        "news" if news => "news",
+        known @ ("research" | "price" | "compare") => known,
+        _ => "search",
+    };
     // not declared: only a sub-agent of delegate_task asks for it, the voice would read addresses out
     let helper = args.bool("pages", false);
     let (text, pages) =
         if helper { search.found(&asked, mode)? } else { (search.web(&asked, mode)?, vec![]) };
     if text.is_empty() {
+        if let Some(why) = search.down() {
+            bail!("{why}");
+        }
         if let Some(why) = ctx.services.llm.get().and_then(|llm| llm.trouble()) {
             bail!("I could not search the web for {query}. {why}");
         }
-        return Ok(format!("I found nothing on the web for {query}."));
+        let nothing = format!("I found nothing on the web for {query}.");
+        return if helper { Err(AlfredError::user(nothing)) } else { Ok(nothing) }; // for it a step that failed
     }
     ctx.show(&format!("Search: {query}"), &text);
     let sources: String = pages.iter().map(|(title, url)| format!("\n- {title}: {url}")).collect();
@@ -119,8 +123,8 @@ fn news_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
         .iter()
         .zip(1..)
         .map(|(i, n)| {
-            let source = if i.source.is_empty() { String::new() } else { format!(" ({})", i.source) };
-            format!("{n}. {}{source}.", i.title.trim_end_matches('.'))
+            let i = NewsItem { title: i.title.trim_end_matches('.').into(), ..i.clone() };
+            format!("{n}. {}.", news::line(&i))
         })
         .collect();
     Ok(format!("{head}: {}", said.join(" ")))
@@ -141,6 +145,7 @@ pub(crate) mod tests {
         pub asked: Mutex<Vec<(String, String)>>,
         pub answer: Mutex<String>,
         pub headlines: Mutex<usize>,
+        pub down: Mutex<Option<String>>,
     }
     impl Search for FakeSearch {
         fn web(&self, query: &str, mode: &str) -> Res<String> {
@@ -149,6 +154,9 @@ pub(crate) mod tests {
         }
         fn found(&self, query: &str, mode: &str) -> Res<(String, Vec<(String, String)>)> {
             Ok((self.web(query, mode)?, vec![("Paris".into(), "https://a.test/Paris".into())]))
+        }
+        fn down(&self) -> Option<String> {
+            self.down.lock().clone()
         }
         fn news(&self, query: &str, max: usize) -> Res<Vec<NewsItem>> {
             self.asked.lock().push((query.into(), format!("news:{max}")));
@@ -159,7 +167,7 @@ pub(crate) mod tests {
                     url: format!("https://n.example/{n}"),
                     source: "Wire".into(),
                     snippet: "More.".into(),
-                    date: String::new(),
+                    date: "2026-12-26T08:00:00+00:00".into(),
                 })
                 .collect())
         }
@@ -226,9 +234,9 @@ pub(crate) mod tests {
         bed.call("web_search", json!({"query": "x", "mode": "nonsense"}));
         let asked = search.asked.lock();
         assert_eq!(asked[0], ("tariffs".into(), "news".into()));
-        assert!(asked[1].0.starts_with("Comprehensive, detailed explanation of: fusion"));
-        assert!(asked[2].0.starts_with("Current price of a Leica Q3"));
-        assert_eq!(asked[3].0, "Compare Pixel 9, iPhone 16 in terms of price. Give specific facts.");
+        assert_eq!(asked[1], ("fusion".into(), "research".into()));
+        assert_eq!(asked[2], ("a Leica Q3".into(), "price".into()));
+        assert_eq!(asked[3], ("Pixel 9, iPhone 16 in terms of price".into(), "compare".into()));
         assert_eq!(asked[4], ("x".into(), "search".into()));
         drop(asked);
         for (query, mode) in [
@@ -262,6 +270,10 @@ pub(crate) mod tests {
         search.answer.lock().clear();
         *search.headlines.lock() = 0;
         assert_eq!(bed.call("web_search", json!({"query": "zzz"})), "I found nothing on the web for zzz.");
+        assert!(!bed.run("web_search", json!({"query": "zzz"})).failed);
+        assert!(bed.run("web_search", json!({"query": "zzz", "pages": true})).failed, "a step of a helper");
+        *search.down.lock() = Some("Web search does not work right now.".into());
+        assert_eq!(bed.call("web_search", json!({"query": "zzz"})), "Web search does not work right now.");
         assert!(shown(&bed).is_empty());
         assert_eq!(bed.call("web_search", json!({})), "Missing: query.");
         assert_eq!(bed.call("news_brief", json!({})), "I could not get any headlines right now.");
@@ -275,7 +287,11 @@ pub(crate) mod tests {
     fn news_brief_honours_count_and_topic() {
         let (bed, search) = bed();
         let said = bed.call("news_brief", json!({"topic": "AI", "count": 2}));
-        assert_eq!(said, "Headlines on AI: 1. Headline 1 (Wire). 2. Headline 2 (Wire).");
+        assert_eq!(
+            said,
+            "Headlines on AI: 1. Headline 1 (Wire, published 26 Dec 2026). 2. Headline 2 (Wire, published 26 \
+             Dec 2026)."
+        );
         assert!(shown(&bed)[0].1.contains("https://n.example/2"));
         let said = bed.call("news_brief", json!({"count": 99}));
         assert!(said.starts_with("Headlines: 1.") && said.contains("10. Headline 10"));

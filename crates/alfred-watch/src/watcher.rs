@@ -297,7 +297,7 @@ impl Watcher {
     }
 
     /// Blocking. Checks every topic not yet checked today and speaks the alerts. A failed
-    /// search leaves the topic for the next round; a first check never alerts.
+    /// or empty search leaves the topic for the next round; a first check never alerts.
     fn check_topics(&self) {
         let (Some(memory), Some(search)) = (self.services.memory.get(), self.services.search.get()) else {
             return;
@@ -306,7 +306,7 @@ impl Watcher {
         let mut found = vec![];
         for (key, m) in Self::monitors(&*memory) {
             if m.is_object() && m.s("last_check") != today {
-                match search.news(&name_of(&m, &key), 5) {
+                match search.headlines(&name_of(&m, &key), 5) {
                     Ok(items) => found.push((key, items)),
                     Err(e) => log::warn!("news check failed: {e}"),
                 }
@@ -322,12 +322,12 @@ impl Watcher {
             let mut monitors = Self::monitors(&*memory);
             for (key, items) in found {
                 let Some(m) = monitors.get_mut(&key).filter(|m| m.is_object()) else { continue };
-                m["last_check"] = json!(today);
                 let Some(top) = items.first() else { continue };
                 let title = top.title.trim();
                 if title.is_empty() {
                     continue;
                 }
+                m["last_check"] = json!(today);
                 let (old, new) = (m.s("last_hash").to_owned(), hash(title));
                 m["last_hash"] = json!(new);
                 if !old.is_empty() && old != new {

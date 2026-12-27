@@ -1053,7 +1053,8 @@ words or came from a tool (`Links`), never because a model wrote it. In a browse
 marked `risky` goes to the on-screen Yes/No (`Given::approve`) and the job goes on after a Yes; any other
 question ends the tree. What such a child, or one that changes files, did without proof is not tried again.
 Stop is `Cancel::stop`: unlike a call the server takes back, a job that ends after its timeout is still
-reported.
+reported. A research child searches three times at most, never on its last step, and ends when it repeats a
+search that brought nothing; while `Search::down` no research begins unless a page is known.
 
 ```rust
 //! What the screen is told about a tool at work (`Event::Job`), and the Stop button's way back to it.
@@ -2529,11 +2530,17 @@ pub struct NewsItem {
     pub date: String,
 }
 pub trait Search: Send + Sync {
-    /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
+    /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare" (query: "A, B in
+    /// terms of price"), or "background", a search that nobody waits for and that may take longer.
     fn web(&self, query: &str, mode: &str) -> Res<String>;
     /// web(), and the pages it came from. None for news.
     fn found(&self, query: &str, mode: &str) -> Res<(String, Pages)> { /* see the source */ }
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
+    /// news() without grounded search, for checks that nobody asked for. Err when the feed cannot be read.
+    fn headlines(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>> { /* see the source */ }
+    /// Why no search can be answered right now: grounded search is closed and the free sources just failed.
+    /// Asks nobody.
+    fn down(&self) -> Option<String> { None }
     /// The words of a public web page.
     fn page(&self, url: &str) -> Res<String> { /* see the source */ }
 }

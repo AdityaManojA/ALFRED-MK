@@ -246,7 +246,7 @@ What changes on the way, with the same result for the user:
 | mss | `screencapture` to a temp file |
 | Qt Multimedia | AVPlayer in a native view over the egui window |
 | yt_dlp module, youtube_transcript_api | the `yt-dlp` program (`-J`, subtitles as json3); a plain sentence when it is not installed |
-| ddgs | grounded Gemini search first, then DuckDuckGo's HTML page; news from Google News RSS |
+| ddgs | grounded Gemini search first, then Wikipedia with Google News RSS, then DuckDuckGo's HTML page; news from Google News RSS |
 | pdfplumber, python-docx, python-pptx, openpyxl | pdf-extract (then Gemini for scans), zip and quick-xml, calamine |
 | pyautogui | CGEvent on macOS; PowerShell or xdotool elsewhere |
 

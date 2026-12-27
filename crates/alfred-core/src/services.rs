@@ -247,13 +247,23 @@ pub struct NewsItem {
     pub date: String,
 }
 pub trait Search: Send + Sync {
-    /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
+    /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare" (query: "A, B in
+    /// terms of price"), or "background", a search that nobody waits for and that may take longer.
     fn web(&self, query: &str, mode: &str) -> Res<String>;
     /// web(), and the pages it came from. None for news.
     fn found(&self, query: &str, mode: &str) -> Res<(String, Pages)> {
         self.web(query, mode).map(|t| (t, vec![]))
     }
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
+    /// news() without grounded search, for checks that nobody asked for. Err when the feed cannot be read.
+    fn headlines(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>> {
+        self.news(query, max_results)
+    }
+    /// Why no search can be answered right now: grounded search is closed and the free sources just failed.
+    /// Asks nobody.
+    fn down(&self) -> Option<String> {
+        None
+    }
     /// The words of a public web page.
     fn page(&self, url: &str) -> Res<String> {
         let _ = url;

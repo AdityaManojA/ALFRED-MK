@@ -11,15 +11,27 @@ use scraper::Html;
 
 use crate::search::{CACHE_S, WebSearch, host};
 
-const NEWS_BOUND_S: f64 = 5.0;
-const FEED_MAX: usize = 2_000_000;
-
 /// An empty query is the front page.
 pub(crate) fn headlines(search: &WebSearch, query: &str, max_results: usize) -> Vec<NewsItem> {
-    let n = if max_results == 0 { 5 } else { max_results.min(10) };
+    let found = feed(search, query, max_results).unwrap_or_default();
+    if !found.is_empty() {
+        return found;
+    }
+    let n = count(max_results);
+    let key = format!("news:grounded:n={n}|q={}", query.to_lowercase());
+    cached(search, &key).unwrap_or_else(|| {
+        let items = grounded(search, if query.is_empty() { "world news today" } else { query }, n);
+        keep(search, &key, &items);
+        items
+    })
+}
+
+/// Only the feed. None: it could not be read.
+pub(crate) fn feed(search: &WebSearch, query: &str, max_results: usize) -> Option<Vec<NewsItem>> {
+    let n = count(max_results);
     let key = format!("news:n={n}|q={}", query.to_lowercase());
-    if let Some(hit) = search.core.cache.get(&key) {
-        return hit.as_array().map(|rows| rows.iter().map(unpack).collect()).unwrap_or_default();
+    if let Some(hit) = cached(search, &key) {
+        return Some(hit);
     }
     let url =
         if query.is_empty() { "https://news.google.com/rss" } else { "https://news.google.com/rss/search" };
@@ -27,21 +39,32 @@ pub(crate) fn headlines(search: &WebSearch, query: &str, max_results: usize) -> 
     if !query.is_empty() {
         req = req.query("q", query);
     }
-    let feed = search.core.net.text(&req.timeout(NEWS_BOUND_S).max_bytes(FEED_MAX));
-    let mut items = match feed {
-        Ok(xml) => parse_feed(&xml, n),
-        Err(e) => {
-            log::warn!("news feed failed: {e}");
-            vec![]
-        }
-    };
-    if items.is_empty() {
-        items = grounded(search, if query.is_empty() { "world news today" } else { query }, n);
-    }
+    let items = search.source("news", req, |xml| xml.contains("<rss").then(|| parse_feed(xml, n)))?;
+    keep(search, &key, &items);
+    Some(items)
+}
+
+fn count(max_results: usize) -> usize {
+    if max_results == 0 { 5 } else { max_results.min(10) }
+}
+
+fn cached(search: &WebSearch, key: &str) -> Option<Vec<NewsItem>> {
+    let hit = search.core.cache.get(key)?;
+    Some(hit.as_array().map(|rows| rows.iter().map(unpack).collect()).unwrap_or_default())
+}
+
+fn keep(search: &WebSearch, key: &str, items: &[NewsItem]) {
     if !items.is_empty() {
-        search.core.cache.put(&key, items.iter().map(pack).collect(), CACHE_S);
+        search.core.cache.put(key, items.iter().map(pack).collect(), CACHE_S);
     }
-    items
+}
+
+/// "Headline (Source, published 26 Dec 2026)", with what is known.
+pub(crate) fn line(item: &NewsItem) -> String {
+    let day = DateTime::parse_from_rfc3339(&item.date).map(|d| d.format("published %-d %b %Y").to_string());
+    let known: Vec<String> =
+        [item.source.clone(), day.unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect();
+    if known.is_empty() { item.title.clone() } else { format!("{} ({})", item.title, known.join(", ")) }
 }
 
 fn grounded(search: &WebSearch, about: &str, n: usize) -> Vec<NewsItem> {
@@ -195,6 +218,7 @@ mod tests {
             s.web("world", "news").unwrap(),
             "Rates held steady again (Google)\nA new rover lands on Mars (Google)"
         );
+        assert!(s.headlines("world", 5).is_err(), "a check that nobody asked for");
         bed.net.on_error("news.google.com", "I could not reach news.google.com.");
         assert!(s.news("mars", 5).unwrap().is_empty());
     }

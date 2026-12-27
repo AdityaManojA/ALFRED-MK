@@ -90,8 +90,13 @@ fn a_busy_round_is_skipped_and_a_failed_search_is_retried() {
     bed.time.advance(1800.0);
     assert_eq!(f.search.calls.lock().len(), 1);
     *f.search.offline.lock() = false;
+    let title = std::mem::take(&mut *f.search.title.lock()); // no headline is no check either
     bed.time.advance(1800.0);
-    assert_eq!(f.search.calls.lock().len(), 2);
+    *f.search.title.lock() = title;
+    bed.time.advance(1800.0);
+    assert_eq!(f.search.calls.lock().len(), 3);
+    bed.time.advance(1800.0);
+    assert_eq!(f.search.calls.lock().len(), 3);
     assert_eq!(bed.time.armed(), 1);
 }
 

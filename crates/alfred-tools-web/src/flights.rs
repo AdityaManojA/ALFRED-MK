@@ -1,4 +1,4 @@
-//! flight_finder: opens Google Flights and reads back a grounded summary.
+//! flight_finder: opens Google Flights and reads back a short summary from the web.
 use alfred_core::tool::{boolean, integer, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
 use chrono::{Datelike, Days, NaiveDate};
@@ -118,7 +118,8 @@ fn flight_finder(args: &Args, ctx: &ToolCtx) -> Res<String> {
         ask += &format!(", {cabin} class");
     }
     ask += ". In two sentences: which airlines fly it, how long it takes and the typical lowest fare.";
-    let summary = ctx.services.llm.get().and_then(|l| l.search(&ask, 20.0).or_else(|| l.trouble()));
+    let found = ctx.services.search.get().and_then(|s| s.web(&ask, "search").ok()).filter(|t| !t.is_empty());
+    let summary = found.or_else(|| ctx.services.llm.get()?.trouble());
     let summary = summary.unwrap_or_default();
     let said = format!("Google Flights is open for {trip}. {}", spoken(summary.trim(), 500));
     Ok(said.trim().to_owned())
@@ -126,7 +127,10 @@ fn flight_finder(args: &Args, ctx: &ToolCtx) -> Res<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::web::tests::FakeSearch;
     use alfred_core::testkit::TestBed;
     use alfred_core::{AlfredError, json};
     use url::Url;
@@ -139,10 +143,12 @@ mod tests {
         Url::parse(url).unwrap().query_pairs().into_owned().collect()
     }
 
-    fn bed() -> TestBed {
+    fn bed() -> (TestBed, Arc<FakeSearch>) {
         let bed = TestBed::with(register);
+        let search = Arc::new(FakeSearch::default());
+        bed.services.search.set(search.clone());
         bed.time.set_now(date(2026, 12, 26).and_hms_opt(9, 0, 0).unwrap());
-        bed
+        (bed, search)
     }
 
     #[test]
@@ -185,8 +191,8 @@ mod tests {
 
     #[test]
     fn opens_the_search_and_summarises() {
-        let bed = bed();
-        bed.llm.reply("Emirates and British Airways fly it in about seven hours.");
+        let (bed, search) = bed();
+        *search.answer.lock() = "Emirates and British Airways fly it in about seven hours.".into();
         let said = bed.call(
             "flight_finder",
             json!({"origin": "Dubai", "destination": "London", "date": "2027-03-14",
@@ -204,13 +210,13 @@ mod tests {
             query(url)[0].1,
             "Flights from Dubai to London on 2027-03-14 returning 2027-03-21 for 2 adults business class"
         );
-        assert!(bed.llm.asked.lock()[0].contains("business"));
+        assert!(search.asked.lock()[0].0.contains("business"));
         assert!(bed.session.texts().is_empty());
     }
 
     #[test]
     fn a_used_up_quota_is_said() {
-        let bed = bed();
+        let (bed, _) = bed();
         *bed.llm.trouble.lock() = Some("The Gemini quota is used up.".into());
         let args = json!({"origin": "Dubai", "destination": "London", "date": "2027-03-14"});
         assert!(bed.call("flight_finder", args).ends_with("2027. The Gemini quota is used up."));
@@ -218,7 +224,7 @@ mod tests {
 
     #[test]
     fn no_summary_and_bad_input() {
-        let bed = bed();
+        let (bed, _) = bed();
         let go = |date: &str, back: &str| {
             bed.call(
                 "flight_finder",
