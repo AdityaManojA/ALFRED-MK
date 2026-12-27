@@ -495,6 +495,7 @@ impl<N: Native> AxDriver for Ax<N> {
         }
         let (x, y, w, h) = self.frame(&el).ok_or_else(|| user!("That element has no position on screen."))?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
+        alfred_core::marks::let_through(&self.core);
         if !self.native.click(x, y) {
             bail!("I could not click that element.");
         }

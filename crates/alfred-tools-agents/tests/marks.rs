@@ -443,6 +443,7 @@ fn login() -> Value {
         "edges": [
             {"from": "ask", "to": "ok"}, {"from": "OK", "to": "in", "label": "yes"},
             {"from": "ok", "to": "ask", "label": "no"}, {"from": "ok", "to": "ask"}, {"from": "in", "to": "in"},
+            {"from": "ok", "to": "ask", "label": "expired"}, {"from": "ok", "to": "ask", "label": "no"},
         ],
     })
 }
@@ -460,7 +461,7 @@ fn a_diagram_is_checked_before_it_is_drawn() {
         ("card/login", "Login", 3, true)
     );
     let arrows: Vec<_> = edges.iter().map(|e| (e.from, e.to, e.label.as_str())).collect();
-    assert_eq!(arrows, [(0, 1, ""), (1, 2, "yes"), (1, 0, "no")]);
+    assert_eq!(arrows, [(0, 1, ""), (1, 2, "yes"), (1, 0, "no / expired")]);
 
     let bad = |change: &dyn Fn(&mut Value)| {
         let mut args = login();
@@ -472,6 +473,10 @@ fn a_diagram_is_checked_before_it_is_drawn() {
     assert!(bad(&|a| a["nodes"][1]["id"] = "ask".into()).contains("Two nodes have the id ask"));
     let many: Vec<Value> = (0..17).map(|i| json!({"id": format!("n{i}"), "text": "x"})).collect();
     assert!(bad(&|a| a["nodes"] = many.clone().into()).contains("at most 16"));
+    let ids: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+    let pairs = ids.iter().flat_map(|a| ids.iter().map(move |b| json!({"from": a, "to": b})));
+    let arrows: Vec<Value> = pairs.filter(|e| e["from"] != e["to"]).take(33).collect();
+    assert!(bad(&|a| (a["nodes"], a["edges"]) = (json!(ids), json!(arrows))).contains("at most 32"));
     assert_eq!(cards(&bed).len(), 1, "nothing half done is drawn");
 }
 
@@ -519,6 +524,97 @@ fn a_step_waits_for_the_voice_and_highlights_a_box_that_is_there() {
     assert!(step("ask").contains("no diagram on the screen"));
 }
 
+fn last_step(bed: &TestBed) -> Option<(String, Vec<usize>)> {
+    bed.seen(EventKind::Marks).into_iter().rev().find_map(|e| match e {
+        Event::Marks { op: MarkOp::Step { id, nodes } } => Some((id, nodes)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_step_goes_to_a_diagram_that_is_still_up() {
+    let (bed, ..) = bed("Notes");
+    let step = |node: &str| {
+        alfred_core::time::Clock::wait(&*bed.time, 2.0, &Default::default());
+        show(&bed, json!({"action": "step", "node": node}))
+    };
+    let gone = |id: &str| bed.core.bus.publish(Event::Marks { op: MarkOp::Gone { id: id.into() } });
+    show(&bed, login());
+    let pay = json!({"action": "diagram", "title": "Checkout", "nodes": [
+        {"id": "cart", "text": "Ask for the cart"}, {"id": "pay", "text": "Pay"}]});
+    show(&bed, pay);
+    step("pay");
+    assert_eq!(last_step(&bed), Some(("card/checkout".into(), vec![1])));
+    step("ask");
+    assert_eq!(last_step(&bed), Some(("card/login".into(), vec![0])), "an id goes before words");
+    assert!(
+        step("logout").contains("no box logout. Its boxes: cart, pay; and of the one before: ask, ok, in.")
+    );
+    gone("card/checkout");
+    assert!(step("in").starts_with("Highlighted"));
+
+    // another kind of card took its place
+    show(&bed, json!({"action": "checklist", "title": "Login", "lines": ["a"]}));
+    assert!(step("ask").contains("no diagram on the screen"));
+}
+
+#[test]
+fn cards_without_a_title_do_not_replace_each_other() {
+    let (bed, ..) = bed("Notes");
+    let mut diagram = login();
+    diagram["title"] = "".into();
+    show(&bed, diagram);
+    show(&bed, json!({"action": "timeline", "lines": ["1969 | Moon"]}));
+    let all = cards(&bed);
+    assert_ne!(all[0].0, all[1].0);
+    assert!(show(&bed, json!({"action": "step", "node": "ask"})).starts_with("Highlighted"));
+    assert_eq!(last_step(&bed).unwrap().0, all[0].0);
+}
+
+#[test]
+fn steps_that_are_sent_together_do_not_all_happen() {
+    /// While the first step waits for the voice, the second one comes.
+    struct Meanwhile(Box<dyn Fn() + Send + Sync>);
+    impl alfred_core::audio::SpeakerSink for Meanwhile {
+        fn open(&self) {}
+        fn close(&self) {}
+        fn reopen(&self) {}
+        fn play(&self, _pcm: &[i16]) {}
+        fn flush(&self) {}
+        fn pending_s(&self) -> f64 {
+            (self.0)();
+            3.0
+        }
+        fn idle_since(&self) -> Option<f64> {
+            None
+        }
+        fn on_drained(&self, _f: Arc<dyn Fn() + Send + Sync>) {}
+        fn add_tap(&self, _f: alfred_core::audio::TapFn) -> alfred_core::platform::Guarded {
+            unreachable!()
+        }
+        fn device_name(&self) -> String {
+            String::new()
+        }
+    }
+    let bed = Arc::new(bed("Notes").0);
+    let step = |node: &str| show(&bed, json!({"action": "step", "node": node}));
+    show(&bed, login());
+    assert!(step("ask").starts_with("Highlighted"));
+    assert!(step("ok").contains("One step at a time"), "nothing was said since the last one");
+    assert_eq!(last_step(&bed).unwrap().1, [0]);
+
+    let heard = Arc::new(std::sync::Mutex::new(vec![]));
+    let (said, same) = (heard.clone(), bed.clone());
+    let second = move || {
+        said.lock().unwrap().push(show(&same, json!({"action": "step", "node": "in"})));
+    };
+    bed.services.audio_out.set(Arc::new(Meanwhile(Box::new(second))));
+    assert!(step("ok").starts_with("Highlighted"));
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() == 1 && heard[0].contains("One step at a time"), "{heard:?}");
+    assert_eq!(last_step(&bed).unwrap().1, [1]);
+}
+
 #[test]
 fn each_kind_of_card_reads_its_lines() {
     let (bed, ..) = bed("Notes");
@@ -539,16 +635,39 @@ fn each_kind_of_card_reads_its_lines() {
         read,
         [("A page", "a.test", "https://www.a.test/x?q=1"), ("b.test", "b.test", "http://b.test/")]
     );
+    let Ok(Body::Sources(all)) = card("sources", &["Pivot tables | Docs Help | https://a.test/x"]) else {
+        panic!()
+    };
+    assert_eq!(
+        (all[0].title.as_str(), all[0].url.as_str()),
+        ("Pivot tables | Docs Help", "https://a.test/x")
+    );
     for bad in ["x | javascript:alert(1)", "x | file:///etc/passwd", "x | shortcuts://run", "only words"] {
         assert!(card("sources", &[bad]).unwrap_err().contains("no web address"), "{bad}");
     }
     let points = vec![("Jan".into(), 1200.0), ("Feb".into(), -4.5)];
     assert_eq!(card("bar_chart", &["Jan | $1,200", "Feb | -4.5%"]), Ok(Body::Chart { line: false, points }));
+    for (text, want) in [
+        ("1,5", Some(1.5)),
+        ("3,25%", Some(3.25)),
+        ("0,500", Some(0.5)),
+        ("1,00,000", Some(100_000.0)),
+        ("-1,234,567.5", Some(-1_234_567.5)),
+        ("1.234,56", None),
+        ("1,2,3", None),
+    ] {
+        let body = card("bar_chart", &[&format!("a | b | {text}")]);
+        let points = want.map(|v| vec![("a | b".to_owned(), v)]);
+        assert_eq!(body.ok(), points.map(|points| Body::Chart { line: false, points }), "{text}");
+    }
     assert!(card("bar_chart", &["Jan | many"]).unwrap_err().contains("no number"));
     assert!(card("bar_chart", &["Jan | inf"]).unwrap_err().contains("no number"));
     assert!(card("line_chart", &["Jan | 1"]).unwrap_err().contains("at least two"));
     let when = vec![("1969".into(), "Moon".into())];
     assert_eq!(card("timeline", &["1969 | Moon"]), Ok(Body::Timeline(when)));
+    let when = vec![("1969".into(), "Moon | Earth".into())];
+    assert_eq!(card("timeline", &["1969 | Moon | Earth"]), Ok(Body::Timeline(when)));
+    assert!(card("timeline", &["1969 | Moon"; 41]).unwrap_err().contains("at most 40"));
     let list = vec![("a".into(), true), ("b".into(), false), ("c".into(), false)];
     assert_eq!(card("checklist", &["[X] a", "[ ] b", "c"]), Ok(Body::Checklist(list)));
     assert!(card("timeline", &[]).unwrap_err().contains("Tell me in lines"));

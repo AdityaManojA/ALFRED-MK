@@ -272,3 +272,69 @@ fn every_kind_has_a_name_and_a_card_beside_a_thing_leaves_it_free() {
     s.next(3.0);
     assert!(!s.has(true) && !s.is_empty());
 }
+
+#[test]
+fn a_checklist_that_is_sent_again_keeps_what_the_user_ticked() {
+    let mut s = scene();
+    let list = |items: &[(&str, bool)]| Body::Checklist(items.iter().map(|i| (i.0.into(), i.1)).collect());
+    let done = |s: &Scene| match &s.shown[0].mark {
+        Mark::Board { body: Body::Checklist(all), .. } => all.iter().map(|i| i.1).collect::<Vec<_>>(),
+        _ => panic!(),
+    };
+    let click = |s: &mut Scene, n| {
+        let at = s.thing("card/a", n, 5.0, &measure).unwrap();
+        s.press("card/a", at, 5.0, &measure);
+    };
+    add(&mut s, "card/a", list(&[("Train", false), ("Charger", true), ("Keys", false)]), 0.0);
+    click(&mut s, 0);
+    click(&mut s, 1);
+    assert_eq!(done(&s), [true, false, false]);
+    let more = [("Passport", false), ("Train", false), ("Charger", true), ("Keys", true)];
+    for now in [6.0, 7.0] {
+        add(&mut s, "card/a", list(&more), now);
+        assert_eq!(done(&s), [false, true, false, true], "new, by hand, by hand, by the sender");
+    }
+}
+
+#[test]
+fn a_card_makes_room_for_what_is_pointed_at() {
+    let ring = |r: Rect| {
+        let at = Area { x: r.min.x, y: r.min.y, w: r.width(), h: r.height() };
+        let mark = Mark::Ring { at, tag: String::new() };
+        MarkOp::Put { id: "show/mark".into(), mark, secs: 8.0 }
+    };
+    let mut s = scene();
+    add(&mut s, "card/a", short(), 0.0);
+    add(&mut s, "card/b", short(), 0.0);
+    let (a, b) = (place(&s, "card/a", 1.0), place(&s, "card/b", 1.0));
+    let button = Rect::from_center_size(a.center(), vec2(60.0, 20.0));
+    s.apply(ring(button), 1.0, Pos2::ZERO);
+    let now = place(&s, "card/a", 1.0);
+    assert!(!now.intersects(button) && !now.intersects(b) && SCREEN.contains_rect(now), "{now:?}");
+    assert_eq!((now.size(), place(&s, "card/b", 1.0)), (a.size(), b), "the other one stays");
+    add(&mut s, "card/c", short(), 2.0);
+    assert!(!place(&s, "card/c", 2.0).intersects(button), "nor does a new one hide it");
+
+    press(&mut s, "card/a", Button::Full, 3.0);
+    s.apply(ring(button), 3.0, Pos2::ZERO);
+    assert_eq!(place(&s, "card/a", 3.0), now, "no longer full screen");
+
+    // No other place: it ends, unless it is pinned.
+    press(&mut s, "card/b", Button::Pin, 3.0);
+    s.apply(ring(SCREEN), 4.0, Pos2::ZERO);
+    s.next(5.0);
+    assert_eq!(s.frames(5.0, &measure).into_iter().map(|f| f.id).collect::<Vec<_>>(), ["card/b"]);
+}
+
+#[test]
+fn a_click_of_alfred_goes_through_the_cards_for_a_moment() {
+    let mut s = scene();
+    add(&mut s, "card/a", short(), 0.0);
+    press(&mut s, "card/a", Button::Pin, 5.0);
+    assert!(!s.lets_through(5.0));
+    s.apply(MarkOp::Through, 5.0, Pos2::ZERO);
+    assert!(s.lets_through(5.5));
+    let wait = s.next(5.5).expect("it looks again, to take clicks again");
+    assert!(!s.lets_through(5.5 + wait) && wait < 1.0);
+    assert_eq!(s.next(5.5 + wait), None);
+}

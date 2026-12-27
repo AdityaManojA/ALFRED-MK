@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alfred_core::ErrorKind;
+use alfred_core::bus::{Event, EventKind};
+use alfred_core::marks::MarkOp;
 use alfred_core::platform::Perm;
 use alfred_core::testkit::TestBed;
 
@@ -222,9 +224,11 @@ fn nothing_works_without_the_permission() {
 #[test]
 fn press_falls_back_to_a_click() {
     let place = vec![("AXPosition", Val::Point(10.0, 20.0)), ("AXSize", Val::Size(30.0, 11.0))];
-    let (_bed, ax, did) = plain(node(vec![]));
+    let (bed, ax, did) = plain(node(vec![]));
     *ax.refs.lock() = vec![refusing(place, &["AXPress"]), refusing(vec![], &["AXPress"])];
     assert_eq!(ax.press(1).unwrap(), "clicked at 25,25");
+    let through = Event::Marks { op: MarkOp::Through };
+    assert_eq!(bed.seen(EventKind::Marks), [through], "a card over it lets the click through");
     assert_eq!(*did.lock(), ["AXPress", "click 25 25.5"]);
     assert_eq!(say(ax.press(2)), "That element has no position on screen.");
 }

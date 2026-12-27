@@ -1,7 +1,7 @@
 //! computer_control.
 use std::io::Write;
 
-use alfred_core::marks::{Area, Mark, Pointing};
+use alfred_core::marks::{self, Area, Mark, Pointing};
 use alfred_core::platform::Button;
 use alfred_core::services::Ask;
 use alfred_core::text::ratio;
@@ -121,6 +121,7 @@ fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
 fn click(ctx: &ToolCtx, x: i32, y: i32, button: Button, count: u8, words: &str) -> Res<()> {
     let point = Pointing::new(ctx);
     point.show(words, Some(Mark::Target { to: Area::point(x, y) }))?;
+    marks::let_through(&ctx.core);
     no_question_open(ctx)?; // one may have opened meanwhile
     ctx.platform.click(x, y, button, count)
 }
@@ -333,10 +334,11 @@ mod tests {
         let click = json!({"action": "click", "x": 5, "y": 6});
         say(&bed, click.clone());
         let ops = bed.seen(EventKind::Marks);
-        assert_eq!(ops.len(), 3);
+        assert_eq!(ops.len(), 4);
         let target = Mark::Target { to: Area::point(5, 6) };
         assert!(matches!(&ops[1], Event::Marks { op: MarkOp::Put { mark, .. } } if *mark == target));
-        assert_eq!(ops[2], Event::Marks { op: MarkOp::Clear { group: "task/".into() } });
+        assert_eq!(ops[2], Event::Marks { op: MarkOp::Through }, "a card over it lets the click through");
+        assert_eq!(ops[3], Event::Marks { op: MarkOp::Clear { group: "task/".into() } });
 
         // cancelled while the crosshair is on its way: no click
         let ctx = bed.ctx();

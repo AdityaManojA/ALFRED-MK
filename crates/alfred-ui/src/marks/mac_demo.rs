@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use alfred_core::Core;
 use alfred_core::bus::Event;
-use alfred_core::marks::{Body, Edge, Mark, MarkOp, Node, Source};
+use alfred_core::marks::{Area, Body, Edge, Mark, MarkOp, Node, Source};
 use egui::{Pos2, Rect, Vec2, vec2};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::NSPoint;
 
-use super::cards::Button;
+use super::cards::{Act, Button};
 use super::mac::{Glass, pump, text_width, with};
 
 /// One card of each kind: (id, heading, body).
@@ -84,8 +84,11 @@ pub(super) fn samples() -> Vec<(&'static str, &'static str, Body)> {
 
 /// Sends a press and a release to the panel of `id`, as the window server would.
 fn click(app: &NSApplication, id: &str, which: Button) -> bool {
+    click_at(app, id, |g| g.scene.button(id, which, g.core.clock.mono(), &text_width))
+}
+fn click_at(app: &NSApplication, id: &str, at: impl Fn(&Glass) -> Option<Pos2>) -> bool {
     let found = with(|g, _| {
-        let at = g.scene.button(id, which, g.core.clock.mono(), &text_width)?;
+        let at = at(g)?;
         let card = g.cards.iter().find(|c| c.id == id)?;
         Some((at, card.panel.clone(), rect_of(g, id)?))
     });
@@ -165,6 +168,28 @@ pub(super) fn demo_cards(
         "several cards lie side by side",
         places.len() == all.len() && places.iter().enumerate().all(apart),
     );
+    let shows = |id: &str| with(|g, _| rect_of(g, id).and(g.scene.body(id).cloned())).flatten();
+    let before = shows("card/list");
+    click_at(app, "card/list", |g| g.scene.thing("card/list", 1, g.core.clock.mono(), &text_width));
+    let ticked = |b: Option<Body>| match b {
+        Some(Body::Checklist(all)) => all.into_iter().map(|i| i.1).collect(),
+        _ => vec![],
+    };
+    check(
+        "a click ticks an item",
+        ticked(before) == [true, false] && ticked(shows("card/list")) == [true, true],
+    );
+    // One step below the panel, which would open the browser.
+    let act = with(|g, _| {
+        let now = g.core.clock.mono();
+        let at = g.scene.thing("card/sources", 0, now, &text_width)?;
+        g.scene.press("card/sources", at, now, &text_width)
+    });
+    let page = Act::Open("https://example.com/".into());
+    check("a click on a source asks for its page (the browser is not opened)", act.flatten() == Some(page));
+    click(app, "card/time", Button::Close);
+    pump(app, 0.5);
+    check("the x closes its card and no other", !is_up("card/time") && is_up("card/list"));
     clear();
     pump(app, 0.5);
 
@@ -196,6 +221,18 @@ pub(super) fn demo_cards(
     let on = |p: Pos2| number.is_some_and(|n| under(p).contains(&n));
     check("a card takes the clicks on itself", on(start.center()));
     check("a click beside it goes through", !on(start.left_center() - vec2(8.0, 0.0)));
+    send(MarkOp::Through);
+    pump(app, 0.15);
+    check("a click of ALFRED's own goes through a card", !on(start.center()));
+    pump(app, 1.2);
+    check("then the card takes clicks again", on(start.center()));
+    let button = Rect::from_center_size(start.center(), vec2(80.0, 24.0));
+    let at = Area { x: button.min.x, y: button.min.y, w: button.width(), h: button.height() };
+    send(MarkOp::Put { id: "show/mark".into(), mark: Mark::Ring { at, tag: String::new() }, secs: 1.0 });
+    pump(app, 0.3);
+    check("a card makes room for what is pointed at", rect(long.0).is_some_and(|r| !r.intersects(button)));
+    pump(app, 1.2);
+    let start = rect(long.0).unwrap_or(Rect::ZERO);
     let bar = start.min + vec2(20.0, 12.0);
     drag(app, long.0, bar, vec2(-90.0, 30.0));
     let now = rect(long.0).unwrap_or(Rect::ZERO);

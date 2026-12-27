@@ -32,13 +32,14 @@ impl Glass {
     /// One panel for each card that is up, where it is now.
     pub(super) fn sync_cards(&mut self, now: f64, mtm: MainThreadMarker) {
         let frames = self.scene.frames(now, &text_width);
+        let through = self.scene.lets_through(now);
         self.cards.extract_if(.., |c| !frames.iter().any(|f| f.id == c.id)).for_each(|c| c.panel.close());
         for f in frames {
             let card = match self.cards.iter().position(|c| c.id == f.id) {
                 Some(i) => &self.cards[i],
                 None => {
                     let panel = glazing(mtm, unflip(f.rect, mtm), true, self.photographed);
-                    panel.setIgnoresMouseEvents(false);
+                    panel.setIgnoresMouseEvents(through);
                     let view = card_view(mtm, &f.id, f.rect);
                     panel.setContentView(Some(&view));
                     panel.orderFrontRegardless();
@@ -46,6 +47,9 @@ impl Glass {
                     &self.cards[self.cards.len() - 1]
                 }
             };
+            if card.panel.ignoresMouseEvents() != through {
+                card.panel.setIgnoresMouseEvents(through);
+            }
             let (_, rect, picture) = card.view.ivars();
             if rect.replace(f.rect) != f.rect {
                 card.panel.setFrame_display(unflip(f.rect, mtm), false);

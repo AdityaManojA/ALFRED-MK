@@ -478,7 +478,7 @@ pub(crate) fn during(core: &Arc<Core>, hold: f64, job: Box<dyn FnOnce() + Send>)
     Ok(())
 }
 
-/// Shows every mark once, then every card and its controls, about 25 s, through the real channel. Says what it found out about focus and
+/// Shows every mark once, then every card and its controls, about 30 s, through the real channel. Says what it found out about focus and
 /// clicks.
 pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;

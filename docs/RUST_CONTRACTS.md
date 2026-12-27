@@ -1175,6 +1175,8 @@ pub enum MarkOp {
     Clear { group: String },
     /// Moves the highlight of the diagram `id` to these nodes.
     Step { id: String, nodes: Vec<usize> },
+    /// For a moment the cards let clicks through: ALFRED is about to make one.
+    Through,
     /// The screen says that the card `id` is no longer there: closed, cleared or expired.
     Gone { id: String },
 }
@@ -1190,6 +1192,9 @@ pub fn rank(label: &str, words: &str) -> Option<u8> { /* see the source */ }
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool { /* see the source */ }
+/// Call it right before a click of ALFRED's own at a place on the screen: a card may lie over it, and
+/// would take the click.
+pub fn let_through(core: &Core) { /* see the source */ }
 pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) { /* see the source */ }
 pub fn clear(ctx: &ToolCtx, group: &str) { /* see the source */ }
 

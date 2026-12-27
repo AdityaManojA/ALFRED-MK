@@ -5,7 +5,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, LIT, Prim};
 use super::scene::{
-    CARD_S, FADE_S, GLIDE_S, Ink, LINE, Scene, Shown, ease_in_out, ease_out, part, rect, wrap,
+    CARD_S, FADE_S, GLIDE_S, Ink, LINE, Scene, Shown, ease_in_out, ease_out, part, place_of, rect, wrap,
 };
 use super::sheets::{self, Hit, Measure, Sheet, sheet};
 
@@ -34,6 +34,8 @@ pub(crate) struct Desk {
     step: Option<Step>,
     /// The highlighted boxes have to come into view.
     seek: bool,
+    /// A checklist as it was sent, before the user ticked anything.
+    sent: Vec<(String, bool)>,
 }
 impl Desk {
     pub(crate) fn is_kept(&self) -> bool {
@@ -122,17 +124,35 @@ impl Shown {
 }
 
 impl Scene {
-    /// A card that is sent again keeps its place and its pin; the oldest goes when there are too many.
+    /// A card that is sent again keeps its place, its pin and what the user ticked; the oldest goes when
+    /// there are too many.
     pub(crate) fn admit(&mut self, new: &mut Shown, now: f64) {
+        let mut sent = vec![];
+        if let Mark::Board { body: Body::Checklist(all), .. } = &new.mark {
+            sent.clone_from(all);
+        }
         if let Some(i) = self.shown.iter().position(|s| s.id == new.id && s.is_card()) {
             let old = self.shown.remove(i);
             if old.until > now {
+                if let (
+                    Mark::Board { body: Body::Checklist(all), .. },
+                    Mark::Board { body: Body::Checklist(had), .. },
+                ) = (&mut new.mark, &old.mark)
+                {
+                    // Whoever sends it does not know what the user did: only what it changed itself counts.
+                    for item in all {
+                        if let Some(i) = old.desk.sent.iter().position(|s| s == item) {
+                            item.1 = had[i].1;
+                        }
+                    }
+                }
                 let Desk { rect, held, sized, pinned, full, .. } = old.desk;
                 let rect = rect.filter(|_| held);
                 new.desk = Desk { rect, held, sized, pinned, full, ..Desk::default() };
                 new.until = if pinned { f64::INFINITY } else { new.until };
             }
         }
+        new.desk.sent = sent;
         let alive = |s: &&mut Shown| s.is_card() && s.until > now;
         if self.shown.iter_mut().filter(alive).count() >= MOST
             && let Some(old) = self.shown.iter_mut().filter(alive).find(|s| !s.desk.pinned)
@@ -153,6 +173,39 @@ impl Scene {
     fn card(&mut self, id: &str, now: f64) -> Option<&mut Shown> {
         self.shown.iter_mut().find(|s| s.id == id && s.is_card() && s.until > now)
     }
+    /// Where no card may lie: on the others, and on what a mark points at.
+    fn taken(&self, id: &str, now: f64) -> Vec<Rect> {
+        let others = self.shown.iter().filter(|o| o.id != id && o.until > now);
+        let place = |o: &Shown| if o.is_card() { o.desk.rect } else { place_of(&o.mark).map(rect) };
+        others.filter_map(place).collect()
+    }
+    /// Something at `at` is about to be pointed at: a card that hides it moves, or ends when there is no
+    /// other place and it is not pinned.
+    pub(crate) fn make_room(&mut self, at: Rect, now: f64) {
+        let around = at.expand(9.0);
+        for i in 0..self.shown.len() {
+            let s = &self.shown[i];
+            let Some(r) = s.desk.rect.filter(|_| s.is_card() && s.until > now) else { continue };
+            let screen = self.screen_of(r);
+            let seen = if s.desk.full { room_on(screen) } else { r };
+            if !seen.intersects(around) {
+                continue;
+            }
+            let mut place = r;
+            if r.intersects(around) {
+                let mut taken = self.taken(&s.id, now);
+                taken.push(at);
+                place = draw::place_free(r.size(), beside(s), &taken, screen);
+            }
+            let s = &mut self.shown[i];
+            s.desk.full = false;
+            if !place.intersects(around) {
+                s.desk.rect = Some(place);
+            } else if !s.desk.pinned {
+                s.until = now;
+            }
+        }
+    }
     fn screen_of(&self, r: Rect) -> Rect {
         let on = self.screens.iter().find(|s| s.contains(r.center()));
         on.or(self.screens.first()).copied().unwrap_or(r)
@@ -168,9 +221,8 @@ impl Scene {
                 let by = beside(s);
                 let about = Rect::from_center_size(by.map_or(pointer, |b| b.center()), Vec2::ZERO);
                 let screen = self.screen_of(about);
-                let others = self.shown.iter().filter(|o| o.id != s.id && o.until > now);
-                let taken: Vec<Rect> = others.filter_map(|o| o.desk.rect).collect();
-                let place = draw::place_free(natural(title, body, screen, measure), by, &taken, screen);
+                let size = natural(title, body, screen, measure);
+                let place = draw::place_free(size, by, &self.taken(&s.id, now), screen);
                 self.shown[i].desk.rect = Some(place);
             }
             if self.shown[i].desk.seek {
@@ -429,6 +481,15 @@ impl Scene {
             self.face(s, now, measure).buttons.iter().find(|b| b.2.contains(p)).map(|b| b.0)
         });
         self.hot = on.map(|b| (id.to_owned(), b));
+    }
+    pub(crate) fn body(&self, id: &str) -> Option<&Body> {
+        self.shown.iter().find(|s| s.id == id).and_then(parts).map(|p| p.1)
+    }
+    /// The middle of the `n`th item or source of a card, for tests and the demo.
+    pub(crate) fn thing(&self, id: &str, n: usize, now: f64, measure: Measure) -> Option<Pos2> {
+        let s = self.shown.iter().find(|s| s.id == id && s.is_card() && s.until > now)?;
+        let f = self.face(s, now, measure);
+        Some(f.sheet.hits.get(n)?.0.center() + f.view.min.to_vec2() - f.scroll)
     }
     /// The middle of a button, for tests and the demo.
     pub(crate) fn button(&self, id: &str, which: Button, now: f64, measure: Measure) -> Option<Pos2> {

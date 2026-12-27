@@ -3,11 +3,14 @@ use std::cell::Cell;
 
 use crate::bus::{Event, EventKind};
 use crate::text::elide;
-use crate::{Res, ToolCtx, bail};
+use crate::tool::Cancel;
+use crate::{Core, Res, ToolCtx, bail};
 
 /// Seconds between showing a mark and acting: the crosshair arrives, the ring closes and its name
 /// is there to read (the times are in alfred-ui's marks/scene.rs).
 const LEAD_S: f64 = 0.95;
+/// The screen needs this long at most to let a click through the cards.
+const PART_S: f64 = 0.15;
 /// The longest caption.
 const CAPTION: usize = 80;
 
@@ -172,6 +175,8 @@ pub enum MarkOp {
     Clear { group: String },
     /// Moves the highlight of the diagram `id` to these nodes.
     Step { id: String, nodes: Vec<usize> },
+    /// For a moment the cards let clicks through: ALFRED is about to make one.
+    Through,
     /// The screen says that the card `id` is no longer there: closed, cleared or expired.
     Gone { id: String },
 }
@@ -208,7 +213,18 @@ pub fn rank(label: &str, words: &str) -> Option<u8> {
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool {
-    ctx.core.config.flag("screen_marks") && ctx.core.bus.has_subscribers(EventKind::Marks)
+    drawn(&ctx.core)
+}
+fn drawn(core: &Core) -> bool {
+    core.config.flag("screen_marks") && core.bus.has_subscribers(EventKind::Marks)
+}
+/// Call it right before a click of ALFRED's own at a place on the screen: a card may lie over it, and
+/// would take the click.
+pub fn let_through(core: &Core) {
+    if drawn(core) {
+        core.bus.publish(Event::Marks { op: MarkOp::Through });
+        core.clock.wait(PART_S, &Cancel::default());
+    }
 }
 pub fn put(ctx: &ToolCtx, id: &str, mark: Mark, secs: f32) {
     ctx.core.bus.publish(Event::Marks { op: MarkOp::Put { id: id.into(), mark, secs } });

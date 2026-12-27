@@ -25,6 +25,8 @@ const TAG_S: f64 = 0.15;
 const WORDS_S: f64 = 0.6;
 pub(super) const LINE: f32 = 1.25;
 const HEARD: &str = "heard";
+/// For so long the cards let a click of ALFRED's own through.
+const THROUGH_S: f64 = 1.0;
 
 pub(super) struct Shown {
     pub(super) id: String,
@@ -66,6 +68,8 @@ pub(crate) struct Scene {
     pub(super) hold: Option<Hold>,
     /// Cards that ended since the last look.
     pub(crate) gone: Vec<String>,
+    /// Until then clicks go through the cards.
+    through: f64,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {
@@ -80,10 +84,8 @@ pub(crate) struct View<'a> {
 pub(super) fn rect(a: &Area) -> Rect {
     Rect::from_min_size(pos2(a.x, a.y), vec2(a.w, a.h))
 }
-/// A place that can be drawn at all: an unreadable control has no size.
-fn usable(mark: &Mark) -> bool {
-    let near = |v: f32| v.is_finite() && v.abs() < 1e5;
-    let good = |a: &Area| [a.x, a.y, a.w, a.h].into_iter().all(near) && a.w > 0.0 && a.h > 0.0;
+/// The place it points at.
+pub(super) fn place_of(mark: &Mark) -> Option<&Area> {
     match mark {
         Mark::Target { to: at }
         | Mark::Ring { at, .. }
@@ -95,9 +97,15 @@ fn usable(mark: &Mark) -> bool {
         | Mark::Number { at, .. }
         | Mark::Arrow { at }
         | Mark::Card { beside: Some(at), .. }
-        | Mark::Board { beside: Some(at), .. } => good(at),
-        _ => true,
+        | Mark::Board { beside: Some(at), .. } => Some(at),
+        _ => None,
     }
+}
+/// A place that can be drawn at all: an unreadable control has no size.
+fn usable(mark: &Mark) -> bool {
+    let near = |v: f32| v.is_finite() && v.abs() < 1e5;
+    let good = |a: &Area| [a.x, a.y, a.w, a.h].into_iter().all(near) && a.w > 0.0 && a.h > 0.0;
+    place_of(mark).is_none_or(good)
 }
 /// Seconds until a mark stops moving by itself.
 fn settles(mark: &Mark) -> f64 {
@@ -199,6 +207,10 @@ impl Scene {
             }
             MarkOp::Step { id, nodes } => return self.step(&id, nodes, now),
             MarkOp::Gone { .. } => return,
+            MarkOp::Through => {
+                self.through = now + THROUGH_S;
+                return;
+            }
             MarkOp::Put { id, mark, secs } => (id, tidy(mark), secs),
         };
         let start = self.cursor_at(now).unwrap_or(pointer);
@@ -206,6 +218,9 @@ impl Scene {
         self.end(now, |other| other == id && !card && !matches!(mark, Mark::Heard { .. }));
         if !usable(&mark) {
             return;
+        }
+        if let Some(at) = place_of(&mark) {
+            self.make_room(rect(at), now);
         }
         let most = if card { 600.0 } else { 60.0 };
         let secs = if secs.is_finite() { f64::from(secs.clamp(0.5, most)) } else { 60.0 };
@@ -282,6 +297,9 @@ impl Scene {
     pub(crate) fn heard(&self, now: f64) -> bool {
         self.shown.iter().any(|s| s.id == HEARD && s.until > now)
     }
+    pub(crate) fn lets_through(&self, now: f64) -> bool {
+        now < self.through
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.shown.is_empty() && self.cursor.is_none()
     }
@@ -316,7 +334,9 @@ impl Scene {
                 c.until - now
             }
         });
-        marks.chain(cursor).min_by(f64::total_cmp).filter(|s| s.is_finite()) // a pinned card never ends
+        let shut = self.lets_through(now) && self.shown.iter().any(Shown::is_card);
+        let shut = shut.then_some(self.through - now);
+        marks.chain(cursor).chain(shut).min_by(f64::total_cmp).filter(|s| s.is_finite()) // a pinned card never ends
     }
 
     pub(crate) fn cursor_at(&self, now: f64) -> Option<Pos2> {
