@@ -2426,6 +2426,8 @@ pub enum Tier {
     Steps,
     /// As Steps: divides a task into parts.
     Plan,
+    /// As Steps, but the models for quick answers come first: the best one has few requests a day.
+    LightSteps,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {

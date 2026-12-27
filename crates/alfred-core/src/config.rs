@@ -300,7 +300,9 @@ impl Config {
     }
     /// The models to ask for a one-shot job, in order, each once.
     pub fn models(&self, job: &str) -> Vec<String> {
-        let picked = if self.lite() { Some(LIGHTEST_MODEL.into()) } else { self.model(job) };
+        // the user's own choice for steps holds for the light ones too
+        let setting = if job == "light_steps" { "steps" } else { job };
+        let picked = if self.lite() { Some(LIGHTEST_MODEL.into()) } else { self.model(setting) };
         let mut all = vec![picked.unwrap_or_else(|| usual_model(job).into())];
         for model in BACKUP_MODELS.iter().filter_map(|b| self.model_name(b.0)) {
             if !all.contains(&model) {

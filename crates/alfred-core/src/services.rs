@@ -111,6 +111,8 @@ pub enum Tier {
     Steps,
     /// As Steps: divides a task into parts.
     Plan,
+    /// As Steps, but the models for quick answers come first: the best one has few requests a day.
+    LightSteps,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -131,6 +133,9 @@ impl Ask {
     }
     pub fn plan(prompt: impl Into<String>) -> Self {
         Self { tier: Tier::Plan, ..Self::steps(prompt) }
+    }
+    pub fn light_steps(prompt: impl Into<String>) -> Self {
+        Self { tier: Tier::LightSteps, ..Self::steps(prompt) }
     }
     /// An image, audio or PDF part.
     pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {

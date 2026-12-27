@@ -189,7 +189,7 @@ impl Gemini {
         let search = extra.as_ref().is_some_and(|(k, _)| *k == "tools");
         // for all of them, and for each one
         let (timeout_s, each_s) = match timeout_s.max(MIN_TIMEOUT_S) {
-            t if matches!(job, "steps" | "plan") => (t, STEP_TIMEOUT_S),
+            t if matches!(job, "steps" | "plan" | "light_steps") => (t, STEP_TIMEOUT_S),
             t if t > WAITED_FOR_S => (2.0 * t, t),
             t => (t + (t / 2.0).max(MIN_TIMEOUT_S), t),
         };
@@ -295,6 +295,7 @@ impl Gemini {
             Tier::Smart => "smart",
             Tier::Steps => "steps",
             Tier::Plan => "plan",
+            Tier::LightSteps => "light_steps",
         };
         let (found, no_quota) = self.run(&ask.prompt, &ask.parts, job, ask.timeout_s, extra);
         if no_quota {
@@ -310,7 +311,7 @@ impl Llm for Gemini {
     }
     fn json(&self, ask: &Ask) -> Option<Value> {
         let mut kind = json!({"responseMimeType": "application/json"});
-        if matches!(ask.tier, Tier::Steps | Tier::Plan) {
+        if matches!(ask.tier, Tier::Steps | Tier::Plan | Tier::LightSteps) {
             let level = if self.config.lite() { "low" } else { "medium" };
             kind["thinkingConfig"] = json!({"thinkingLevel": level});
         }
@@ -773,6 +774,21 @@ mod tests {
             }
         });
         assert_eq!(asked(&bed), SEARCH[..1]);
+    }
+
+    #[test]
+    fn light_steps_think_too_but_spare_the_best_model() {
+        let (bed, g) = bed();
+        says(&bed, FAST[0], "{}");
+        assert_eq!(g.json(&Ask::light_steps("q")), Some(json!({})));
+        let sent = bed.net.sent.lock()[0].clone();
+        let Body::Json(body) = sent.body else { panic!() };
+        assert_eq!(body["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "medium"}));
+        assert_eq!((asked(&bed), sent.timeout_s), (own(&FAST[..1]), STEP_TIMEOUT_S));
+        says(&bed, "picked", "{}");
+        bed.core.config.set("model_steps", "picked".into()).unwrap();
+        g.json(&Ask::light_steps("q"));
+        assert_eq!(asked(&bed), ["picked"]);
     }
 
     #[test]
