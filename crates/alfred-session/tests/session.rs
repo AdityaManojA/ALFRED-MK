@@ -544,9 +544,11 @@ async fn settings_reconnect_once_and_a_device_change_never_does() {
     r.push([Ev::Resumable("h2".into())]).await;
     r.publish(changed(&["voice_name"])).await;
     assert_eq!(r.handles()[2..], [None]); // the old voice lives in the handle
+    r.publish(changed(&["gmail_app_password"])).await;
+    assert_eq!(r.handles().len(), 4, "its tool is declared from now on");
     r.session.clear_chat();
     r.settle().await;
-    assert_eq!((r.handles().len(), r.last(EventKind::ChatCleared)), (4, Some(Event::ChatCleared)));
+    assert_eq!((r.handles().len(), r.last(EventKind::ChatCleared)), (5, Some(Event::ChatCleared)));
     r.finish();
 }
 
@@ -661,7 +663,7 @@ async fn shutdown_says_goodbye_keeps_the_talk_and_asks_no_model() {
         r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
     }
     r.publish(Event::ShuttingDown).await;
-    assert_eq!(r.texts(), [announce("Goodbye. You are shutting down now.")]);
+    assert!(r.texts()[0].starts_with(&announce("Goodbye. You are shutting down now.")));
     assert!(!r.ended());
     r.push([Ev::Audio(pcm()), Ev::TurnDone]).await;
     assert!(!r.ended());
@@ -693,6 +695,14 @@ async fn the_second_goodbye_is_the_kept_sound_of_the_first() {
     let file = kept(&r).pop().unwrap();
     let sound = std::fs::read(&file).unwrap();
     assert_eq!(sound.len(), 2 * 2 * pcm().len());
+    assert!(r.texts()[0].contains("a short goodbye in English, without the time of day"));
+    r.finish();
+
+    // automatic: the language spoken today may not be the one of the next time
+    let r = Rig::new().config("language", json!("")).start().await;
+    r.publish(Event::ShuttingDown).await;
+    r.push([Ev::Audio(pcm()), Ev::TurnDone]).await;
+    assert!(kept(&r).is_empty());
     r.finish();
 
     let r = Rig::new().start().await;
@@ -705,6 +715,17 @@ async fn the_second_goodbye_is_the_kept_sound_of_the_first() {
     r.speaker.drain();
     r.settle().await;
     assert!(r.ended());
+    r.finish();
+
+    // the server is still in a reply that the user stopped: the sound could not be played
+    let r = Rig::new().start().await;
+    std::fs::create_dir_all(r.core.paths.home_root().join("goodbye")).unwrap();
+    std::fs::write(r.core.paths.home_root().join("goodbye").join(file.file_name().unwrap()), [1, 0]).unwrap();
+    r.push([Ev::Audio(pcm())]).await;
+    r.session.interrupt();
+    r.settle().await;
+    r.publish(Event::ShuttingDown).await;
+    assert_eq!((r.speaker.count("play"), r.seen(EventKind::Toast)), (1, vec![]));
     r.finish();
 }
 

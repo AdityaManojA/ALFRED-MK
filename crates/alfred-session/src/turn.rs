@@ -1,14 +1,11 @@
 //! The conversation: mic blocks, server events, tool replies, app prompts, commands, goodbye.
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use alfred_core::bus::{Level, Role};
 use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
 use alfred_core::logging::chat;
 use alfred_core::services::Prompt;
-use alfred_core::store::atomic_write;
-use alfred_core::text::{pcm_bytes, pcm_from_bytes};
 use alfred_core::tool::Then;
 use alfred_core::{Event, ToolResult};
 
@@ -20,7 +17,7 @@ use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
 use crate::tags::untagged;
 
-const RECONNECT_KEYS: [&str; 14] = [
+const RECONNECT_KEYS: [&str; 17] = [
     "voice_name",
     "thinking_enabled",
     "proactive_audio",
@@ -35,6 +32,10 @@ const RECONNECT_KEYS: [&str; 14] = [
     "notes_context",
     "notes_research",
     "notes_projects",
+    // a tool is declared only once it is set up
+    "gmail_user",
+    "gmail_app_password",
+    "spotify_client_id",
 ];
 pub(crate) const WAKE_WORD: &str = "wake word";
 const DREW: &str =
@@ -55,7 +56,6 @@ const READS: [&str; 9] = [
 ];
 const ASK_FIRST: &str =
     "Not run. Tell the user the result first; if their request needs this step too, ask whether to go on.";
-const GOODBYE: &str = "Goodbye. You are shutting down now.";
 
 impl Task {
     // ---- mic ----
@@ -679,58 +679,7 @@ impl Task {
     }
 
     // ---- shutdown and memory ----
-    async fn say_goodbye(&mut self, own: bool) {
-        self.from_bus |= !own;
-        if self.bye.is_some() {
-            return;
-        }
-        if self.ts.awake()
-            && self.ts.may_send(SendKind::AppPrompt, self.now())
-            && let Some(clip) = self.kept_goodbye()
-        {
-            self.play(&clip);
-            return self.begin_shutdown(own, ByeStage::Finish);
-        }
-        let msg = ClientMsg::Text(wire_text(&Prompt::announce(GOODBYE)));
-        let said = self.ts.awake() && self.send(SendKind::AppPrompt, [msg]).await;
-        if said {
-            self.ts.on_prompt_sent(self.now(), false);
-        }
-        self.begin_shutdown(own, if said { ByeStage::Start } else { ByeStage::Finish });
-    }
-
-    /// A model turn for one word costs as much as any other, so its sound is kept: one file for each voice,
-    /// language and form of address.
-    fn goodbye_file(&self) -> PathBuf {
-        let (config, mut mark) = (&self.core.config, DefaultHasher::new());
-        (config.language(), config.user_name()).hash(&mut mark);
-        let name = format!("goodbye/{}-{:016x}.pcm", config.voice_name(), mark.finish());
-        self.core.paths.home_root().join(name)
-    }
-    /// None when it could not be heard.
-    fn kept_goodbye(&self) -> Option<Vec<i16>> {
-        let heard = self.services.audio_out.get().is_some() && !self.core.config.flag("text_only");
-        let bytes = std::fs::read(self.goodbye_file()).ok().filter(|b| heard && !b.is_empty())?;
-        Some(pcm_from_bytes(&bytes))
-    }
-    fn drop_goodbye(&mut self) {
-        if let Some(bye) = &mut self.bye {
-            bye.clip = None;
-        }
-    }
-    fn keep_goodbye(&mut self) {
-        let clip = self.bye.as_mut().and_then(|b| b.clip.take()).unwrap_or_default();
-        let secs = clip.len() as f64 / 24_000.0;
-        // a longer one would be cut off each time
-        if clip.is_empty() || secs >= self.core.tunables.goodbye_finish_s {
-            return;
-        }
-        if let Err(e) = atomic_write(&self.goodbye_file(), &pcm_bytes(&clip)) {
-            log::warn!("the goodbye was not kept: {e}");
-        }
-    }
-
-    fn begin_shutdown(&mut self, own: bool, stage: ByeStage) {
+    pub fn begin_shutdown(&mut self, own: bool, stage: ByeStage) {
         self.from_bus |= !own;
         if self.bye.is_none() {
             self.summarise(false);

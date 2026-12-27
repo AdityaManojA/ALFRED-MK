@@ -3,6 +3,7 @@ mod barge;
 mod context;
 mod dispatch;
 mod gate;
+mod goodbye;
 mod out;
 mod outbox;
 mod reconnect;
