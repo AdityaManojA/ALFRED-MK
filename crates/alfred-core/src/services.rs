@@ -164,6 +164,10 @@ pub trait Llm: Send + Sync {
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> {
         self.search(query, timeout_s).map(|t| (t, vec![]))
     }
+    /// search() would be refused right now: its quota is used up. Asks nobody.
+    fn search_closed(&self) -> bool {
+        false
+    }
     /// After a None: what the user should hear when it was the quota or an overload.
     fn trouble(&self) -> Option<String> {
         None

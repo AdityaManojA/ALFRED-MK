@@ -2467,6 +2467,8 @@ pub trait Llm: Send + Sync {
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
     /// search(), and the pages it drew on.
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> { /* see the source */ }
+    /// search() would be refused right now: its quota is used up. Asks nobody.
+    fn search_closed(&self) -> bool { false }
     /// The model that gave the last answer this thread got.
     fn answered(&self) -> Option<String> { None }
     /// One small call with this key, which need not be the saved one. Never logs it.
@@ -3269,7 +3271,6 @@ pub enum ServerEvent {
     TurnDone,
     Resumable(String),
     GoAway { time_left_s: f64 },
-    Usage { total_tokens: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4163,7 +4164,7 @@ Server messages (camelCase), turned into events in this order for each message:
 `serverContent.inputTranscription.text` -> InputText; `outputTranscription.text` -> OutputText;
 `interrupted` -> Interrupted; `toolCall.functionCalls[{id,name,args}]` -> ToolCalls;
 `toolCallCancellation.ids` -> ToolCancel; `generationComplete` -> GenerationDone; `turnComplete` ->
-TurnDone; `goAway.timeLeft` ("50s") -> GoAway; `usageMetadata.totalTokenCount` -> Usage.
+TurnDone; `goAway.timeLeft` ("50s") -> GoAway; `usageMetadata` only goes to the log.
 Transcripts lose `<ctrl\d+>` marks and control characters. Audio is 24 kHz int16 little endian and
 accepts standard and url-safe base64. A close frame gives `LinkClosed{code: Some(..), reason}`; DNS,
 TLS, timeouts and resets give `code: None`.

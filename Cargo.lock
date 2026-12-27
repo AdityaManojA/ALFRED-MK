@@ -240,6 +240,7 @@ dependencies = [
  "parking_lot",
  "regex",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.30.0",
 ]

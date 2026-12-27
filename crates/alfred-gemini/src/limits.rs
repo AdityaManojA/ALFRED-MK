@@ -1,6 +1,7 @@
 //! How long a model rests after a refusal, and what the user hears about it. Pure.
 use std::sync::LazyLock;
 
+use alfred_core::Value;
 use alfred_core::services::KeyCheck;
 use regex::Regex;
 
@@ -48,6 +49,15 @@ pub fn rest_for(status: u16, body: &str, strikes: i32, unix: f64) -> Option<(Why
     (status == 503).then(|| (Why::Busy, (BUSY_S * 2f64.powi(strikes.min(10))).min(BUSY_CAP_S)))
 }
 
+/// The quotas a refusal names, and the delay it asks for.
+pub fn refusal(body: &str) -> (Vec<String>, Option<String>) {
+    let reply: Value = serde_json::from_str(body).unwrap_or_default();
+    let details = reply["error"]["details"].as_array().map_or(&[][..], Vec::as_slice);
+    let violations = details.iter().filter_map(|d| d["violations"].as_array()).flatten();
+    let quotas = violations.filter_map(|v| v["quotaId"].as_str().map(str::to_owned)).collect();
+    (quotas, details.iter().find_map(|d| d["retryDelay"].as_str().map(str::to_owned)))
+}
+
 /// What the answer to a small call says about the key it was made with.
 pub fn key_check(status: u16, body: &str) -> KeyCheck {
     let about_key = ["API_KEY", "API key"].iter().any(|w| body.contains(w));
@@ -64,6 +74,7 @@ pub fn key_check(status: u16, body: &str) -> KeyCheck {
 pub fn sentence(why: Why, left_s: f64, clock: &str) -> String {
     let wait = match (left_s / 60.0).round() {
         m if m <= 1.0 => "in a minute".to_owned(),
+        m if m > 90.0 => format!("around {clock}"),
         m => format!("in about {m} minutes"),
     };
     match why {
@@ -112,5 +123,7 @@ mod tests {
         ] {
             assert_eq!(rest_for(status, body, strikes, noon), want, "{status} {body}");
         }
+        assert_eq!(refusal(minute), (vec!["GenerateRequestsPerMinute".into()], Some("12.5s".into())));
+        assert_eq!(refusal("not json"), (vec![], None));
     }
 }

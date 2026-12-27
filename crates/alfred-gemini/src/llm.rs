@@ -2,20 +2,24 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alfred_core::bus::{Bus, Event};
 use alfred_core::config::{Config, LIGHTEST_MODEL};
 use alfred_core::logging::redact;
 use alfred_core::net::{Net, Req, Resp};
 use alfred_core::services::{Ask, KeyCheck, Llm, Pages, Tier};
+use alfred_core::store::{JsonExt, Store};
 use alfred_core::text::elide;
 use alfred_core::time::Clock;
 use alfred_core::{Core, Value, json};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 
-use crate::limits::{Why, key_check, rest_for, sentence};
+use crate::limits::{Why, key_check, refusal, rest_for, sentence};
+use crate::wire::usage;
 
 /// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
 const STEP_TIMEOUT_S: f64 = 12.0;
@@ -25,8 +29,11 @@ const HUNG_S: f64 = 60.0;
 const WAITED_FOR_S: f64 = 60.0;
 /// With every model resting, the one that is free this soon is tried anyway.
 const NEARLY_S: f64 = 5.0;
-/// Grounding has its own small quota; stop asking for 15 minutes.
+/// Grounding has its own small quota: after a refusal nobody asks for 15 minutes, twice as long after each
+/// one in a row. Kept in the store SEARCH_PAUSE, so that every process knows.
 const SEARCH_BREAKER_S: f64 = 900.0;
+const SEARCH_BREAKER_CAP_S: f64 = 6.0 * 3600.0;
+const SEARCH_PAUSE: &str = "search_pause";
 /// The API rejects shorter deadlines.
 const MIN_TIMEOUT_S: f64 = 10.0;
 
@@ -43,14 +50,16 @@ struct Limits {
     busy: HashMap<String, i32>,
     /// What the last call that got nothing ran into, for the user.
     trouble: Option<String>,
-    search_closed_until: f64,
 }
 pub struct Gemini {
     config: Arc<Config>,
     bus: Bus,
     net: Arc<dyn Net>,
     clock: Arc<dyn Clock>,
+    store: Arc<Store>,
     limits: Mutex<Limits>,
+    /// Held during a grounded search: two at once would both be refused.
+    searching: Mutex<()>,
 }
 
 /// The JSON inside a reply, tolerating the fences and prose a model wraps it in.
@@ -60,6 +69,11 @@ fn parse_json(raw: &str) -> Option<Value> {
     // the first whole value: a stray bracket or a second object after it does no harm
     let first = |i: usize| serde_json::Deserializer::from_str(raw.get(i..)?).into_iter().next()?.ok();
     starts.into_iter().find_map(first)
+}
+
+/// Tells one key from another without holding it.
+fn key_mark(key: &str) -> String {
+    Sha256::digest(key.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 fn reply_text(r: &Resp) -> String {
@@ -87,8 +101,35 @@ impl Gemini {
             bus: core.bus.clone(),
             net: core.net.clone(),
             clock: core.clock.clone(),
+            store: core.store.clone(),
             limits: Mutex::default(),
+            searching: Mutex::default(),
         }
+    }
+
+    /// How long grounded search stays closed for this key; None: it is open.
+    fn search_pause(&self) -> Option<f64> {
+        let saved = self.store.load(SEARCH_PAUSE, json!({})).ok()?;
+        let left = saved.n("until") - self.clock.unix();
+        // more than the cap (and rounding): the wall clock was set back
+        let closed = left > 0.0 && left <= SEARCH_BREAKER_CAP_S + 1.0;
+        (closed && saved.s("key") == key_mark(&self.config.api_key())).then_some(left)
+    }
+    /// Notes a refused search; how long the pause is.
+    fn close_search(&self, key: &str) -> f64 {
+        let (key, now) = (key_mark(key), self.clock.unix());
+        let pause = self.store.change(SEARCH_PAUSE, json!({}), "", |d| {
+            let before = if d.s("key") == key { d["refusals"].as_u64().unwrap_or(0) } else { 0 };
+            let pause = (SEARCH_BREAKER_S * 2f64.powi(before.min(10) as i32)).min(SEARCH_BREAKER_CAP_S);
+            *d = json!({"key": key, "until": now + pause, "refusals": before.min(10) + 1});
+            pause
+        });
+        let pause = pause.unwrap_or_else(|e| {
+            log::warn!("the search pause was not saved: {e}");
+            SEARCH_BREAKER_S
+        });
+        log::warn!("grounded search is out of quota; paused for {:.0} minutes", pause / 60.0);
+        pause
     }
 
     /// The model for the job first, then the backups; without those that rest. The flag: there is none, and
@@ -168,7 +209,15 @@ impl Gemini {
         if models.is_empty() {
             return (None, quota_only); // everything rests: no request, so no more quota is spent
         }
+        let closed = |left: f64| {
+            let said = self.trouble_text(Why::Quota, self.clock.mono() + left);
+            self.limits.lock().trouble = Some(said);
+            (None, true)
+        };
         for (model, n) in models.into_iter().zip(1..) {
+            if search && let Some(left) = self.search_pause() {
+                return closed(left);
+            }
             let left = timeout_s - (self.clock.mono() - started);
             if left <= 0.0 {
                 break; // do not double the wait
@@ -193,17 +242,18 @@ impl Gemini {
             };
             if reply.status < 400 {
                 let text = reply_text(&reply);
+                let used = usage(&reply.json().unwrap_or_default()["usageMetadata"]);
                 if !text.is_empty() {
                     let mut limits = self.limits.lock();
                     limits.busy.remove(&model);
                     limits.trouble = None;
                     let s = self.clock.mono() - started;
-                    log::info!("llm.answer job={job} model={model} try={n} s={s:.1}");
+                    log::info!("llm.answer job={job} model={model} try={n} s={s:.1} {used}");
                     ANSWERED.set(Some(model));
                     return (Some((text, sources(&reply))), false);
                 }
                 other = true;
-                log::info!("{model}: empty reply");
+                log::info!("{model}: empty reply {used}");
                 continue;
             }
             let said = redact(&reply.text(), std::slice::from_ref(&key));
@@ -214,7 +264,10 @@ impl Gemini {
                 other = true;
                 continue;
             };
-            log::info!("llm.rest model={model} why={why:?} s={secs:.0}");
+            let (quotas, delay) = refusal(&said);
+            log::info!(
+                "llm.rest model={model} search={search} why={why:?} s={secs:.0} quotas={quotas:?} delay={delay:?}"
+            );
             match why {
                 Why::Quota | Why::Day => quota = true,
                 Why::Busy => {
@@ -226,6 +279,12 @@ impl Gemini {
             // grounding has its own quota: its 429 must not rest the model for plain text
             let grounding = search && matches!(why, Why::Quota | Why::Day);
             limits.resting.insert((model, grounding), (self.clock.mono() + secs, why));
+            drop(limits);
+            // a full minute is the model's own limit: the next one may still search
+            let minute = !quotas.is_empty() && quotas.iter().all(|q| q.contains("PerMinute"));
+            if grounding && !minute {
+                return closed(self.close_search(&key));
+            }
         }
         let _ = self.usable(job, search); // notes the trouble when all of them rest now
         (None, quota && !other)
@@ -285,21 +344,19 @@ impl Llm for Gemini {
         self.search_pages(query, timeout_s).map(|r| r.0)
     }
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> {
+        // whoever waited learns below what the other search ran into
+        let _one = self.searching.try_lock_for(Duration::from_secs_f64(timeout_s.max(MIN_TIMEOUT_S)))?;
+        let tools = json!([{"google_search": {}}]);
+        let (found, _) = self.run(query, &[], "search", timeout_s, Some(("tools", tools)));
+        if found.is_some()
+            && let Err(e) = self.store.change(SEARCH_PAUSE, json!({}), "", |d| *d = json!({}))
         {
-            let mut limits = self.limits.lock();
-            if self.clock.mono() < limits.search_closed_until {
-                limits.trouble = Some(self.trouble_text(Why::Quota, limits.search_closed_until));
-                return None;
-            }
-        }
-        let (found, no_quota) =
-            self.run(query, &[], "search", timeout_s, Some(("tools", json!([{"google_search": {}}]))));
-        if no_quota {
-            let until = self.clock.mono() + SEARCH_BREAKER_S;
-            self.limits.lock().search_closed_until = until;
-            log::warn!("grounded search is out of quota; paused for 15 minutes");
+            log::warn!("the search pause was not cleared: {e}");
         }
         found
+    }
+    fn search_closed(&self) -> bool {
+        self.search_pause().is_some()
     }
 }
 
@@ -645,7 +702,7 @@ mod tests {
         asked(&bed);
         fails(&bed, SEARCH, 429, "RESOURCE_EXHAUSTED");
         assert_eq!(g.search("news", 20.0), None);
-        assert_eq!(asked(&bed), SEARCH);
+        assert_eq!(asked(&bed), SEARCH[..1], "the others are not asked");
         assert_eq!(g.search("news", 20.0), None);
         assert!(asked(&bed).is_empty()); // no call at all
         g.limits.lock().trouble = None; // a good answer to something else came in between
@@ -658,6 +715,64 @@ mod tests {
         bed.time.advance(SEARCH_BREAKER_S + 1.0);
         says(&bed, SEARCH[0], "again");
         assert_eq!(g.search("news", 20.0).as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn the_search_pause_doubles_and_every_process_knows() {
+        let (bed, g) = bed();
+        fails(&bed, SEARCH, 429, "{}");
+        for minutes in [15.0, 30.0, 60.0, 120.0, 240.0, 360.0, 360.0] {
+            assert!(!g.search_closed());
+            assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, 1));
+            let other = Gemini::new(&bed.core); // a restart
+            assert_eq!((other.search("x", 20.0), asked(&bed).len()), (None, 0));
+            assert!(other.trouble().is_some() && other.search_closed());
+            bed.time.advance(minutes * 60.0 - 1.0);
+            assert!(g.search_closed(), "{minutes}");
+            bed.time.advance(2.0);
+        }
+        SEARCH.iter().for_each(|m| says(&bed, m, "ok"));
+        assert!(g.search("x", 20.0).is_some());
+        fails(&bed, SEARCH, 429, "{}");
+        g.search("x", 20.0);
+        bed.time.advance(SEARCH_BREAKER_S + 1.0);
+        assert!(!g.search_closed(), "a success starts the count anew");
+        g.search("x", 20.0);
+        assert!(g.search_closed());
+        let saved = std::fs::read_to_string(bed.core.paths.store_file(SEARCH_PAUSE)).unwrap();
+        assert!(!saved.contains("test-key"));
+        bed.core.config.set("gemini_api_key", "another-key".into()).unwrap();
+        assert!(!g.search_closed());
+    }
+
+    #[test]
+    fn a_full_minute_of_one_model_does_not_close_the_search() {
+        let (bed, g) = bed();
+        let minute = r#"{"error": {"details": [{"violations": [{"quotaId": "GenerateRequestsPerMinutePerProject"}]}]}}"#;
+        fails(&bed, &SEARCH[..1], 429, minute);
+        says(&bed, SEARCH[1], "ok");
+        assert_eq!((g.search("x", 20.0).as_deref(), g.search_closed()), (Some("ok"), false));
+        assert_eq!(asked(&bed), SEARCH[..2]);
+    }
+
+    #[test]
+    fn two_searches_at_once_are_refused_once() {
+        struct Slow(Arc<dyn Net>);
+        impl Net for Slow {
+            fn send(&self, req: &Req) -> Res<Resp> {
+                std::thread::sleep(Duration::from_millis(50));
+                self.0.send(req)
+            }
+        }
+        let (bed, mut g) = bed();
+        fails(&bed, SEARCH, 429, "{}");
+        g.net = Arc::new(Slow(bed.net.clone()));
+        std::thread::scope(|t| {
+            for _ in 0..2 {
+                t.spawn(|| assert_eq!(g.search("x", 20.0), None));
+            }
+        });
+        assert_eq!(asked(&bed), SEARCH[..1]);
     }
 
     #[test]
@@ -674,10 +789,9 @@ mod tests {
     fn a_search_that_failed_otherwise_leaves_the_breaker_closed() {
         let (bed, g) = bed();
         fails(&bed, SEARCH, 500, "{}");
-        fails(&bed, &SEARCH[..1], 429, "{}");
-        for want in [SEARCH, &SEARCH[1..]] {
-            assert_eq!(g.search("x", 20.0), None);
-            assert_eq!(asked(&bed), want);
+        for _ in 0..2 {
+            assert_eq!((g.search("x", 20.0), g.search_closed()), (None, false));
+            assert_eq!(asked(&bed), SEARCH);
         }
     }
 
