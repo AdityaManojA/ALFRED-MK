@@ -68,7 +68,9 @@ pub fn run(boot: Boot, failed: &[&str]) -> Vec<Row> {
     ];
     let (declared, missing) = boot.registry.live(&core, &services);
     let prompt = services.prompt.need().map(|p| p.build(&missing));
-    let whole = prompt.as_ref().is_ok_and(|p| !declared.is_empty() && missing.iter().all(|m| p.contains(m)));
+    // the heading is in spec/prompt.txt, not in the few words that stand in for it
+    let full = |p: &String| p.contains("[TOOLS]") && missing.iter().all(|m| p.contains(m));
+    let whole = !declared.is_empty() && prompt.as_ref().is_ok_and(full);
     let sizes = [
         prompt.map_or(0, |p| p.chars().count()),
         declared.len(),
