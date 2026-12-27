@@ -171,6 +171,8 @@ pub enum KeyCheck {
     /// No connection, or Google has trouble of its own.
     NoAnswer,
 }
+/// How `Llm::trouble` begins when every model has used up its day: nobody waits for that.
+pub const DAY_IS_OVER: &str = "The Gemini quota for today is used up";
 /// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
 pub trait Llm: Send + Sync {
     fn text(&self, ask: &Ask) -> Option<String>;
@@ -260,7 +262,8 @@ pub struct NewsItem {
 }
 pub trait Search: Send + Sync {
     /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare" (query: "A, B in
-    /// terms of price"), or "background", a search that nobody waits for and that may take longer.
+    /// terms of price"), or "background", a search that nobody waits for and that may take longer,
+    /// or "private", the same but only Gemini sees the words.
     fn web(&self, query: &str, mode: &str) -> Res<String>;
     /// web(), and the pages it came from. None for news.
     fn found(&self, query: &str, mode: &str) -> Res<(String, Pages)> {
@@ -322,7 +325,7 @@ pub trait Vision: Send + Sync {
     fn screen_off(&self) -> bool {
         false
     }
-    /// Two pictures of the screen look the same, the menu bar with its clock aside. False when unsure.
+    /// Two pictures of the screen look the same, the clock in the menu bar aside. False when unsure.
     fn same(&self, one: &[u8], other: &[u8]) -> bool {
         let _ = (one, other);
         false

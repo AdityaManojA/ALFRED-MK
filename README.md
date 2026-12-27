@@ -175,8 +175,9 @@ instead of being overwritten.
 Privacy in short: while Alfred is awake, your speech and any screenshots or camera frames you
 ask him to look at go to Google's Gemini API. When a conversation ends, its text goes there once more
 so that Alfred can note a summary, new facts and open promises; typed messages, and lines that look like a
-password, a code or a card number, are left out. The wake word, voice profiles, memory, notes and
-logs stay on your computer. Settings whose names contain `key`, `secret`, `token` or `password`
+password, a code or a card number, are left out. Requests for news go to Google News;
+when Gemini's own search does not answer, the words of a web search go there too, and to Wikipedia and
+DuckDuckGo. The wake word, voice profiles, memory, notes and logs stay on your computer. Settings whose names contain `key`, `secret`, `token` or `password`
 are redacted from logs. There is no telemetry.
 
 **Memory** (in Settings) lists what Alfred remembers; there you can search, change and delete facts, forget

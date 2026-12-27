@@ -239,10 +239,13 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         let cap = later.core.tunables.result_cap_chars; // the dispatcher never sees this answer
         let task = if payload.is_empty() { kind.clone() } else { format!("{kind}: {payload}") };
         let lower = kind.to_lowercase();
-        let look_up = ["web", "search", "research", "news"].iter().any(|w| lower.contains(w));
+        let is = |of: &[&str]| lower.split(|c: char| !c.is_alphabetic()).any(|w| of.contains(&w));
+        // "newsletter" is no news, and "draft a news post" is writing
+        let look_up = is(&["search", "research"]) || is(&["web", "news"]) && !is(&["draft", "write"]);
         let about = if payload.is_empty() { &kind } else { &payload };
         let search = later.services.search.get().filter(|_| look_up);
-        let found = search.and_then(|s| s.web(about, "background").ok()).filter(|a| !a.trim().is_empty());
+        let mode = if later.private { "private" } else { "background" };
+        let found = search.and_then(|s| s.web(about, mode).ok()).filter(|a| !a.trim().is_empty());
         let searched = found.is_some();
         let answer = found.or_else(|| {
             let ask = format!(
@@ -511,6 +514,16 @@ mod tests {
             ]
         );
         assert_eq!(texts[2].chars().count(), "news: ".len() + bed.core.tunables.result_cap_chars);
+        // writing is no look-up, and private words go to Gemini only
+        web.1.lock().clear();
+        for kind in ["newsletter draft", "news post draft"] {
+            bed.call("queue_background_task", json!({"task_type": kind, "payload": "bake sale"}));
+        }
+        assert!(web.1.lock().is_empty());
+        let private = ToolCtx { private: true, ..bed.ctx() };
+        let args = json!({"task_type": "research_task", "payload": "tides"});
+        bed.registry.call("queue_background_task", args, &private, 4000);
+        assert_eq!(*web.1.lock(), ["private: tides"]);
     }
 
     #[test]
