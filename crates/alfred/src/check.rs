@@ -66,13 +66,19 @@ pub fn run(boot: Boot, failed: &[&str]) -> Vec<Row> {
         ),
         ("tools".into(), problems.is_empty(), tools),
     ];
-    let prompt = services.prompt.need().map(|p| p.build(&names));
-    let whole = prompt.as_ref().is_ok_and(|p| names.iter().all(|n| p.contains(n)));
-    rows.push((
-        "system prompt".into(),
-        whole,
-        format!("{} characters", prompt.map_or(0, |p| p.chars().count())),
-    ));
+    let (declared, missing) = boot.registry.live(&core, &services);
+    let prompt = services.prompt.need().map(|p| p.build(&missing));
+    let whole = prompt.as_ref().is_ok_and(|p| !declared.is_empty() && missing.iter().all(|m| p.contains(m)));
+    let sizes = [
+        prompt.map_or(0, |p| p.chars().count()),
+        declared.len(),
+        declared.iter().map(|d| d.to_string().chars().count()).sum(),
+    ];
+    let mut detail = format!("{} characters, {} tools declared in {}", sizes[0], sizes[1], sizes[2]);
+    if !missing.is_empty() {
+        detail += &format!("; not set up: {}", missing.join(", "));
+    }
+    rows.push(("voice model".into(), whole, detail));
     for (what, file) in [("font", paths.font_file()), ("emblem", paths.emblem_file())] {
         rows.push((what.into(), file.is_file(), file.display().to_string()));
     }

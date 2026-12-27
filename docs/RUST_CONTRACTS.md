@@ -2299,6 +2299,8 @@ impl Tool {
         self.once_per_request = true;
         self
     }
+    /// The voice model does not get this tool while `ready` says no; it is told that `what` is missing.
+    pub fn needs(mut self, what: &'static str, ready: fn(&Core, &Services) -> bool) -> Self { /* see the source */ }
 
     /// The JSON Gemini gets.
     pub fn declaration(&self) -> Value { /* see the source */ }
@@ -2328,6 +2330,8 @@ impl Registry {
     pub fn declarations(&self) -> Vec<Value> {
         self.tools.values().filter(|t| t.runs_here()).map(Tool::declaration).collect()
     }
+    /// declarations() without the tools that cannot work until something is set up, and what that is.
+    pub fn live(&self, core: &Core, services: &Services) -> (Vec<Value>, Vec<&'static str>) { /* see the source */ }
     /// Runs one tool. Never fails and never panics. No loop guard here: that is the Dispatcher.
     pub fn call(&self, name: &str, args: Value, ctx: &ToolCtx, cap: usize) -> ToolResult { /* see the source */ }
 }
@@ -2498,8 +2502,8 @@ pub trait Memory: Send + Sync {
 
 /// spec/prompt.txt filled in; built once per connection, off the UI thread.
 pub trait PromptBuilder: Send + Sync {
-    /// tools: the declared tool names, for {capabilities}.
-    fn build(&self, tools: &[&str]) -> String;
+    /// missing: what is not set up, so its tools are not declared.
+    fn build(&self, missing: &[&str]) -> String;
 }
 
 // ---- services ----

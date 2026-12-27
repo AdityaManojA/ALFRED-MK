@@ -6,7 +6,7 @@ use alfred_core::tool::{integer, plain, string};
 use alfred_core::{Args, ErrorKind, Registry, Res, Tool, ToolCtx, ToolResult, bail};
 use regex::Regex;
 
-use crate::spotify::{Row, Spotify};
+use crate::spotify::{Row, Spotify, may_connect};
 
 /// Hold app prompts back so nothing is said over the first bars.
 const QUIET_S: f64 = 15.0;
@@ -32,6 +32,7 @@ pub fn register(reg: &mut Registry) {
         .param("device_id", string("Target device"))
         .param("volume_percent", integer("0 to 100"))
         .param("state", string("shuffle: 'true' | 'false'. repeat: 'track' | 'context' | 'off'"))
+        .needs("Spotify", |core, _| may_connect(core))
         .scheduling(Scheduling::WhenIdle)
         .repeat(5),
     );

@@ -80,6 +80,12 @@ pub struct Spotify {
     token: Mutex<(String, f64)>,
 }
 
+/// Whether there is a client id, without which even the sign-in fails. The old store is not decrypted for it.
+pub(crate) fn may_connect(core: &Core) -> bool {
+    let old = || std::fs::read_to_string(core.paths.secrets_file()).unwrap_or_default();
+    !core.config.str("spotify_client_id").is_empty() || old().contains("spotify.client_id=")
+}
+
 impl Spotify {
     pub fn new(core: Arc<Core>, platform: Arc<dyn Platform>) -> Self {
         Self { core, platform, token: Mutex::default() }

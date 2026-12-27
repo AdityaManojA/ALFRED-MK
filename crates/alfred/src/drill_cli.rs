@@ -106,7 +106,9 @@ pub fn run(boot: Boot, job: &Job) -> Res<String> {
     cases.truncate(job.limit.unwrap_or(usize::MAX));
 
     let link = boot.services.link.need()?;
-    let setup = alfred_session::live_setup(core, &boot.registry, boot.services.prompt.get(), key);
+    // every tool: the cases ask for some that this folder has no sign-in for
+    let tools = (boot.registry.declarations(), vec![]);
+    let setup = alfred_session::live_setup(core, tools, boot.services.prompt.get(), key);
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&out)?;
     let (all, mut failed) = (cases.len(), None);
     for (i, case) in cases.iter().enumerate() {
@@ -315,7 +317,8 @@ mod tests {
     fn ask(events: Vec<ServerEvent>, results: Value) -> (Value, Vec<ClientMsg>) {
         let bed = TestBed::new();
         let sent: Arc<Mutex<Vec<ClientMsg>>> = Arc::default();
-        let setup = alfred_session::live_setup(&bed.core, &bed.registry, None, "k".into());
+        let setup =
+            alfred_session::live_setup(&bed.core, (bed.registry.declarations(), vec![]), None, "k".into());
         let case =
             json!({"id": "x-1", "user_says": "hello", "context": {"before": ["U: hi"]}, "results": results});
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

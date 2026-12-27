@@ -317,6 +317,7 @@ pub fn register(reg: &mut Registry) {
         .param("subject", string("send: the subject line."))
         .param("body", string("send: the text of the email."))
         .required(&["mode"])
+        .needs("Gmail", |_, s| s.mail.get().is_some_and(|m| m.configured()))
         .scheduling(Scheduling::WhenIdle)
         .declare_behavior(),
     );

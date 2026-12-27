@@ -262,7 +262,9 @@ async fn a_conversation_with_a_tool_and_a_confirmation() {
         let link = r.link.state();
         let declared = &link.setups[0].tools;
         assert!(declared.len() >= 80 && declared.iter().any(|t| t["name"] == "calculate"));
-        assert!(link.setups[0].system_prompt.contains("protocol_engine"));
+        // Gmail has no sign-in here
+        assert!(!declared.iter().any(|t| t["name"] == "gmail_manager"));
+        assert!(link.setups[0].system_prompt.contains("no tool of yours does it: Gmail"));
     }
     assert!(r.mic.is_open());
     r.user("What is 17 times 3?").await;

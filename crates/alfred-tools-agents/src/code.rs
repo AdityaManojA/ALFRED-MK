@@ -376,6 +376,7 @@ pub(crate) fn register(reg: &mut Registry) {
     .param("language", string("Programming language (default: python)."))
     .param("project_name", string("Optional project folder name."))
     .param("timeout", integer("Unused."))
+    .needs("Claude Code", |core, _| alfred_core::claude::exe(core).is_ok())
     .non_blocking()
     .timeout(TIMEOUT_S.into());
     reg.add(dev);

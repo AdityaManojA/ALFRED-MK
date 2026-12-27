@@ -53,14 +53,20 @@ fn read(path: &Path) -> String {
     std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
-/// Installed games from every local library, or None when Steam is not installed.
-fn steam_games(home: &Path) -> Option<Vec<Game>> {
+/// Where Steam keeps its files, whether it is installed or not.
+fn steam_roots(home: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = STEAM_HOMES.iter().map(|h| home.join(h)).collect();
     if cfg!(target_os = "windows") {
         for var in ["ProgramFiles(x86)", "ProgramFiles"] {
             roots.extend(std::env::var_os(var).map(|v| PathBuf::from(v).join("Steam")));
         }
     }
+    roots
+}
+
+/// Installed games from every local library, or None when Steam is not installed.
+fn steam_games(home: &Path) -> Option<Vec<Game>> {
+    let mut roots = steam_roots(home);
     roots.retain(|r| r.join("steamapps").is_dir());
     if roots.is_empty() {
         return None;
@@ -223,7 +229,12 @@ pub fn register(reg: &mut Registry) {
         .param("app_id", string("Steam app id, for install"))
         .param("hour", integer("Unused; scheduling is not supported"))
         .param("minute", integer("Unused; scheduling is not supported"))
-        .param("shutdown_when_done", boolean("Unused; auto-shutdown is not supported")),
+        .param("shutdown_when_done", boolean("Unused; auto-shutdown is not supported"))
+        .needs("Steam", |core, _| {
+            // on a Mac also one that was never opened
+            let app = cfg!(target_os = "macos") && Path::new("/Applications/Steam.app").exists();
+            app || steam_roots(core.paths.user_home()).iter().any(|r| r.is_dir())
+        }),
     );
 }
 

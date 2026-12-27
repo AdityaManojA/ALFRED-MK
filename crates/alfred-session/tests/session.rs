@@ -493,7 +493,7 @@ async fn the_setup_carries_the_settings_and_a_rejection_lowers_the_tier() {
     let s = r.link.state();
     let (first, second) = (&s.setups[0], &s.setups[1]);
     assert_eq!((first.voice.as_str(), first.thinking, first.tier), ("Kore", true, 0));
-    assert_eq!(first.system_prompt, "system prompt for echo");
+    assert_eq!(first.system_prompt, "system prompt without ");
     assert_eq!((first.tools[0]["name"].as_str(), second.tier), (Some("echo"), 1));
     drop(s);
     r.finish();

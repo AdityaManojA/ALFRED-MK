@@ -215,8 +215,8 @@ pub trait Memory: Send + Sync {
 
 /// spec/prompt.txt filled in; built once per connection, off the UI thread.
 pub trait PromptBuilder: Send + Sync {
-    /// tools: the declared tool names, for {capabilities}.
-    fn build(&self, tools: &[&str]) -> String;
+    /// missing: what is not set up, so its tools are not declared.
+    fn build(&self, missing: &[&str]) -> String;
 }
 
 // ---- services ----

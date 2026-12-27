@@ -11,7 +11,7 @@ use alfred_core::link::{
 };
 use alfred_core::services::{Capture, PromptBuilder, Services};
 use alfred_core::tool::Then;
-use alfred_core::{Boot, Core, Event, Registry, State};
+use alfred_core::{Boot, Core, Event, Registry, State, Value};
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 
@@ -191,17 +191,17 @@ fn failed(reason: &str) -> LinkClosed {
 }
 
 /// What a new conversation is opened with: tier 0, nothing to resume. `alfred --drill` sends the same.
+/// `tools` and `missing` as Registry::live gives them.
 pub fn live_setup(
     core: &Core,
-    registry: &Registry,
+    (tools, missing): (Vec<Value>, Vec<&str>),
     prompt: Option<Arc<dyn PromptBuilder>>,
     api_key: String,
 ) -> LinkSetup {
-    let (cfg, tools) = (&core.config, registry.declarations());
-    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let cfg = &core.config;
     LinkSetup {
         api_key,
-        system_prompt: prompt.map(|p| p.build(&names)).unwrap_or_default(),
+        system_prompt: prompt.map(|p| p.build(&missing)).unwrap_or_default(),
         voice: cfg.voice_name(),
         model: LIVE_MODEL.into(),
         resume_handle: None,
@@ -626,11 +626,14 @@ impl Task {
         self.core.config.model("live").filter(|m| self.refused_model.as_ref() != Some(m))
     }
     fn setup(&self, api_key: String) -> impl FnOnce() -> LinkSetup + Send + 'static {
-        let (core, registry) = (self.core.clone(), self.registry.clone());
-        let (prompt, tier, resume_handle) =
-            (self.services.prompt.get(), self.policy.tier, self.handle.clone());
+        let (core, registry, services) = (self.core.clone(), self.registry.clone(), self.services.clone());
+        let (tier, resume_handle) = (self.policy.tier, self.handle.clone());
         let model = self.live_model().map_or(LIVE_MODEL.into(), |m| format!("models/{m}"));
-        move || LinkSetup { tier, resume_handle, model, ..live_setup(&core, &registry, prompt, api_key) }
+        move || {
+            let tools = registry.live(&core, &services);
+            let base = live_setup(&core, tools, services.prompt.get(), api_key);
+            LinkSetup { tier, resume_handle, model, ..base }
+        }
     }
 
     async fn on_connected(&mut self, link: LinkConn) {

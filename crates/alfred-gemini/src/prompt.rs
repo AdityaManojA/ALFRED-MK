@@ -1,5 +1,5 @@
-//! The system prompt: spec/prompt.txt with the clock, identity, memory block and tool names
-//! filled in. Built once per connection, off the UI thread.
+//! The system prompt: spec/prompt.txt with the clock, identity, memory block and what is not
+//! set up filled in. Built once per connection, off the UI thread.
 use std::sync::Arc;
 
 use alfred_core::Core;
@@ -66,7 +66,7 @@ fn platform() -> String {
 }
 
 impl PromptBuilder for SystemPrompt {
-    fn build(&self, tools: &[&str]) -> String {
+    fn build(&self, missing: &[&str]) -> String {
         let config = &self.core.config;
         let user = config.user_name();
         let address = if user.is_empty() {
@@ -81,7 +81,10 @@ impl PromptBuilder for SystemPrompt {
                  language was misheard."
             )
         });
-        let names = if tools.is_empty() { "none".to_owned() } else { tools.join(", ") };
+        let missing = match missing {
+            [] => String::new(),
+            _ => format!("- Not set up here, so no tool of yours does it: {}.\n", missing.join(", ")),
+        };
         let mut memory = self.memory.prompt_block();
         let folder = self.core.guard.notes_folder(&config.str("notes_folder"));
         if let Some(name) = folder.as_deref().and_then(std::path::Path::file_name) {
@@ -106,7 +109,7 @@ impl PromptBuilder for SystemPrompt {
                 ("platform", &platform()),
                 ("address", &address),
                 ("language", &language),
-                ("capabilities", &names),
+                ("missing", &missing),
                 // last, so nothing the user stored is treated as a token
                 ("memory", memory.trim()),
             ],
@@ -120,29 +123,25 @@ mod tests {
     use crate::memory::LongTermMemory;
     use alfred_core::paths::Paths;
     use alfred_core::testkit::TestBed;
-    use alfred_core::{Map, Value};
     use regex::Regex;
 
-    fn legacy_names() -> Vec<String> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/legacy_tools.json");
-        let spec: Map<String, Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        spec.keys().cloned().collect()
-    }
-    fn build(bed: &TestBed, tools: &[&str]) -> String {
-        SystemPrompt::new(bed.core.clone(), Arc::new(LongTermMemory::new(bed.core.clone()))).build(tools)
+    fn build(bed: &TestBed, missing: &[&str]) -> String {
+        SystemPrompt::new(bed.core.clone(), Arc::new(LongTermMemory::new(bed.core.clone()))).build(missing)
     }
 
     #[test]
-    fn time_identity_and_capabilities() {
+    fn time_identity_and_what_is_not_set_up() {
         let bed = TestBed::new();
-        let text = build(&bed, &["alpha_tool", "beta"]);
+        let text = build(&bed, &["Gmail", "Steam"]);
         assert!(text.contains("Tuesday, March 10, 2026 — 09:00 AM. Use this"));
         assert!(text.contains("Your name is Alfred."));
         assert!(text.contains("ADDRESS: Call the user 'sir' in English"));
-        assert!(text.contains("Your tools: alpha_tool, beta\n"));
+        assert!(
+            text.contains("[TOOLS]\n- Not set up here, so no tool of yours does it: Gmail, Steam.\n- Each")
+        );
         assert!(text.contains("Do not tell the user to rest"));
         assert!(!text.contains('{') && !text.contains("# ") && !text.contains("\n\n\n"));
-        assert!(build(&bed, &[]).contains("Your tools: none\n"));
+        assert!(build(&bed, &[]).contains("[TOOLS]\n- Each"));
         if cfg!(target_os = "macos") {
             assert!(Regex::new(r"this machine \(macOS \d+[\d.]*\)").unwrap().is_match(&text));
         }
@@ -227,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_static_text_names_only_declared_tools_and_every_tag() {
-        let (bed, names) = (TestBed::new(), legacy_names());
+        let bed = TestBed::new();
         let text = build(&bed, &[]);
         let snake = Regex::new(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b").unwrap();
         let mut words: Vec<&str> = snake.find_iter(&text).map(|m| m.as_str()).collect();
@@ -253,8 +252,7 @@ mod tests {
         ] {
             assert!(text.contains(&format!("[{tag}]")), "{tag}");
         }
-        let full = build(&bed, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        let size = full.chars().count();
+        let size = text.chars().count();
         assert!(size / 4 < 1800, "{size}"); // about 4 characters per token
     }
 

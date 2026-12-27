@@ -185,6 +185,7 @@ pub(crate) fn register(reg: &mut Registry) {
         boolean("True to start a fresh Claude conversation instead of continuing the last one."),
     )
     .required(&["request"])
+    .needs("Claude Code", |core, _| alfred_core::claude::exe(core).is_ok())
     .non_blocking()
     .scheduling(Scheduling::WhenIdle)
     .timeout(TIMEOUT_S.into());

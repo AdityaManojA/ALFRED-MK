@@ -242,8 +242,8 @@ impl Memory for Summaries {
 }
 struct FixedPrompt;
 impl PromptBuilder for FixedPrompt {
-    fn build(&self, tools: &[&str]) -> String {
-        format!("system prompt for {}", tools.join(", "))
+    fn build(&self, missing: &[&str]) -> String {
+        format!("system prompt without {}", missing.join(", "))
     }
 }
 

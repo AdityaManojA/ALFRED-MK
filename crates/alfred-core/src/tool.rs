@@ -289,6 +289,8 @@ impl Scheduling {
         }
     }
 }
+/// Asked at every session setup: no network, no process. When unsure, true.
+type Ready = fn(&Core, &Services) -> bool;
 type ToolFn = Arc<dyn Fn(&Args, &ToolCtx) -> ToolOut + Send + Sync>;
 
 #[derive(Clone)]
@@ -308,6 +310,8 @@ pub struct Tool {
     pub repeat: u32,
     /// The loop-guard key is the name alone.
     pub once_per_request: bool,
+    /// What the user must have set up first ("Gmail"), and whether it is.
+    needs: Option<(&'static str, Ready)>,
     f: ToolFn,
 }
 impl Tool {
@@ -330,6 +334,7 @@ impl Tool {
             timeout_s: 30.0,
             repeat: 1,
             once_per_request: false,
+            needs: None,
             f: Arc::new(move |a, c| f(a, c).map(Into::into)),
         }
     }
@@ -369,6 +374,12 @@ impl Tool {
     }
     pub fn once_per_request(mut self) -> Self {
         self.once_per_request = true;
+        self
+    }
+
+    /// The voice model does not get this tool while `ready` says no; it is told that `what` is missing.
+    pub fn needs(mut self, what: &'static str, ready: Ready) -> Self {
+        self.needs = Some((what, ready));
         self
     }
 
@@ -462,6 +473,19 @@ impl Registry {
     pub fn declarations(&self) -> Vec<Value> {
         self.tools.values().filter(|t| t.runs_here()).map(Tool::declaration).collect()
     }
+    /// declarations() without the tools that cannot work until something is set up, and what that is.
+    pub fn live(&self, core: &Core, services: &Services) -> (Vec<Value>, Vec<&'static str>) {
+        let (mut tools, mut missing) = (vec![], vec![]);
+        for t in self.tools.values().filter(|t| t.runs_here()) {
+            match t.needs {
+                Some((what, ready)) if !ready(core, services) => missing.push(what),
+                _ => tools.push(t.declaration()),
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        (tools, missing)
+    }
     /// Runs one tool. Never fails and never panics. No loop guard here: that is the Dispatcher.
     pub fn call(&self, name: &str, args: Value, ctx: &ToolCtx, cap: usize) -> ToolResult {
         let Some(tool) = self.tools.get(name) else {
@@ -544,6 +568,26 @@ mod tests {
         }
         let open = |p| Event::OpenPermissions { row: Some(p) };
         assert_eq!(bed.seen(EventKind::OpenPermissions), [open(Perm::Screen), open(Perm::Browser)]);
+    }
+
+    #[test]
+    fn the_voice_model_gets_only_what_is_set_up() {
+        let ok = |_: &Args, _: &ToolCtx| Ok("".into());
+        let ready = |core: &Core, _: &Services| core.config.flag("text_only");
+        let bed = bed(vec![
+            tool("a", ok).needs("Gmail", ready),
+            tool("b", ok).needs("Gmail", ready),
+            tool("c", ok).needs("Steam", |_, _| true),
+            tool("d", ok),
+        ]);
+        let live = || {
+            let (tools, missing) = bed.registry.live(&bed.core, &bed.services);
+            (tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<String>(), missing)
+        };
+        assert_eq!(live(), ("cd".into(), vec!["Gmail"]));
+        assert_eq!(bed.registry.declarations().len(), 4);
+        bed.core.config.set("text_only", true.into()).unwrap();
+        assert_eq!(live(), ("abcd".into(), vec![]));
     }
 
     #[test]
