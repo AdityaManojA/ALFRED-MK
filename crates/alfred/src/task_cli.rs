@@ -44,6 +44,7 @@ fn ctx(boot: &Boot) -> ToolCtx {
         cancel: Cancel::default(),
         attached_file: None,
         call_tool: None,
+        private: false,
     }
 }
 

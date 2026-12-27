@@ -13,6 +13,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
 
+use crate::limits::{Why, rest_for, sentence};
+
 const FAST: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
 const SMART: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"];
 /// The larger flash models (3.5 and up) took 8 to 20 s or did not answer, with a free key.
@@ -23,8 +25,8 @@ const STEP_TIMEOUT_S: f64 = 12.0;
 const HUNG_S: f64 = 60.0;
 const SEARCH: &[&str] =
     &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"];
-/// A model that answered 429 or 404 is skipped this long.
-const COOLDOWN_S: f64 = 300.0;
+/// With every model resting, the one that is free this soon is tried anyway.
+const NEARLY_S: f64 = 5.0;
 /// Grounding has its own small quota; stop asking for 15 minutes.
 const SEARCH_BREAKER_S: f64 = 900.0;
 /// The API rejects shorter deadlines.
@@ -32,8 +34,12 @@ const MIN_TIMEOUT_S: f64 = 10.0;
 
 #[derive(Default)]
 struct Limits {
-    /// (model, for search) -> resting until
-    resting: HashMap<(&'static str, bool), f64>,
+    /// (model, for search) -> resting until, and why
+    resting: HashMap<(String, bool), (f64, Why)>,
+    /// How often in a row a model was overloaded.
+    busy: HashMap<String, i32>,
+    /// What the last call that got nothing ran into, for the user.
+    trouble: Option<String>,
     search_closed_until: f64,
 }
 pub struct Gemini {
@@ -69,13 +75,39 @@ impl Gemini {
         }
     }
 
-    fn usable(&self, ladder: &[&'static str], search: bool) -> Vec<&'static str> {
-        let (now, limits) = (self.clock.mono(), self.limits.lock());
-        let rested = |m: &'static str, s| limits.resting.get(&(m, s)).is_none_or(|until| *until <= now);
-        let warm: Vec<_> =
-            ladder.iter().copied().filter(|m| rested(m, false) && (!search || rested(m, true))).collect();
-        // everything resting: better to try than to give up
-        if warm.is_empty() { ladder.to_vec() } else { warm }
+    /// The user's model first, then the ladder; without those that rest. The flag: there is none, and
+    /// quotas are why.
+    fn usable(&self, job: &str, ladder: &[&str], search: bool) -> (Vec<String>, bool) {
+        let mut all: Vec<String> = self.config.model(job).into_iter().collect();
+        all.extend(
+            ladder.iter().filter(|m| !all.iter().any(|a| a == *m)).map(|m| m.to_string()).collect::<Vec<_>>(),
+        );
+        let (now, mut limits) = (self.clock.mono(), self.limits.lock());
+        let rest = |m: &String| {
+            let one = |s| limits.resting.get(&(m.clone(), s)).copied().filter(|r| r.0 > now);
+            let both = [one(false), if search { one(true) } else { None }];
+            both.into_iter().flatten().max_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let warm: Vec<_> = all.iter().filter(|m| rest(m).is_none()).cloned().collect();
+        if !warm.is_empty() {
+            return (warm, false);
+        }
+        let rests: Vec<_> = all.iter().filter_map(|m| Some((rest(m)?, m.clone()))).collect();
+        let is = |r: &((f64, Why), String), of: &[Why]| of.contains(&r.0.1);
+        let quota = rests.iter().any(|r| is(r, &[Why::Quota, Why::Day]))
+            && !rests.iter().any(|r| is(r, &[Why::Busy]));
+        let first = rests.into_iter().min_by(|a, b| a.0.0.total_cmp(&b.0.0));
+        let Some(((until, why), model)) = first else { return (vec![], false) };
+        if until - now <= NEARLY_S {
+            return (vec![model], false);
+        }
+        limits.trouble = Some(self.trouble_text(why, until));
+        (vec![], quota)
+    }
+    fn trouble_text(&self, why: Why, until: f64) -> String {
+        let left = until - self.clock.mono();
+        let at = self.clock.now() + chrono::TimeDelta::seconds(left as i64);
+        sentence(why, left, &at.format("%-I:%M %p").to_string())
     }
 
     /// The reply, and whether nothing but quotas stood in the way.
@@ -83,13 +115,15 @@ impl Gemini {
         &self,
         prompt: &str,
         parts: &[(Vec<u8>, String)],
-        ladder: &[&'static str],
+        (job, ladder): (&str, &[&str]),
         (timeout_s, each_s): (f64, f64),
         extra: Option<(&str, Value)>,
     ) -> (Option<String>, bool) {
         let key = self.config.api_key();
         if key.is_empty() {
             log::warn!("no Gemini API key is configured");
+            self.limits.lock().trouble =
+                Some("I need a Gemini API key for that. Add one in Settings.".into());
             return (None, false);
         }
         let search = extra.as_ref().is_some_and(|(k, _)| *k == "tools");
@@ -104,8 +138,13 @@ impl Gemini {
             body[k] = v;
         }
         let (mut quota, mut other) = (false, false);
+        self.limits.lock().trouble = None;
         let started = self.clock.mono();
-        for model in self.usable(ladder, search) {
+        let (models, quota_only) = self.usable(job, ladder, search);
+        if models.is_empty() {
+            return (None, quota_only); // everything rests: no request, so no more quota is spent
+        }
+        for model in models {
             // a rung that used the whole deadline timed out; do not double the wait
             if self.clock.mono() - started >= timeout_s {
                 break;
@@ -121,7 +160,7 @@ impl Gemini {
                     log::warn!("{model}: {e}");
                     let now = self.clock.mono();
                     if now - asked >= each_s {
-                        self.limits.lock().resting.insert((model, search), now + HUNG_S);
+                        self.limits.lock().resting.insert((model, search), (now + HUNG_S, Why::Busy));
                     }
                     continue;
                 }
@@ -129,6 +168,9 @@ impl Gemini {
             if reply.status < 400 {
                 let text = reply_text(&reply);
                 if !text.is_empty() {
+                    let mut limits = self.limits.lock();
+                    limits.busy.remove(&model);
+                    limits.trouble = None;
                     log::info!("llm.answer model={model} s={:.1}", self.clock.mono() - started);
                     return (Some(text), false);
                 }
@@ -138,24 +180,33 @@ impl Gemini {
             }
             let said = redact(&reply.text(), std::slice::from_ref(&key));
             log::warn!("{model}: {} {}", reply.status, elide(&said, 140));
-            let no_quota = reply.status == 429 || said.contains("RESOURCE_EXHAUSTED");
-            let gone = reply.status == 404 || said.contains("no longer available");
-            quota |= no_quota;
-            if no_quota || gone {
-                // grounding has its own quota: its 429 must not rest the model for plain text
-                let until = self.clock.mono() + COOLDOWN_S;
-                self.limits.lock().resting.insert((model, search), until);
-            } else {
+            let mut limits = self.limits.lock();
+            let strikes = limits.busy.get(&model).copied().unwrap_or(0);
+            let Some((why, secs)) = rest_for(reply.status, &said, strikes, self.clock.unix()) else {
                 other = true;
+                continue;
+            };
+            log::info!("llm.rest model={model} why={why:?} s={secs:.0}");
+            match why {
+                Why::Quota | Why::Day => quota = true,
+                Why::Busy => {
+                    other = true;
+                    limits.busy.insert(model.clone(), strikes + 1);
+                }
+                Why::Gone => {}
             }
+            // grounding has its own quota: its 429 must not rest the model for plain text
+            let grounding = search && matches!(why, Why::Quota | Why::Day);
+            limits.resting.insert((model, grounding), (self.clock.mono() + secs, why));
         }
+        let _ = self.usable(job, ladder, search); // notes the trouble when all of them rest now
         (None, quota && !other)
     }
     fn ask(&self, ask: &Ask, extra: Option<(&str, Value)>) -> Option<String> {
         let ladder = match ask.tier {
-            Tier::Fast => FAST,
-            Tier::Smart => SMART,
-            Tier::Steps => STEPS,
+            Tier::Fast => ("fast", FAST),
+            Tier::Smart => ("smart", SMART),
+            Tier::Steps => ("steps", STEPS),
         };
         let each_s = if ask.tier == Tier::Steps { STEP_TIMEOUT_S } else { f64::INFINITY };
         self.run(&ask.prompt, &ask.parts, ladder, (ask.timeout_s, each_s), extra).0
@@ -179,14 +230,21 @@ impl Llm for Gemini {
         }
         found
     }
+    fn trouble(&self) -> Option<String> {
+        self.limits.lock().trouble.clone()
+    }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
-        if self.clock.mono() < self.limits.lock().search_closed_until {
-            return None;
+        {
+            let mut limits = self.limits.lock();
+            if self.clock.mono() < limits.search_closed_until {
+                limits.trouble = Some(self.trouble_text(Why::Quota, limits.search_closed_until));
+                return None;
+            }
         }
         let (text, no_quota) = self.run(
             query,
             &[],
-            SEARCH,
+            ("search", SEARCH),
             (timeout_s, f64::INFINITY),
             Some(("tools", json!([{"google_search": {}}]))),
         );
@@ -257,7 +315,7 @@ mod tests {
         assert_eq!(asked(&bed), FAST);
         text(&g);
         assert_eq!(asked(&bed), FAST[2..]);
-        bed.time.advance(COOLDOWN_S + 1.0);
+        bed.time.advance(301.0);
         says(&bed, FAST[0], "back");
         assert_eq!(text(&g).as_deref(), Some("back"));
     }
@@ -275,18 +333,62 @@ mod tests {
     }
 
     #[test]
-    fn everything_failing_is_none_and_still_tries_all() {
+    fn everything_failing_is_none() {
         let (bed, g) = bed();
-        fails(&bed, FAST, 429, "{}");
-        assert_eq!((text(&g), g.json(&Ask::fast("q"))), (None, None));
-        assert_eq!(asked(&bed).len(), 6); // all resting: the whole ladder is still tried
         fails(&bed, SMART, 500, "{}");
-        assert_eq!(g.text(&Ask::smart("q")), None);
-        assert_eq!(asked(&bed), SMART[2..]);
+        assert_eq!((g.text(&Ask::smart("q")), g.trouble()), (None, None));
+        assert_eq!(asked(&bed), SMART);
         for body in ["", "{}", "[]", r#"{"candidates": []}"#] {
             fails(&bed, FAST, 200, body);
             assert_eq!(text(&g), None);
         }
+    }
+
+    #[test]
+    fn all_resting_makes_no_request_and_says_why() {
+        let (bed, g) = bed();
+        fails(&bed, FAST, 429, r#"{"error": {"details": [{"retryDelay": "119s"}]}}"#);
+        for _ in 0..2 {
+            assert_eq!((text(&g), g.json(&Ask::fast("q"))), (None, None));
+            let said = "The Gemini quota is used up for the moment. Try again in about 2 minutes.";
+            assert_eq!(g.trouble().as_deref(), Some(said));
+        }
+        assert_eq!(asked(&bed), FAST); // once each
+        bed.time.advance(117.0);
+        says(&bed, FAST[0], "back");
+        assert_eq!((text(&g).as_deref(), g.trouble()), (Some("back"), None)); // free in 3 s: tried anyway
+    }
+
+    #[test]
+    fn an_overloaded_model_rests_longer_each_time_until_it_answers() {
+        let (bed, g) = bed();
+        fails(&bed, &FAST[..1], 503, "{}");
+        says(&bed, FAST[1], "ok");
+        for rest in [20.0, 40.0] {
+            text(&g);
+            assert_eq!(asked(&bed), FAST[..2]);
+            bed.time.advance(rest - 1.0);
+            text(&g);
+            assert_eq!(asked(&bed), FAST[1..2]);
+            bed.time.advance(2.0);
+        }
+        says(&bed, FAST[0], "back");
+        text(&g);
+        assert!(g.limits.lock().busy.is_empty());
+    }
+
+    #[test]
+    fn the_users_model_comes_first() {
+        let (bed, g) = bed();
+        bed.core.config.set("model_fast", "gemini-3.5-flash".into()).unwrap();
+        fails(&bed, &["gemini-3.5-flash"], 400, "{}");
+        says(&bed, FAST[0], "ok");
+        assert_eq!(text(&g).as_deref(), Some("ok"));
+        assert_eq!(asked(&bed), ["gemini-3.5-flash", FAST[0]]);
+        bed.core.config.set("model_fast", FAST[1].into()).unwrap();
+        fails(&bed, &FAST[1..2], 400, "{}");
+        text(&g);
+        assert_eq!(asked(&bed), [FAST[1], FAST[0]]); // not twice
     }
 
     #[test]
@@ -363,6 +465,10 @@ mod tests {
         assert_eq!(asked(&bed), SEARCH);
         assert_eq!(g.search("news", 20.0), None);
         assert!(asked(&bed).is_empty()); // no call at all
+        g.limits.lock().trouble = None; // a good answer to something else came in between
+        assert_eq!(g.search("news", 20.0), None);
+        let said = "The Gemini quota is used up for the moment. Try again in about 15 minutes.";
+        assert_eq!(g.trouble().as_deref(), Some(said));
         says(&bed, FAST[0], "plain"); // grounding's quota does not rest the text ladder
         assert_eq!(text(&g).as_deref(), Some("plain"));
         assert_eq!(asked(&bed), FAST[..1]);
@@ -374,12 +480,25 @@ mod tests {
     #[test]
     fn a_search_that_failed_otherwise_leaves_the_breaker_closed() {
         let (bed, g) = bed();
-        fails(&bed, SEARCH, 503, "{}");
+        fails(&bed, SEARCH, 500, "{}");
         fails(&bed, &SEARCH[..1], 429, "{}");
         for want in [SEARCH, &SEARCH[1..]] {
             assert_eq!(g.search("x", 20.0), None);
             assert_eq!(asked(&bed), want);
         }
+    }
+
+    #[test]
+    fn an_overload_does_not_close_the_search() {
+        let (bed, g) = bed();
+        fails(&bed, SEARCH, 503, "{}");
+        assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, SEARCH.len()));
+        bed.time.advance(5.0);
+        assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, 0));
+        assert!(g.trouble().is_some_and(|t| t.contains("overloaded")));
+        bed.time.advance(30.0);
+        says(&bed, SEARCH[0], "back");
+        assert_eq!(g.search("x", 20.0).as_deref(), Some("back"));
     }
 
     #[test]

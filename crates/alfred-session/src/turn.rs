@@ -1,21 +1,22 @@
 //! The conversation: mic blocks, server events, tool replies, app prompts, commands, goodbye.
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
-use alfred_core::Event;
 use alfred_core::bus::{Level, Role};
 use alfred_core::link::{ClientMsg, ServerEvent, ToolCall};
 use alfred_core::logging::chat;
 use alfred_core::services::{Ask, Prompt};
 use alfred_core::tool::Then;
+use alfred_core::{Event, ToolResult};
 
 use crate::Cmd;
-use crate::dispatch::Started;
+use crate::dispatch::{Started, ToolReply};
 use crate::gate::Block;
-use crate::outbox::wire_text;
+use crate::outbox::{LATE, wire_text};
 use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
 
-const RECONNECT_KEYS: [&str; 7] = [
+const RECONNECT_KEYS: [&str; 9] = [
     "voice_name",
     "thinking_enabled",
     "proactive_audio",
@@ -23,7 +24,28 @@ const RECONNECT_KEYS: [&str; 7] = [
     "turn_tuning",
     "assistant_name",
     "user_name",
+    "language",
+    "model_live",
 ];
+pub(crate) const WAKE_WORD: &str = "wake word";
+const DREW: &str =
+    "The user drew around this part of their screen and asks about it. Do not save it to memory.";
+const NOT_SAVED: &str = "Not saved: screen questions are not remembered.";
+/// What the model may still call by itself after a late result. That text can come from a web page or
+/// a mail, so whatever acts, sends, saves or opens needs a word from the user first.
+const READS: [&str; 9] = [
+    "air_quality",
+    "calculate",
+    "convert_currency",
+    "news_brief",
+    "quick_translate",
+    "recall_memory",
+    "weather_report",
+    "web_search",
+    "world_clock",
+];
+const ASK_FIRST: &str =
+    "Not run. Tell the user the result first; if their request needs this step too, ask whether to go on.";
 const GOODBYE: &str = "Goodbye. You are shutting down now.";
 const SUMMARY: &str = "Summarise this conversation between a user and their voice assistant in two \
                        short sentences, as plain facts worth remembering next time. No greeting.\n\n";
@@ -31,12 +53,27 @@ const SUMMARY: &str = "Summarise this conversation between a user and their voic
 impl Task {
     // ---- mic ----
     pub async fn pump_mic(&mut self) {
+        if matches!(self.phase, Phase::Connecting(_)) {
+            return; // it waits in the gate until the link is up
+        }
         for block in self.gate.take() {
             let now = self.now();
             match block {
                 Block::Audio { pcm, loud } => {
                     if loud {
                         self.ts.on_user_speech(now);
+                        self.ts.on_sound(now, self.gate.is_clear());
+                        if self.barge_until.is_some() {
+                            // The words may come only when he is done.
+                            self.barge_until = Some(now + self.core.tunables.barge_words_s);
+                        }
+                        if !self.shown
+                            && !self.typing
+                            && let Some(frame) = self.crop.as_ref().map(|c| ClientMsg::Frame(c.jpeg.clone()))
+                        {
+                            // Refused when the gate is shut or the link is down: the next words try again.
+                            self.shown = self.send(SendKind::MicAudio, [frame]).await;
+                        }
                     }
                     self.send(SendKind::MicAudio, [ClientMsg::Audio(pcm)]).await;
                 }
@@ -44,19 +81,36 @@ impl Task {
                     self.send(SendKind::MicAudio, [ClientMsg::AudioEnd]).await;
                     self.ts.on_user_speech_end(now);
                 }
+                Block::CutIn => self.on_cut_in().await,
             }
         }
     }
 
     // ---- server events ----
     pub async fn on_event(&mut self, event: ServerEvent) {
+        self.heard_stop(&event).await;
+        if matches!(event, ServerEvent::Interrupted) {
+            self.held.clear(); // the server heard the user go on
+        }
+        if !self.hold_reply(&event) {
+            if matches!(event, ServerEvent::ToolCalls(_)) && !self.held.is_empty() {
+                for event in std::mem::take(&mut self.held) {
+                    self.handle(event).await; // what he said before the call comes before it
+                }
+            }
+            self.handle(event).await;
+        }
+        self.judge_hold().await;
+    }
+    pub async fn handle(&mut self, event: ServerEvent) {
         let now = self.now();
         match event {
             // The tail of a reply the user stopped.
             ServerEvent::Audio(_) | ServerEvent::OutputText(_) if self.discard => self.discard_at = now,
             ServerEvent::Audio(pcm) => {
                 self.model_output();
-                match self.services.audio_out.get() {
+                let silent = self.core.config.flag("text_only");
+                match self.services.audio_out.get().filter(|_| !silent) {
                     None => self.ts.on_model_text(now),
                     Some(speaker) => {
                         self.ts.on_model_audio(now);
@@ -79,6 +133,21 @@ impl Task {
                 self.last_fragment = text;
             }
             ServerEvent::InputText(text) => {
+                // One that trails the typed question says nothing about the reply to it.
+                if self.private && self.private_over {
+                    self.finish_lines(); // the rest of a stopped reply is still private
+                    self.private = false;
+                }
+                if self.ts.last_speech() > self.muted_at {
+                    // New words since the stop: the reply to them is wanted.
+                    (self.discard, self.server_turn) = (false, false);
+                    self.muted_at = f64::INFINITY;
+                }
+                if self.telling.is_some_and(|at| self.ts.last_speech() > at) {
+                    self.telling = None;
+                }
+                self.held_words = true;
+                self.barge_until = None;
                 self.ts.on_user_transcript(now);
                 self.heard += &text;
                 self.transcript(Role::User, self.heard.trim(), false);
@@ -112,9 +181,11 @@ impl Task {
             ServerEvent::TurnDone => {
                 self.server_turn = false;
                 self.discard = false;
+                self.quota_told = false;
                 self.then_armed = self.then != Then::Nothing;
                 self.finish_lines();
                 self.ts.on_turn_done(now);
+                self.private_over |= self.ts.reply_over();
             }
             ServerEvent::Resumable(handle) => self.handle = Some(handle),
             ServerEvent::GoAway { time_left_s } => {
@@ -127,7 +198,7 @@ impl Task {
     }
 
     /// The first model output of a turn closes the user's line.
-    fn model_output(&mut self) {
+    pub fn model_output(&mut self) {
         self.server_turn = true;
         let heard = std::mem::take(&mut self.heard);
         self.line(Role::User, &heard);
@@ -142,7 +213,7 @@ impl Task {
     /// turn, because no second TurnDone would close it.
     fn late_text(&mut self, text: &str) {
         let who = format!("{}: ", self.core.config.assistant_name());
-        let said = self.lines.last().and_then(|l| l.strip_prefix(&who)).unwrap_or_default().to_owned();
+        let said = self.lines.last().and_then(|l| l.0.strip_prefix(&who)).unwrap_or_default().to_owned();
         if said.ends_with(text.trim()) || (text.chars().count() >= 12 && said.contains(text)) {
             return; // sent again
         }
@@ -171,7 +242,7 @@ impl Task {
         }
         self.transcript(role, text, true);
         let who = self.who(role);
-        self.lines.push(format!("{who}: {text}"));
+        self.lines.push((format!("{who}: {text}"), self.private));
         let extra = self.lines.len().saturating_sub(200);
         self.lines.drain(..extra);
     }
@@ -188,10 +259,31 @@ impl Task {
         });
         let (epoch, allowed) = (self.ts.epoch, self.ts.tools_allowed());
         let mut entry = Call { serial, call: call.clone(), ticket: None, due: f64::INFINITY, reply: None };
+        if self.private && call.name == "save_memory" {
+            entry.reply = Some(ToolReply::plain(NOT_SAVED, None));
+            return self.calls.push_back(entry);
+        }
+        if self.telling.is_some() && !READS.contains(&call.name.as_str()) {
+            entry.reply = Some(ToolReply::plain(ASK_FIRST, None));
+            return self.calls.push_back(entry);
+        }
+        if let Some(same) = self.background.iter().find(|t| t.running() && t.is(&call)) {
+            let text = if same.stopped() {
+                format!("Not started: the {} the user stopped has not ended yet. Say so.", call.name)
+            } else {
+                format!("[ALREADY_DONE] {} is still running for the last request.", call.name)
+            };
+            entry.reply = Some(ToolReply::plain(text, None));
+            return self.calls.push_back(entry);
+        }
+        self.contexts.private.store(self.private, Ordering::Relaxed);
         match self.dispatcher.start(call, epoch, allowed, done) {
             Started::Refused(reply) => entry.reply = Some(reply),
             Started::Running(ticket) => {
-                entry.due = now + ticket.timeout_s;
+                // A long job is answered at once, so that the turn ends and the mic opens.
+                let t = &self.core.tunables;
+                let long = ticket.timeout_s > t.tool_timeout_s;
+                entry.due = now + if long { t.long_ack_s } else { ticket.timeout_s };
                 entry.ticket = Some(ticket);
             }
         }
@@ -218,16 +310,10 @@ impl Task {
             self.ts.on_tool_done(self.now());
             self.discard_at = self.now(); // the reply to it is still to come
             if let Some(result) = reply.result {
+                self.effects(&result);
                 if let Some(jpeg) = result.image.filter(|_| sent) {
                     let msg = ClientMsg::Image { jpeg, note: result.image_note };
                     self.send(SendKind::Image, [msg]).await; // same turn as its response
-                }
-                if result.quiet_s > 0.0 {
-                    self.outbox.hold(self.now() + result.quiet_s);
-                }
-                if result.then != Then::Nothing {
-                    self.then = result.then; // after the reply to this was spoken
-                    self.then_armed = false;
                 }
             }
             if self.dispatcher.suppressed_streak() >= self.core.tunables.suppressed_before_reset {
@@ -235,6 +321,36 @@ impl Task {
                 self.reconnect("tool loop", true);
             }
         }
+    }
+
+    fn effects(&mut self, result: &ToolResult) {
+        if result.quiet_s > 0.0 {
+            self.outbox.hold(self.now() + result.quiet_s);
+        }
+        if result.then != Then::Nothing {
+            self.then = result.then; // after the reply to this was spoken
+            self.then_armed = false;
+        }
+    }
+    /// Told as soon as the conversation is idle.
+    fn late(&mut self, name: &str, result: ToolResult, private: bool) {
+        self.effects(&result);
+        if result.silent {
+            return; // what it did can be seen or heard
+        }
+        let mut p = Prompt::tagged(LATE, format!("{name}: {}", result.text)).tools_allowed().private(private);
+        if result.image.is_some() {
+            p.text = format!("{}\n\n{}", result.text, result.image_note);
+            p.image = result.image;
+        }
+        self.say(p);
+    }
+    fn unsaid(&self, p: Prompt) {
+        let text = match p.image {
+            Some(_) => "I looked, but it is too late to answer that. Ask me again.".into(),
+            None => p.text,
+        };
+        self.core.bus.toast(text, Level::Info);
     }
 
     // ---- what follows from a transition ----
@@ -266,11 +382,12 @@ impl Task {
         let now = self.now();
         for p in self.outbox.take_unsaid(now) {
             log::warn!("prompt.dropped tag={}", p.tag);
-            self.core.bus.toast(p.text, Level::Info);
+            self.unsaid(p);
         }
         // `discard`: the server still streams a reply the user stopped, so a prompt would barge in.
         // `calls`: a tool may outlive the stale-turn limit, and the model still waits for it.
-        if self.bye.is_some() || self.discard || !self.calls.is_empty() {
+        // `crop`: the user is about to ask, and typing does not look like a turn.
+        if self.bye.is_some() || self.discard || !self.calls.is_empty() || self.crop.is_some() {
             return;
         }
         // A queued image waits like a prompt; only a tool's own image may follow its response.
@@ -283,8 +400,18 @@ impl Task {
         } else if self.ts.may_send(SendKind::AppPrompt, now)
             && let Some(p) = self.outbox.pop_ready(now, self.ts.awake())
         {
-            if self.send(SendKind::AppPrompt, [ClientMsg::Text(wire_text(&p))]).await {
+            let text = wire_text(&p);
+            let msg = match &p.image {
+                Some(jpeg) => ClientMsg::Image { jpeg: jpeg.clone(), note: text },
+                None => ClientMsg::Text(text),
+            };
+            if self.send(SendKind::AppPrompt, [msg]).await {
                 self.ts.on_prompt_sent(now, p.tools_allowed);
+                self.telling = (p.tag == LATE).then_some(now);
+                if p.private {
+                    self.finish_lines();
+                    (self.private, self.private_over) = (true, false);
+                }
             } else {
                 self.outbox.put(p, now); // refused: it stays
             }
@@ -295,14 +422,26 @@ impl Task {
     pub async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Say(prompt) => self.say(prompt),
-            Cmd::UserText { text, shown } => self.user_text(&text, &shown).await,
+            Cmd::UserText { text, shown, about_screen } => self.user_text(&text, &shown, about_screen).await,
+            Cmd::Crop(crop) => {
+                if crop.is_some() {
+                    self.interrupt(); // the user has a question: the mic must not wait for the reply
+                    self.wake("screen mode");
+                }
+                (self.crop, self.shown, self.typing) = (crop, false, false);
+                self.hold_mic();
+            }
+            Cmd::Typing(on) => {
+                self.typing = on && self.crop.is_some();
+                self.hold_mic();
+            }
             Cmd::File(path) => self.file(path),
             Cmd::Image(jpeg, note) => self.image = Some((jpeg, note)), // the newest frame wins
-            Cmd::Interrupt => self.interrupt(),
+            Cmd::Interrupt => self.stop_all().await,
             Cmd::Sleep(reason) => self.sleep(&reason),
             Cmd::Wake(reason) => self.wake(&reason),
             Cmd::ToggleAwake if self.ts.awake() => {
-                self.interrupt();
+                self.interrupt(); // the work goes on, and its result is told
                 self.sleep("manual");
             }
             Cmd::ToggleAwake => self.wake("manual"),
@@ -312,7 +451,10 @@ impl Task {
             }
             Cmd::Ptt(down) => {
                 self.gate.set_ptt_held(down);
+                self.talk_held = down;
+                self.hold_mic();
                 if down {
+                    self.talk_key_down().await;
                     self.wake("push to talk");
                 }
             }
@@ -320,6 +462,7 @@ impl Task {
             Cmd::Retry { key_saved } => self.retry(key_saved),
             Cmd::Config(keys) => self.config_changed(&keys),
             Cmd::ClearChat => self.clear_chat(),
+            Cmd::Play(pcm) => self.play(&pcm),
             Cmd::Hold(seconds) => self.outbox.hold(self.now() + seconds),
             Cmd::Shutdown { own } => self.say_goodbye(own).await,
             Cmd::QuitSeen => self.from_bus = true,
@@ -331,36 +474,55 @@ impl Task {
                     self.answer_calls().await;
                 }
             }
+            Cmd::Late { name, result, private } => self.late(&name, result, private),
             Cmd::DuckDone => self.duck_running = false,
             Cmd::SummaryDone => self.summaries = self.summaries.saturating_sub(1),
         }
+    }
+
+    /// The talk key and screen mode each hold the microphone open, and neither lets go for the other.
+    fn hold_mic(&mut self) {
+        let asking = self.crop.is_some();
+        self.gate.set_screen(asking, self.typing);
+        self.ts.set_held(asking || self.talk_held, self.now());
     }
 
     fn say(&mut self, p: Prompt) {
         if self.parked {
             self.unpark();
         } else if !matches!(self.phase, Phase::Online | Phase::Connecting(_)) {
-            return self.core.bus.toast(p.text, Level::Info); // shown now, never spoken late
+            return self.unsaid(p); // shown now, never spoken late
         }
         self.outbox.put(p, self.now());
     }
 
-    async fn user_text(&mut self, text: &str, shown: &str) {
+    async fn user_text(&mut self, text: &str, shown: &str, about_screen: bool) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
-        self.interrupt(); // the rest of the reply is not wanted
+        self.typed_over().await;
         self.finish_lines();
         self.ts.on_user_text(self.now()); // bumps the epoch, wakes
+        (self.private, self.private_over) = (about_screen, false);
+        self.telling = None;
         self.line(Role::User, shown);
-        let msg = ClientMsg::Text(text.to_owned());
+        let crop = if about_screen { self.crop.take() } else { None };
+        self.typing &= self.crop.is_some();
+        self.hold_mic();
+        let msg = match crop {
+            Some(c) => ClientMsg::Image {
+                jpeg: c.jpeg,
+                note: format!("{}\n{}\n\n{DREW}\n\n{text}", c.context, c.note),
+            },
+            None => ClientMsg::Text(text.to_owned()),
+        };
         if matches!(self.phase, Phase::Online) {
-            if !self.send(SendKind::UserText, [msg]).await {
-                self.stash.push(text.to_owned()); // the link just died: the next one gets it
+            if !self.send(SendKind::UserText, [msg.clone()]).await {
+                self.stash.push(msg); // the link just died: the next one gets it
             }
         } else if self.parked || matches!(self.phase, Phase::Connecting(_)) {
-            self.stash.push(text.to_owned());
+            self.stash.push(msg);
             self.unpark();
         } else {
             self.core.bus.toast("I am offline right now.", Level::Warn);
@@ -380,18 +542,9 @@ impl Task {
                 "[FILE_UPLOADED] path={path} | name={name} | type={ext} | size={size} bytes | \
                  Briefly tell the user you have the file and ask what to do with it."
             );
-            let _ = tx.send(Cmd::UserText { text, shown: format!("Attached {name}") });
+            let _ = tx.send(Cmd::UserText { text, shown: format!("Attached {name}"), about_screen: false });
         };
         self.core.workers.spawn("file", Box::new(job));
-    }
-
-    fn interrupt(&mut self) {
-        self.discard = self.server_turn; // drop the rest of a reply still streaming
-        self.discard_at = self.now();
-        if let Some(speaker) = self.services.audio_out.get() {
-            speaker.flush();
-        }
-        self.ts.on_interrupted(self.now());
     }
 
     fn drained(&mut self) {
@@ -415,6 +568,9 @@ impl Task {
     }
     fn wake(&mut self, reason: &str) {
         if self.ts.wake(self.now()) {
+            if reason != WAKE_WORD {
+                self.gate.reset(); // only the words around the wake word are for him
+            }
             log::info!("awake ({reason})");
             self.unpark();
         }
@@ -445,6 +601,14 @@ impl Task {
             self.ts.set_wake_enabled(wake_enabled(&config, &self.services));
             self.unpark();
         }
+        if has("voice_interrupt") {
+            self.barge_off = false; // the user tries it again
+            self.watch_setting();
+        }
+        if has("model_live") {
+            self.refused_model = None;
+            self.return_tier();
+        }
         if has("push_to_talk_enabled") {
             self.gate.set_ptt(config.flag("push_to_talk_enabled"));
         }
@@ -456,7 +620,8 @@ impl Task {
             speaker.reopen();
         }
         if RECONNECT_KEYS.into_iter().any(has) {
-            self.reconnect("settings", has("voice_name")); // the voice is baked into the handle
+            // the voice and the model are baked into the handle
+            self.reconnect("settings", has("voice_name") || has("model_live"));
         }
     }
 
@@ -511,11 +676,14 @@ impl Task {
     /// Two sentences about this conversation into the long-term memory; the log starts over.
     fn summarise(&mut self) {
         let (Some(llm), Some(memory)) = (self.services.llm.get(), self.services.memory.get()) else { return };
-        if self.lines.len() < 3 {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.retain(|l| !l.1);
+        if lines.len() < 3 {
+            self.lines = lines;
             return;
         }
-        let lines = std::mem::take(&mut self.lines);
         let last = &lines[lines.len().saturating_sub(40)..];
+        let last: Vec<&str> = last.iter().map(|l| l.0.as_str()).collect();
         let ask = Ask::smart(format!("{SUMMARY}{}", last.join("\n"))).timeout(30.0);
         let tx = self.tx.clone();
         self.summaries += 1;

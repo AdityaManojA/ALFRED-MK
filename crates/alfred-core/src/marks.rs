@@ -68,6 +68,29 @@ pub struct Bit {
     pub cell: Area,
 }
 
+/// The part of `screen` that a line drawn by hand is about. A flat line is an underline: what it marks
+/// is above it. None for a click or a twitch.
+pub fn drawn(line: &[(f32, f32)], screen: Area) -> Option<Area> {
+    let (mut x0, mut y0) = line.first().copied()?;
+    let (mut x1, mut y1) = (x0, y0);
+    for (x, y) in line {
+        (x0, y0, x1, y1) = (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y));
+    }
+    let (w, mut h) = (x1 - x0, y1 - y0);
+    if w.max(h) < 12.0 {
+        return None;
+    }
+    if h < 14.0f32.max(w * 0.15) {
+        y0 -= 40.0;
+        h += 40.0;
+    }
+    // Room around it, and never a sliver.
+    let (more_x, more_y) = (12.0f32.max((80.0 - w) / 2.0), 12.0f32.max((40.0 - h) / 2.0));
+    let (left, top) = ((x0 - more_x).max(screen.x), (y0 - more_y).max(screen.y));
+    let (right, bottom) = ((x1 + more_x).min(screen.x + screen.w), (y1 + more_y).min(screen.y + screen.h));
+    Some(Area { x: left, y: top, w: right - left, h: bottom - top }).filter(|a| !a.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     /// Only the crosshair, for a bare click point.
@@ -214,9 +237,9 @@ pub fn rank(label: &str, words: &str) -> Option<u8> {
 
 /// Whether marks may be drawn: the setting is on and something draws them.
 pub fn enabled(ctx: &ToolCtx) -> bool {
-    drawn(&ctx.core)
+    shown(&ctx.core)
 }
-fn drawn(core: &Core) -> bool {
+fn shown(core: &Core) -> bool {
     core.config.flag("screen_marks") && core.bus.has_subscribers(EventKind::Marks)
 }
 /// Call it right before a click or a turn of the wheel of ALFRED's own: a card may lie over that place,
@@ -224,7 +247,7 @@ fn drawn(core: &Core) -> bool {
 pub fn let_through(core: &Core) {
     // The capsule at the notch takes clicks too, also without the marks.
     let capsule = core.config.flag("notch_capsule") && core.bus.has_subscribers(EventKind::Marks);
-    if drawn(core) || capsule {
+    if shown(core) || capsule {
         core.bus.publish(Event::Marks { op: MarkOp::Through });
         core.clock.wait(PART_S, &Cancel::default());
     }
@@ -313,6 +336,23 @@ mod tests {
         ] {
             assert_eq!(rank(label, words), want, "{label:?} {words:?}");
         }
+    }
+
+    #[test]
+    fn a_drawn_line_becomes_the_place_it_is_about() {
+        let screen = Area { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 };
+        let area = |x, y, w, h| Some(Area { x, y, w, h });
+        let circle = [(200.0, 100.0), (300.0, 150.0), (200.0, 200.0), (100.0, 150.0), (195.0, 101.0)];
+        assert_eq!(drawn(&circle, screen), area(88.0, 88.0, 224.0, 124.0));
+        let underline = [(100.0, 300.0), (200.0, 304.0), (400.0, 300.0)];
+        assert_eq!(drawn(&underline, screen), area(88.0, 248.0, 324.0, 68.0), "what is above the line");
+        let beside = [(500.0, 100.0), (502.0, 300.0)];
+        assert_eq!(drawn(&beside, screen), area(461.0, 88.0, 80.0, 224.0), "not a sliver");
+        let corner = [(-20.0, -20.0), (50.0, 60.0)];
+        assert_eq!(drawn(&corner, screen), area(0.0, 0.0, 62.0, 72.0), "cut at the edge");
+        assert_eq!(drawn(&[(5.0, 5.0), (9.0, 8.0)], screen), None);
+        assert_eq!(drawn(&[], screen), None);
+        assert_eq!(drawn(&[(2000.0, 10.0), (2100.0, 90.0)], screen), None, "on another display");
     }
 
     #[test]

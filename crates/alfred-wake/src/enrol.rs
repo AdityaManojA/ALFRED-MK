@@ -1,4 +1,4 @@
-//! EnrolVoiceRequested -> three clips from the open microphone -> a saved profile.
+//! EnrolVoiceRequested -> clips from the open microphone -> a saved profile and wake layer.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -6,15 +6,19 @@ use std::time::{Duration, Instant};
 use alfred_core::audio::MicSource;
 use alfred_core::bus::{Event, EventKind};
 use alfred_core::{Core, ErrorKind, Res, Services, bail};
+use parking_lot::Mutex;
 
+use crate::head::{Head, MIN_OTHER, learn, other_talk};
 use crate::voiceprint::{RATE, Voiceprint, check_sample};
 
-const CLIPS: usize = 3;
+const CLIPS: usize = 8;
 
 pub struct Enrolment {
     core: Arc<Core>,
     services: Arc<Services>,
     voice: Arc<Voiceprint>,
+    /// The wake thread scores with it too, so a new one counts at once.
+    pub head: Arc<Mutex<Option<Head>>>,
     clip: usize,
     wait: Duration,
     busy: AtomicBool,
@@ -34,7 +38,8 @@ impl Drop for Run {
 
 impl Enrolment {
     pub fn new(core: Arc<Core>, services: Arc<Services>, voice: Arc<Voiceprint>) -> Self {
-        Self { core, services, voice, clip: 2 * RATE, wait: Duration::from_secs(6), busy: false.into() }
+        let head = Arc::new(Mutex::new(Head::load(&core.paths)));
+        Self { core, services, voice, head, clip: 2 * RATE, wait: Duration::from_secs(6), busy: false.into() }
     }
 
     /// True while the phrase is being recorded: it is not spoken to Alfred.
@@ -64,7 +69,7 @@ impl Enrolment {
 
     fn run(&self) {
         match self.flow() {
-            Ok(()) => self.say(CLIPS, "Voice profile saved.".into(), true, true),
+            Ok(end) => self.say(CLIPS, end, true, true),
             Err(e) if e.kind == ErrorKind::User => self.say(0, e.say, true, false),
             Err(e) => {
                 log::error!("voice enrolment failed: {e}");
@@ -73,7 +78,8 @@ impl Enrolment {
         }
     }
 
-    fn flow(&self) -> Res<()> {
+    /// How it ended, for the user.
+    fn flow(&self) -> Res<String> {
         let Some(mic) = self.services.audio_in.get().filter(|m| m.is_open()) else {
             bail!("The microphone is off. Unmute or wake me, then try again.");
         };
@@ -96,7 +102,23 @@ impl Enrolment {
                 clips.push(clip);
             }
         }
-        self.voice.enrol(&self.core.config.user_name(), &clips).map(|_| ())
+        self.voice.enrol(&self.core.config.user_name(), &clips)?;
+        // the profile is good without the wake layer, but he hardly wakes then
+        let missing = "Voice profile saved. I could not learn the wake word";
+        let Some(other) = other_talk(&self.core.paths) else {
+            return Ok(format!("{missing}: I need {MIN_OTHER} recordings of other talk."));
+        };
+        self.say(CLIPS, "Learning how you say it. This can take a minute.".into(), false, false);
+        Ok(match learn(&self.core.paths, &clips, &other) {
+            Ok(head) => {
+                *self.head.lock() = Some(head);
+                "Voice profile saved.".into()
+            }
+            Err(e) => {
+                log::warn!("wake.head not trained: {e}");
+                format!("{missing}.")
+            }
+        })
     }
 
     /// One whole clip, or None when the microphone did not deliver it in time.
@@ -121,7 +143,6 @@ mod tests {
     use alfred_core::audio::{ChunkFn, TapFn};
     use alfred_core::platform::Guarded;
     use alfred_core::testkit::TestBed;
-    use parking_lot::Mutex;
     use std::collections::VecDeque;
 
     /// Gives the next planned clip to each tap, in blocks of 512.
@@ -155,7 +176,7 @@ mod tests {
     fn steps(bed: &TestBed) -> Vec<Step> {
         let seen = bed.seen(EventKind::EnrolVoiceProgress).into_iter();
         seen.map(|e| match e {
-            Event::EnrolVoiceProgress { step, total: 3, message, done, ok } => (step, message, done, ok),
+            Event::EnrolVoiceProgress { step, total: 8, message, done, ok } => (step, message, done, ok),
             other => panic!("{other:?}"),
         })
         .collect()
@@ -188,25 +209,28 @@ mod tests {
     }
 
     #[test]
-    fn records_three_clips_and_saves() {
-        let (bed, got) = run(&vec![clip(0.6, 2000, 1); 3], true); // longer than needed: cut
-        assert_eq!(numbers(&got), [1, 2, 3, 3]);
-        assert_eq!(got[0].1, "Sample 1 of 3. Say 'Hey Alfred' now.");
-        assert_eq!(got[3], (3, "Voice profile saved.".into(), true, true));
-        assert!(got[..3].iter().all(|s| !s.2 && !s.3));
+    fn records_every_clip_and_saves() {
+        let (bed, got) = run(&vec![clip(0.6, 2000, 1); CLIPS], true); // longer than needed: cut
+        assert_eq!(numbers(&got), [1, 2, 3, 4, 5, 6, 7, 8, 8]);
+        assert_eq!(got[0].1, "Sample 1 of 8. Say 'Hey Alfred' now.");
+        let end = "Voice profile saved. I could not learn the wake word: I need 20 recordings of other talk.";
+        assert_eq!(got[8], (8, end.into(), true, true));
+        assert!(got[..8].iter().all(|s| !s.2 && !s.3));
         assert!(bed.core.paths.voice_profiles_dir().join("bruce.json").is_file());
     }
 
     #[test]
     fn repeats_a_bad_clip_and_gives_up_after_three() {
         let (good, quiet) = (clip(0.5, 2000, 1), clip(0.5, 5, 1));
-        let (_, got) = run(&[good.clone(), quiet.clone(), good.clone(), good], true);
-        assert_eq!(numbers(&got), [1, 2, 2, 3, 3]);
+        let mut clips = vec![good; CLIPS + 1];
+        clips[1] = quiet.clone();
+        let (_, got) = run(&clips, true);
+        assert_eq!(numbers(&got), [1, 2, 2, 3, 4, 5, 6, 7, 8, 8]);
         assert_eq!(
             got[2].1,
-            "I could not hear that. Speak up a little. Sample 2 of 3. Say 'Hey Alfred' now."
+            "I could not hear that. Speak up a little. Sample 2 of 8. Say 'Hey Alfred' now."
         );
-        assert!(got[3].1.starts_with("Sample 3") && got[4].3);
+        assert!(got[3].1.starts_with("Sample 3") && got[9].3);
         let (_, got) = run(&vec![quiet; 5], true);
         assert_eq!(numbers(&got), [1, 1, 1, 0]);
         assert_eq!(got[3], (0, "I could not hear that. Speak up a little.".into(), true, false));
@@ -218,8 +242,16 @@ mod tests {
         for (clips, open, want) in [
             (vec![], false, "The microphone is off."),
             (vec![], true, "I got no audio"),
-            (vec![one.clone(), other, one.clone()], true, "Those samples do not sound like the same voice."),
-            (vec![clip(0.5, 2000, 9), one.clone(), one], true, "The voice model is not available."),
+            (
+                [vec![one.clone(), other], vec![one.clone(); CLIPS - 2]].concat(),
+                true,
+                "Those samples do not sound like the same voice.",
+            ),
+            (
+                [vec![clip(0.5, 2000, 9)], vec![one; CLIPS - 1]].concat(),
+                true,
+                "The voice model is not available.",
+            ),
         ] {
             let (bed, got) = run(&clips, open);
             let last = got.last().unwrap();

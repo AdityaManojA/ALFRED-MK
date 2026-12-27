@@ -16,13 +16,14 @@ use dispatch2::DispatchQueue;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
-    NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSPanel, NSPopUpMenuWindowLevel, NSScreen,
-    NSStringDrawing, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
-    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSEventModifierFlags, NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightBold,
+    NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSPanel, NSPopUpMenuWindowLevel,
+    NSScreen, NSStringDrawing, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_core_graphics::{CGColor, CGContext};
 use objc2_foundation::{
@@ -316,7 +317,7 @@ pub(super) fn glazing(
     photographed: bool,
 ) -> Retained<Glazing> {
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let this = Glazing::alloc(mtm).set_ivars(());
+    let this = Glazing::alloc(mtm).set_ivars(Cell::new(false));
     // SAFETY: NSPanel's designated initialiser; Rust owns the panel, so closing must not release it.
     let panel: Retained<Glazing> = unsafe {
         let panel: Retained<Glazing> = msg_send![
@@ -380,7 +381,7 @@ pub(super) fn text_width(text: &str, size: f32, bold: bool) -> f32 {
     size.width as f32
 }
 /// (red, green, blue, alpha), not premultiplied.
-fn parts(c: Color32) -> [f64; 4] {
+pub(super) fn parts(c: Color32) -> [f64; 4] {
     c.to_srgba_unmultiplied().map(|v| f64::from(v) / 255.0)
 }
 pub(super) fn draw(prim: &Prim) {
@@ -458,19 +459,36 @@ fn reach(prim: &Prim) -> Rect {
 }
 
 define_class!(
-    /// A panel that never takes the keyboard.
-    // SAFETY: NSPanel may be subclassed; both overrides only answer a question.
+    /// A panel that takes the keyboard only when told to, and never the front from the user's app.
+    // SAFETY: NSPanel may be subclassed; the overrides answer a question or pass the event on.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
+    #[ivars = Cell<bool>]
     pub(super) struct Glazing;
     impl Glazing {
         #[unsafe(method(canBecomeKeyWindow))]
         fn key(&self) -> bool {
-            false
+            self.ivars().get()
         }
         #[unsafe(method(canBecomeMainWindow))]
         fn main(&self) -> bool {
             false
+        }
+        /// Alfred's menu has no Edit commands, so a text field here gets them this way.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, event: &NSEvent) -> bool {
+            let command = event.modifierFlags().contains(NSEventModifierFlags::Command);
+            let key = event.charactersIgnoringModifiers().filter(|_| command).map(|k| k.to_string());
+            let action = match key.as_deref() {
+                Some("v") => sel!(paste:),
+                Some("c") => sel!(copy:),
+                Some("x") => sel!(cut:),
+                Some("a") => sel!(selectAll:),
+                // SAFETY: NSPanel's own method, with its argument.
+                _ => return unsafe { msg_send![super(self), performKeyEquivalent: event] },
+            };
+            // SAFETY: all four take the sender and return nothing.
+            unsafe { NSApplication::sharedApplication(self.mtm()).sendAction_to_from(action, None, None) }
         }
     }
 );

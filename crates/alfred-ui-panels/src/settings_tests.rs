@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use super::*;
 use crate::stage::{NEW_KEY, OLD_KEY, Stage};
 use alfred_core::audio::AudioDevices;
+use alfred_core::platform::{Grant, Perm};
 use alfred_core::testkit::TestBed;
 use egui::{Event as Input, Key, Role};
 
@@ -24,7 +25,7 @@ fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> St
         let next = folders.lock().pop_front().unwrap();
         done(next)
     });
-    let sheet = SettingsSheet::new(core, &bed.services, pick);
+    let sheet = SettingsSheet::new(core, &bed.services, &(bed.platform.clone() as Arc<dyn Platform>), pick);
     Stage::with(bed, vec![Box::new(sheet)])
 }
 fn sheet(setup: impl FnOnce(&TestBed)) -> Stage {
@@ -63,7 +64,7 @@ fn opens_with_every_control_and_closes() {
     let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
     assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
     assert_eq!(count(&s, Role::TextInput), TEXTS.len());
-    assert_eq!(count(&s, Role::ComboBox), 4);
+    assert_eq!(count(&s, Role::ComboBox), 5 + MODELS.len());
     assert_eq!(count(&s, Role::PasswordInput), 1);
     assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
@@ -92,6 +93,9 @@ fn each_toggle_round_trips() {
         ("Start at login", "start_at_login"),
         ("Look only: never click or type", "look_only"),
         ("Capsule at the notch", "notch_capsule"),
+        ("Answer in text only, without sound", "text_only"),
+        ("Let me talk over Alfred (best with headphones)", "voice_interrupt"),
+        ("Lower other sound while I talk", "duck_while_listening"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -114,11 +118,7 @@ fn each_toggle_round_trips() {
 
 #[test]
 fn text_fields_save_when_left() {
-    let fields = [
-        ("Assistant name", "assistant_name"),
-        ("Your name", "user_name"),
-        ("Global hotkey", "global_hotkey"),
-    ];
+    let fields = [("Assistant name", "assistant_name"), ("Your name", "user_name")];
     for (label, key) in fields {
         let mut s = sheet(|bed| bed.core.config.set(key, "before".into()).unwrap());
         open(&mut s);
@@ -126,10 +126,10 @@ fn text_fields_save_when_left() {
         assert_eq!(s.value(label), "before");
         s.press_focus(label);
         s.erase();
-        s.frame(vec![Input::Text("  ctrl+shift+a ".into())]);
+        s.frame(vec![Input::Text("  Bruce W ".into())]);
         assert_eq!(config.get(key), "before", "not while typing");
         s.key(Key::Enter);
-        assert_eq!((config.str(key), s.value(label)), ("ctrl+shift+a".into(), "ctrl+shift+a".into()));
+        assert_eq!((config.str(key), s.value(label)), ("Bruce W".into(), "Bruce W".into()));
         // Closing the sheet over a half-finished edit keeps it.
         s.press_focus(label);
         s.erase();
@@ -160,20 +160,20 @@ fn voice_and_device_choices_round_trip() {
     });
     open(&mut s);
     let config = s.bed.core.config.clone();
-    assert_eq!(s.value("Voice"), "Kore");
+    assert_eq!(s.value("Voice"), "Kore, firm");
     assert_eq!(s.value("Microphone"), "System default");
     assert_eq!(s.value("Speaker"), "Old headset (not connected)");
 
     s.press("Voice");
     s.settle();
-    for voice in VOICES {
-        assert!(s.sees(voice), "{voice}");
+    for (voice, how) in VOICES {
+        assert!(s.sees(&format!("{voice}, {how}")), "{voice}");
     }
     s.escape(); // closes the list, not the sheet
     s.settle();
-    assert!(s.overlays[0].visible() && !s.sees("Aoede"));
+    assert!(s.overlays[0].visible() && !s.sees("Aoede, breezy"));
 
-    choose(&mut s, "Voice", "Aoede");
+    choose(&mut s, "Voice", "Aoede, breezy");
     choose(&mut s, "Microphone", "input two");
     choose(&mut s, "Speaker", "output one");
     assert_eq!(config.get("voice_name"), "Aoede");
@@ -208,6 +208,33 @@ fn the_orb_has_three_sizes_and_an_off_switch() {
         s.escape(); // a list stays open after a choice that was not made with the mouse
         s.settle();
     }
+}
+
+#[test]
+fn a_sample_is_asked_for_only_by_its_button() {
+    let mut s = sheet(|bed| bed.core.config.set("voice_name", "Kore".into()).unwrap());
+    open(&mut s);
+    choose(&mut s, "Voice", "Puck, upbeat");
+    assert!(s.bed.seen(EventKind::VoiceSampleRequested).is_empty());
+    s.press("Play sample");
+    assert_eq!(
+        s.bed.seen(EventKind::VoiceSampleRequested),
+        [Event::VoiceSampleRequested { voice: "Puck".into() }]
+    );
+}
+
+#[test]
+fn a_language_and_a_model_are_picked() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    assert_eq!((s.value("Language"), s.value("Web search")), ("English".into(), "Automatic".into()));
+    choose(&mut s, "Language", "Hindi");
+    choose(&mut s, "Web search", "gemini-3.5-flash");
+    assert_eq!(
+        (config.language(), config.model("search")),
+        (Some(("Hindi", "hi")), Some("gemini-3.5-flash".into()))
+    );
 }
 
 #[test]
@@ -453,4 +480,59 @@ fn the_folder_dialog_is_awaited_without_a_runtime() {
     }));
     assert_eq!(answer, 7);
     waker.join().unwrap();
+}
+
+#[test]
+fn a_shortcut_is_recorded_checked_and_removed() {
+    let mut s = sheet(|bed| bed.core.config.set("window_shortcut", "ctrl+shift+w".into()).unwrap());
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    let press = |s: &mut Stage, key, modifiers| {
+        let event = |pressed| Input::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        s.frame(vec![event(true)]);
+        s.frame(vec![event(false)]);
+        s.settle();
+    };
+    let ctrl_shift = egui::Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let recording = |s: &Stage| s.bed.seen(EventKind::RecordingShortcut).len();
+    let talk = Shortcut::Talk.label();
+
+    s.press(talk);
+    assert_eq!(s.bed.seen(EventKind::RecordingShortcut), [Event::RecordingShortcut { on: true }]);
+    press(&mut s, Key::A, egui::Modifiers::NONE);
+    assert!(s.sees("Hold Ctrl or Cmd with a key, or use a function key."));
+    press(&mut s, Key::W, ctrl_shift);
+    assert!(s.sees("Ctrl + Shift + W is already: Show or hide Alfred."));
+    assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 1));
+    press(&mut s, Key::Space, ctrl_shift);
+    assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), ("ctrl+shift+space", 2));
+    assert!(s.overlays[0].visible() && !s.sees("Press the keys"));
+
+    s.press(talk);
+    press(&mut s, Key::Escape, egui::Modifiers::NONE);
+    assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), ("ctrl+shift+space", 4));
+    s.press(talk);
+    press(&mut s, Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 6));
+    s.press(talk);
+    s.click("Close");
+    assert_eq!(recording(&s), 8, "closing the sheet gives the shortcuts back");
+}
+
+#[test]
+fn a_right_command_shortcut_says_when_the_permission_is_missing() {
+    let off = "Shortcuts with Right Cmd are off. See Accessibility in my Permissions panel.";
+    for (combo, grant, told) in [
+        ("rcmd+down", Grant::Denied, true),
+        ("rcmd+down", Grant::Granted, false),
+        ("f9", Grant::Denied, false),
+    ] {
+        let mut s = sheet(|bed| {
+            bed.core.config.set("screen_shortcut", combo.into()).unwrap();
+            *bed.platform.grants.lock() = vec![(Perm::Accessibility, grant)];
+        });
+        open(&mut s);
+        s.settle();
+        assert_eq!(s.sees(off), told, "{combo} {grant:?}");
+    }
 }

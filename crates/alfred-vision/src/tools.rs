@@ -135,7 +135,13 @@ fn find(args: &Args, ctx: &ToolCtx) -> Res<String> {
     ))
     .part(shot.jpeg, "image/jpeg")
     .timeout(10.0);
-    let answer = ctx.services.llm.get().and_then(|llm| llm.json(&ask));
+    let llm = ctx.services.llm.get();
+    let answer = llm.as_ref().and_then(|llm| llm.json(&ask));
+    if answer.is_none()
+        && let Some(why) = llm.and_then(|llm| llm.trouble())
+    {
+        bail!("{why}");
+    }
     Ok(answer.as_ref().and_then(grid_point).unwrap_or_else(|| "NOT_FOUND".into()))
 }
 

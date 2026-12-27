@@ -195,11 +195,16 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         });
         let text = match answer.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
             Some(answer) => format!("{kind}: {}", head(answer, cap)),
-            None => format!("The {kind} task produced no result."),
+            None => {
+                let why = llm.trouble().unwrap_or_default();
+                format!("The {kind} task produced no result. {why}").trim_end().to_owned()
+            }
         };
         match later.services.session.get() {
             // not ANNOUNCE, which asks for one short sentence: the answer has up to 80 words
-            Some(session) => session.say(Prompt::tagged("Background Task Result", text)),
+            Some(session) => {
+                session.say(Prompt::tagged("Background Task Result", text).private(later.private))
+            }
             None => later.toast(&text, Level::Info),
         }
     };

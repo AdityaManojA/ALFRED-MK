@@ -10,6 +10,7 @@ pub mod error;
 pub mod geo;
 pub mod guard;
 pub mod job;
+pub mod keys;
 pub mod link;
 pub mod logging;
 pub mod marks;

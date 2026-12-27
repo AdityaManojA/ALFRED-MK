@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use alfred_core::Res;
+use alfred_core::marks::Area;
 use alfred_core::platform::{Grant, Perm};
 use alfred_core::proc::{Cmd, Proc};
 use alfred_core::services::Capture;
@@ -26,17 +27,55 @@ impl Drop for Scratch {
     }
 }
 
-pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
-    let failed = || user!("I could not capture the screen.");
+fn failed() -> AlfredError {
+    user!("I could not capture the screen.")
+}
+fn scratch(v: &VisionService, ext: &str) -> Res<Scratch> {
     let folder = v.paths.cache_dir();
     std::fs::create_dir_all(&folder).map_err(|e| {
         log::warn!("screen capture: no cache folder: {e}");
         failed()
     })?;
     let n = v.shots.fetch_add(1, Ordering::Relaxed);
+    Ok(Scratch(folder.join(format!("screen-{}-{n}.{ext}", std::process::id()))))
+}
+/// Runs `cmd`, which writes `file`.
+fn shoot(v: &VisionService, cmd: &Cmd, file: &Scratch) -> Option<Vec<u8>> {
+    let done = v.proc.run(cmd);
+    let jpeg = std::fs::read(&file.0)
+        .ok()
+        .filter(|_| done.ok())
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .and_then(fit_jpeg);
+    if jpeg.is_none() {
+        log::warn!("screen capture failed: exit={}", done.code);
+    }
+    jpeg
+}
+/// Why there is no picture: often macOS does not allow it.
+fn refusal(v: &VisionService) -> AlfredError {
+    let refused = |(p, grant): &(Perm, Grant)| *p == Perm::Screen && grant.is_missing();
+    if v.platform.permissions().iter().any(refused) {
+        return AlfredError::needs_user(format!("{} {}", failed(), Perm::Screen.fix()));
+    }
+    failed()
+}
+
+/// Only `at`, in points of the desktop.
+pub fn area(v: &VisionService, at: Area) -> Res<Capture> {
+    if !cfg!(target_os = "macos") {
+        return Err(AlfredError::unsupported());
+    }
+    let file = scratch(v, "jpg")?;
+    let place = format!("{},{},{},{}", at.x.round(), at.y.round(), at.w.round(), at.h.round());
+    let cmd = Cmd::new(["screencapture", "-x", "-R", &place, "-t", "jpg", &file.0.to_string_lossy()]);
+    let jpeg = shoot(v, &cmd, &file).ok_or_else(|| refusal(v))?;
+    Ok(Capture { jpeg, note: NOTE.into(), context: window(v) })
+}
+
+pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
     let os = std::env::consts::OS;
-    let ext = if os == "macos" { "jpg" } else { "png" };
-    let file = Scratch(folder.join(format!("screen-{}-{n}.{ext}", std::process::id())));
+    let file = scratch(v, if os == "macos" { "jpg" } else { "png" })?;
     // shortcut: only macOS can choose a monitor, extend command() when another system needs it
     let monitor = if os == "macos" { monitor.max(1) } else { 1 };
     let mut tries = vec![monitor];
@@ -45,32 +84,18 @@ pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
     }
     for monitor in tries {
         let cmd = command(os, v.proc.as_ref(), monitor, &file.0).ok_or_else(AlfredError::unsupported)?;
-        let done = v.proc.run(&cmd);
-        let jpeg = std::fs::read(&file.0)
-            .ok()
-            .filter(|_| done.ok())
-            .and_then(|b| image::load_from_memory(&b).ok())
-            .and_then(fit_jpeg);
-        if let Some(jpeg) = jpeg {
-            return Ok(Capture { jpeg, note: NOTE.into(), context: context(v, monitor) });
+        if let Some(jpeg) = shoot(v, &cmd, &file) {
+            let context = format!("{} | Monitor: {monitor}", window(v));
+            return Ok(Capture { jpeg, note: NOTE.into(), context });
         }
-        log::warn!("screen capture failed: monitor={monitor} exit={}", done.code);
     }
-    let refused = |(p, grant): &(Perm, Grant)| *p == Perm::Screen && grant.is_missing();
-    if v.platform.permissions().iter().any(refused) {
-        return Err(AlfredError::needs_user(format!("{} {}", failed(), Perm::Screen.fix())));
-    }
-    Err(failed())
+    Err(refusal(v))
 }
 
-fn context(v: &VisionService, monitor: u32) -> String {
+fn window(v: &VisionService) -> String {
     let (app, title) = v.platform.frontmost();
     let or = |s: String, other: &str| if s.is_empty() { other.to_owned() } else { s };
-    format!(
-        "[WINDOW_CONTEXT] App: {} | Title: {} | Monitor: {monitor}",
-        or(app, "Unknown"),
-        or(title, "None")
-    )
+    format!("[WINDOW_CONTEXT] App: {} | Title: {}", or(app, "Unknown"), or(title, "None"))
 }
 
 /// The command that writes a picture of the screen to `file`; None when this system has none.
@@ -146,6 +171,35 @@ mod tests {
         assert!(v.screen(0).unwrap().context.ends_with("Monitor: 1"));
         assert_eq!(*seen.lock(), ["2", "9", "1", "1"]);
         assert_eq!(std::fs::read_dir(bed.core.paths.cache_dir()).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_the_user_drew_around_becomes_one_picture_event() {
+        use alfred_core::bus::{Event, EventKind};
+        use alfred_core::testkit::rt;
+        let mut bed = TestBed::new();
+        bed.install(rt(), crate::install).unwrap();
+        let at = Area { x: -200.4, y: 30.0, w: 120.0, h: 60.0 };
+        bed.proc.on_result(&["screencapture"], 1, "", "no");
+        *bed.platform.grants.lock() = vec![(Perm::Screen, Grant::Denied)];
+        bed.core.bus.publish(Event::ScreenMarked { at });
+        assert_eq!(bed.seen(EventKind::ScreenCrop), [Event::ScreenCrop { crop: None }]);
+        assert_eq!(
+            bed.seen(EventKind::OpenPermissions),
+            [Event::OpenPermissions { row: Some(Perm::Screen) }]
+        );
+
+        let place = Arc::new(Mutex::new(String::new()));
+        let log = place.clone();
+        let proc = ProcFn(move |c: &Cmd| {
+            *log.lock() = c.argv[3].clone();
+            DynamicImage::new_rgb8(240, 120).save_with_format(&c.argv[6], ImageFormat::Jpeg).unwrap();
+            ProcResult::default()
+        });
+        let crop = service(&bed, Arc::new(proc)).area(at).unwrap();
+        assert_eq!(*place.lock(), "-200,30,120,60");
+        assert!(crop.jpeg.starts_with(b"\xff\xd8") && crop.note == NOTE);
     }
 
     #[cfg(target_os = "macos")]

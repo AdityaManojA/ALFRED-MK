@@ -21,6 +21,8 @@ fn gate_verdict_order() {
         muted: false,
         awake: true,
         wake_enabled: true,
+        watch: false,
+        cut: false,
         model_turn: false,
         echo_until: 0.0,
         hold_until: 0.0,
@@ -360,10 +362,11 @@ fn random_interleaving_never_sends_into_a_model_turn() {
     for seed in 0..200 {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut s = TurnState::new(t(), rng.random_bool(0.5));
+        s.set_watch(rng.random_bool(0.5));
         let (mut now, mut generating, mut playing, mut up, mut tools) = (0.0, false, false, false, 0u32);
         for _ in 0..120 {
             now += [0.0, 0.01, 0.1, 0.3, 1.0, 4.0][rng.random_range(0..6)];
-            let op = rng.random_range(0..20);
+            let op = rng.random_range(0..21);
             match op {
                 0 => {
                     s.on_connecting(now);
@@ -411,6 +414,10 @@ fn random_interleaving_never_sends_into_a_model_turn() {
                     playing = false;
                 }
                 15 if s.may_send(APP, now) => s.on_prompt_sent(now, false),
+                20 => {
+                    s.on_barge_in(now); // the session flushed the speaker
+                    (generating, playing) = (false, false);
+                }
                 16 => drop(s.sleep()),
                 17 => drop(s.wake(now)),
                 18 => s.set_muted(rng.random_bool(0.3)),

@@ -2,7 +2,10 @@
 //! `sheets` what is on a card, `flow` the layout of a diagram, `draw` shapes as square cells, `mac` the
 //! panels, `mac_cards` those of the cards, `mac_demo` the demo of the cards, `orb` the
 //! orb beside the pointer, `jobs` the running jobs, `mac_orb` the panels of both, `mac_orb_demo` their demo,
-//! `notch` the capsule at the notch, `mac_notch` its panel, `mac_notch_demo` its demo.
+//! `notch` the capsule at the notch, `mac_notch` its panel, `mac_notch_demo` its demo,
+//! `ask` screen mode and the box to type in.
+#[cfg(target_os = "macos")]
+pub(crate) mod ask;
 mod cards;
 mod draw;
 mod flow;

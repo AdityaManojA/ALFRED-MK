@@ -8,7 +8,7 @@ use alfred_core::services::{Ask, Memory, Prompt, Watch};
 use alfred_core::store::JsonExt;
 use alfred_core::text::squeeze;
 use alfred_core::time::TimerSlot;
-use alfred_core::{Core, Event, Res, Services, Value, bail, json};
+use alfred_core::{AlfredError, Core, Event, Res, Services, Value, bail, json};
 use md5::{Digest, Md5};
 use parking_lot::{Mutex, ReentrantMutex};
 use regex::Regex;
@@ -423,7 +423,11 @@ impl Watcher {
              it can no longer happen (an error, a crash, a cancelled job), otherwise \"waiting\".",
             shot.context
         );
-        Ok(llm.json(&Ask::fast(prompt).part(shot.jpeg, "image/jpeg")))
+        let answer = llm.json(&Ask::fast(prompt).part(shot.jpeg, "image/jpeg"));
+        match llm.trouble().filter(|_| answer.is_none()) {
+            Some(why) => Err(AlfredError::user(why)),
+            None => Ok(answer),
+        }
     }
 
     fn check_screen(&self, w: Screen) {

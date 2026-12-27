@@ -20,9 +20,11 @@ pub struct State {
     /// The next connects fail with these.
     pub fail_connect: VecDeque<LinkClosed>,
     pub violations: Vec<String>,
-    /// The next text may cut the model off (typed by the user).
+    /// The next text or sound may cut the model off (the user typed it or talks over him).
     pub allow_barge_in: bool,
     pub connected: bool,
+    /// Sound is no speech to it: it never takes it for the user cutting in.
+    pub noise: bool,
     /// connect() never answers.
     pub hang: bool,
     generating: bool,
@@ -46,7 +48,8 @@ impl State {
     fn judge(&mut self, msg: ClientMsg) {
         let after_tool = matches!(self.sent.last(), Some(ClientMsg::ToolResponse { .. }));
         let barge = match &msg {
-            ClientMsg::Audio(_) | ClientMsg::Text(_) => self.generating,
+            ClientMsg::Audio(_) if self.noise => false,
+            ClientMsg::Audio(_) | ClientMsg::Text(_) | ClientMsg::Frame(_) => self.generating,
             ClientMsg::Image { .. } => self.generating && !after_tool,
             ClientMsg::ToolResponse { id, .. } => {
                 if self.cancelled.contains(id) || !self.live.remove(id) {
@@ -56,7 +59,10 @@ impl State {
             }
             ClientMsg::AudioEnd | ClientMsg::History(_) | ClientMsg::Close => false,
         };
-        if barge && matches!(msg, ClientMsg::Text(_)) && std::mem::take(&mut self.allow_barge_in) {
+        if barge
+            && matches!(msg, ClientMsg::Text(_) | ClientMsg::Audio(_))
+            && std::mem::take(&mut self.allow_barge_in)
+        {
             self.generating = false;
             self.script.push_front(Ok(ServerEvent::Interrupted)); // what the real server answers
         } else if barge {
@@ -199,6 +205,7 @@ mod tests {
             proactive_audio: true,
             media_resolution: "medium".into(),
             turn_tuning,
+            language: None,
         }
     }
     async fn say(conn: &LinkConn, msg: ClientMsg) {

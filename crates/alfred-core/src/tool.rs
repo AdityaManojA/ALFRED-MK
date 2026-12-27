@@ -210,12 +210,14 @@ pub struct ToolCtx {
     pub attached_file: Option<PathBuf>,
     /// Runs another tool (protocol_engine only). One loop guard per top-level call.
     pub call_tool: Option<CallTool>,
+    /// The user asked about their screen: what comes of it stays out of the memory.
+    pub private: bool,
 }
 impl ToolCtx {
     /// Speak later, when the conversation is idle. Never interrupts. A toast without a session.
     pub fn say(&self, text: &str, key: &str) {
         match self.services.session.get() {
-            Some(s) => s.say(Prompt::announce(text).key(key)),
+            Some(s) => s.say(Prompt::announce(text).key(key).private(self.private)),
             None => self.toast(text, Level::Info),
         }
     }

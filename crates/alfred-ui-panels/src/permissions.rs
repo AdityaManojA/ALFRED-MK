@@ -43,7 +43,10 @@ fn status(which: Perm, grant: Grant) -> &'static str {
 
 fn without(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "Without it Alfred cannot point at, click or type in other apps.",
+        Perm::Accessibility => {
+            "Without it Alfred cannot point at, click or type in other apps, and shortcuts with the right Command \
+             key do nothing."
+        }
         Perm::Screen => "Without it Alfred cannot see your screen.",
         Perm::Microphone => "Without it Alfred cannot hear you. Typing still works.",
         Perm::Camera => "Without it Alfred cannot look through the camera.",
@@ -61,7 +64,9 @@ fn offers(which: Perm, grant: Grant) -> (bool, bool) {
 
 fn repaired(which: Perm) -> &'static str {
     match which {
-        Perm::Accessibility => "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing).",
+        Perm::Accessibility => {
+            "The old entry is gone and System Settings is open. Turn Alfred on there (press + if it is missing)."
+        }
         Perm::Screen => {
             "The old entry is gone and System Settings is open. Turn Alfred on in the top list (press + and \
              choose Alfred if it is missing), then quit Alfred and open it again."
@@ -77,7 +82,7 @@ fn repaired(which: Perm) -> &'static str {
 type Rows = Vec<(Perm, Grant)>;
 
 /// The last test of every permission.
-struct Health {
+pub(crate) struct Health {
     core: Arc<Core>,
     platform: Arc<dyn Platform>,
     /// None until the first test is done.
@@ -87,11 +92,14 @@ struct Health {
     focused: bool,
 }
 impl Health {
-    fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
+    pub(crate) fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
         let (core, platform) = (core.clone(), platform.clone());
         Self { core, platform, rows: None, done: mpsc::channel(), testing: false, focused: false }
     }
-    fn test(&mut self, ctx: &Context) {
+    pub(crate) fn is_missing(&self, which: Perm) -> bool {
+        self.rows.iter().flatten().any(|r| r.0 == which && r.1.is_missing())
+    }
+    pub(crate) fn test(&mut self, ctx: &Context) {
         if std::mem::replace(&mut self.testing, true) {
             return;
         }
@@ -103,7 +111,7 @@ impl Health {
         self.core.workers.spawn("permissions", Box::new(job));
     }
     /// True when there are new results. `shown`: test again each time the window becomes active.
-    fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
+    pub(crate) fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
         let focused = ctx.input(|i| i.focused);
         let came = !std::mem::replace(&mut self.focused, focused) && focused;
         if came && shown {

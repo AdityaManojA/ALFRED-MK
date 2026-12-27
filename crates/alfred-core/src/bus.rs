@@ -146,7 +146,7 @@ events! {
     Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
-    /// source: "ui" | "phone"
+    /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)
     UserText { text: String, source: String },
     FileAttached { path: String },
     Interrupt,
@@ -166,6 +166,20 @@ events! {
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
     QuitRequested,
+    // ---- screen mode and shortcuts ----
+    /// A global shortcut other than the talk key.
+    ShortcutPressed { which: crate::keys::Shortcut },
+    /// The settings record a new shortcut: the registered ones let go meanwhile.
+    RecordingShortcut { on: bool },
+    /// The user drew around this place: a picture of it is wanted.
+    ScreenMarked { at: crate::marks::Area },
+    /// That picture; it goes to the model with the user's next words. None: there is none, or the user
+    /// closed screen mode.
+    ScreenCrop { crop: Option<crate::services::Capture> },
+    /// Screen mode: the user types the question, so what the microphone hears is not it.
+    ScreenTyping { on: bool },
+    /// Settings: let me hear this voice.
+    VoiceSampleRequested { voice: String },
 }
 
 pub type Handler = Arc<dyn Fn(&Event) + Send + Sync>;
@@ -257,6 +271,7 @@ impl Bus {
 pub struct Meter {
     mic: AtomicU32,
     out: AtomicU32,
+    out_rms: AtomicU32,
 }
 impl Meter {
     pub fn mic(&self) -> f32 {
@@ -270,6 +285,13 @@ impl Meter {
     }
     pub fn set_out(&self, v: f32) {
         self.out.store(v.to_bits(), Ordering::Relaxed)
+    }
+    /// The int16 RMS that leaves the speaker, which the level cuts off at 1.
+    pub fn out_rms(&self) -> f32 {
+        f32::from_bits(self.out_rms.load(Ordering::Relaxed))
+    }
+    pub fn set_out_rms(&self, v: f32) {
+        self.out_rms.store(v.to_bits(), Ordering::Relaxed)
     }
 }
 

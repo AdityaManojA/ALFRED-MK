@@ -1,4 +1,5 @@
 //! The conversation: turn state, reconnects, prompts and tool dispatch.
+mod barge;
 mod context;
 mod dispatch;
 mod gate;
@@ -7,12 +8,13 @@ mod outbox;
 mod reconnect;
 mod session;
 mod state;
+mod stop;
 mod turn;
 
 use std::sync::Arc;
 
 use alfred_core::bus::Subscription;
-use alfred_core::services::{Prompt, SessionApi};
+use alfred_core::services::{Capture, Prompt, SessionApi};
 use alfred_core::time::Clock;
 use alfred_core::{Boot, Event, EventKind, Res, State};
 use parking_lot::Mutex;
@@ -28,7 +30,12 @@ pub(crate) enum Cmd {
     UserText {
         text: String,
         shown: String,
+        about_screen: bool,
     },
+    /// What the user drew around; None takes it back.
+    Crop(Option<Capture>),
+    /// The question about it is being typed.
+    Typing(bool),
     File(String),
     Image(Vec<u8>, String),
     Interrupt,
@@ -46,6 +53,7 @@ pub(crate) enum Cmd {
     },
     Config(Vec<String>),
     ClearChat,
+    Play(Vec<i16>),
     Hold(f64),
     /// `own`: the session itself decided, so it asks the app to quit when it is done.
     Shutdown {
@@ -54,6 +62,12 @@ pub(crate) enum Cmd {
     QuitSeen,
     Drained,
     ToolDone(u64, dispatch::ToolReply),
+    /// A result that missed its timeout, its turn or its connection. `private`: of a screen question.
+    Late {
+        name: String,
+        result: alfred_core::ToolResult,
+        private: bool,
+    },
     DuckDone,
     SummaryDone,
 }
@@ -101,12 +115,20 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
         EventKind::ConfigChanged,
         EventKind::ShuttingDown,
         EventKind::QuitRequested,
+        EventKind::ScreenCrop,
+        EventKind::ScreenTyping,
     ];
     bus.subscribe(
         &kinds,
         Arc::new(move |event| {
             let cmd = match event {
-                Event::UserText { text, .. } => Cmd::UserText { text: text.clone(), shown: text.clone() },
+                Event::UserText { text, source } => Cmd::UserText {
+                    text: text.clone(),
+                    shown: text.clone(),
+                    about_screen: source == "screen",
+                },
+                Event::ScreenCrop { crop } => Cmd::Crop(crop.clone()),
+                Event::ScreenTyping { on } => Cmd::Typing(*on),
                 Event::FileAttached { path } => Cmd::File(path.clone()),
                 Event::Interrupt => Cmd::Interrupt,
                 Event::SetMuted { muted } => Cmd::Mute(*muted),
@@ -144,7 +166,7 @@ impl SessionApi for Session {
         self.post(Cmd::Say(prompt));
     }
     fn send_user_text(&self, text: &str, _source: &str) {
-        self.post(Cmd::UserText { text: text.into(), shown: text.into() });
+        self.post(Cmd::UserText { text: text.into(), shown: text.into(), about_screen: false });
     }
     fn send_image(&self, jpeg: Vec<u8>, note: &str) {
         self.post(Cmd::Image(jpeg, note.into()));
@@ -175,6 +197,9 @@ impl SessionApi for Session {
     }
     fn is_busy(&self) -> bool {
         self.snapshot.lock().busy
+    }
+    fn play(&self, pcm: Vec<i16>) {
+        self.post(Cmd::Play(pcm));
     }
     fn seconds_since_user(&self) -> f64 {
         let (now, last) = (self.clock.mono(), self.snapshot.lock().last_user);

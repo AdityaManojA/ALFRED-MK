@@ -6,7 +6,9 @@ use std::sync::{Arc, mpsc};
 
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
-use alfred_core::config::VOICES;
+use alfred_core::config::{LANGUAGES, VOICES};
+use alfred_core::keys::Shortcut;
+use alfred_core::platform::Platform;
 use alfred_core::text::elide;
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, theme};
@@ -18,9 +20,10 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
 use crate::setup::KeyField;
+use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 13] = [
+const TOGGLES: [&str; 16] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -34,8 +37,29 @@ const TOGGLES: [&str; 13] = [
     "start_at_login",
     "look_only",
     "notch_capsule",
+    "text_only",
+    "voice_interrupt",
+    "duck_while_listening",
 ];
-const TEXTS: [&str; 4] = ["assistant_name", "user_name", "global_hotkey", "distracting_sites"];
+/// The jobs a model can be picked for, and the models offered; empty is automatic.
+const LIVE_MODELS: &[&str] =
+    &["gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-latest", "gemini-4-live"];
+const ONE_SHOT_MODELS: &[&str] = &[
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+];
+const MODELS: [(&str, &str, &[&str]); 5] = [
+    ("Conversation", "model_live", LIVE_MODELS),
+    ("Quick answers", "model_fast", ONE_SHOT_MODELS),
+    ("Longer texts", "model_smart", ONE_SHOT_MODELS),
+    ("Jobs in the browser and apps", "model_steps", ONE_SHOT_MODELS),
+    ("Web search", "model_search", ONE_SHOT_MODELS),
+];
+const TEXTS: [&str; 3] = ["assistant_name", "user_name", "distracting_sites"];
 
 /// It shows only while the marks on the screen are on.
 const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
@@ -104,6 +128,7 @@ pub struct SettingsSheet {
     /// Inputs and outputs; None until the worker has asked.
     devices: Option<[Vec<String>; 2]>,
     key: KeyField,
+    shortcuts: Shortcuts,
     note: &'static str,
     data_root: String,
     picking: bool,
@@ -116,7 +141,12 @@ pub struct SettingsSheet {
 }
 
 impl SettingsSheet {
-    pub fn new(core: &Arc<Core>, services: &Arc<Services>, pick: PickFolder) -> Self {
+    pub fn new(
+        core: &Arc<Core>,
+        services: &Arc<Services>,
+        platform: &Arc<dyn Platform>,
+        pick: PickFolder,
+    ) -> Self {
         let (rx, _sub) = core.bus.channel(&[
             EventKind::OpenSettings,
             EventKind::WakeStatus,
@@ -142,6 +172,7 @@ impl SettingsSheet {
             saved: HashMap::new(),
             devices: None,
             key: KeyField::new(core, "settings key"),
+            shortcuts: Shortcuts::new(core, platform),
             note: "",
             data_root: String::new(),
             picking: false,
@@ -159,8 +190,8 @@ impl SettingsSheet {
         self.flags = TOGGLES.map(|k| (k, config.flag(k))).into();
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
-        self.texts.insert("pointer_orb", config.str("pointer_orb"));
-        for key in ["input_device", "output_device"] {
+        let models = MODELS.iter().map(|m| m.1);
+        for key in ["input_device", "output_device", "language", "pointer_orb"].into_iter().chain(models) {
             self.texts.insert(key, config.str(key));
         }
         self.saved = self.texts.clone();
@@ -168,6 +199,7 @@ impl SettingsSheet {
         self.note = "";
         self.enrolling = false; // a run still going disables it again on its next step
         self.devices = None;
+        self.shortcuts.load();
         self.open = true;
 
         let services = self.services.clone();
@@ -235,6 +267,7 @@ impl SettingsSheet {
             self.commit(key);
         }
         self.key.wipe();
+        self.shortcuts.stop();
         self.open = false;
     }
 
@@ -424,12 +457,23 @@ impl SettingsSheet {
         self.text(ui, "Assistant name", "assistant_name", "");
         self.text(ui, "Your name", "user_name", "How to address you");
         Self::section(ui, "Voice");
-        self.choice(ui, "Voice", "voice_name", &VOICES.map(|v| (v.to_owned(), v.to_owned())));
+        self.choice(ui, "Voice", "voice_name", &VOICES.map(|(v, how)| (format!("{v}, {how}"), v.to_owned())));
+        if Self::button(ui, "Hear this voice", "Play sample", true) {
+            let voice = self.texts.get("voice_name").cloned().unwrap_or_default();
+            let missing = "Voice samples are not available right now.";
+            self.ask(Event::VoiceSampleRequested { voice }, "Getting the sample.", missing);
+        }
+        let languages = [("Automatic", "")].into_iter().chain(LANGUAGES);
+        let languages: Vec<_> = languages.map(|(l, _)| (l.to_owned(), l.to_owned())).collect();
+        self.choice(ui, "Language", "language", &languages);
+        self.toggle(ui, "Answer in text only, without sound", "text_only");
+        self.toggle(ui, "Let me talk over Alfred (best with headphones)", "voice_interrupt");
         self.toggle(ui, "Think before answering", "thinking_enabled");
         self.toggle(ui, "Ignore talk not meant for the assistant", "proactive_audio");
         Self::section(ui, "Audio");
         self.device(ui, "Microphone", "input_device", 0);
         self.device(ui, "Speaker", "output_device", 1);
+        self.toggle(ui, "Lower other sound while I talk", "duck_while_listening");
         Self::section(ui, "Wake word");
         self.toggle(ui, "Wake word", "wake_word_enabled");
         Self::info(ui, self.wake);
@@ -444,7 +488,10 @@ impl SettingsSheet {
         Self::info(ui, &self.enrol);
         Self::section(ui, "Keys");
         self.toggle(ui, "Push to talk", "push_to_talk_enabled");
-        self.text(ui, "Global hotkey", "global_hotkey", "for example ctrl+shift+space");
+        for which in Shortcut::ALL.into_iter().filter(|s| s.available()) {
+            Self::row(ui, which.label(), |ui, width| self.shortcuts.show(ui, which, width));
+        }
+        Self::info(ui, &self.shortcuts.note());
         Self::section(ui, "Proactive");
         self.toggle(ui, "Morning brief", "morning_brief_enabled");
         self.toggle(ui, "Check-ins", "proactive_checkins");
@@ -466,6 +513,12 @@ impl SettingsSheet {
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
             self.change_folder();
+        }
+        Self::section(ui, "Models");
+        for (label, key, models) in MODELS {
+            let automatic = ("Automatic".to_owned(), String::new());
+            let models = models.iter().map(|m| (m.to_string(), m.to_string()));
+            self.choice(ui, label, key, &[automatic].into_iter().chain(models).collect::<Vec<_>>());
         }
         Self::section(ui, "Phone");
         if Self::button(ui, "Phone remote", "Pair phone", true) {
@@ -502,6 +555,9 @@ impl Overlay for SettingsSheet {
         }
         while let Ok(done) = self.done.1.try_recv() {
             self.on_done(done);
+        }
+        if let Some((which, combo)) = self.shortcuts.logic(ctx, self.open) {
+            self.save(which.setting(), combo.into());
         }
         keep_order(ctx, self.layer, self.open);
         self.covered = question_open(ctx);

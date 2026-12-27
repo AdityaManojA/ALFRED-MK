@@ -3,6 +3,7 @@ mod detector;
 mod enrol;
 mod fbank;
 mod features;
+mod head;
 mod onnx;
 mod voiceprint;
 

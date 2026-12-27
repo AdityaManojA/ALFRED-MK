@@ -1,6 +1,6 @@
 //! web_search and news_brief.
 use alfred_core::tool::{integer, string, strings};
-use alfred_core::{Args, Registry, Res, Tool, ToolCtx};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
 
 /// The text cut at a sentence end: the full answer is on screen.
 pub(crate) fn spoken(text: &str, limit: usize) -> String {
@@ -76,6 +76,9 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let news = mode == "news" && !words.iter().enumerate().any(asks);
     let text = search.web(&asked, if news { "news" } else { "search" })?;
     if text.is_empty() {
+        if let Some(why) = ctx.services.llm.get().and_then(|llm| llm.trouble()) {
+            bail!("I could not search the web for {query}. {why}");
+        }
         return Ok(format!("I found nothing on the web for {query}."));
     }
     ctx.show(&format!("Search: {query}"), &text);

@@ -234,6 +234,7 @@ version = "12.0.0"
 dependencies = [
  "alfred-core",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "log",
  "parking_lot",
@@ -363,6 +364,7 @@ dependencies = [
 name = "alfred-session"
 version = "12.0.0"
 dependencies = [
+ "alfred-audio",
  "alfred-core",
  "chrono",
  "log",
@@ -514,6 +516,8 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-application-services",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "parking_lot",

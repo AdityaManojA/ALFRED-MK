@@ -367,4 +367,28 @@ mod tests {
         let end = link.connect(LinkSetup { api_key: "bad\nkey".into(), ..setup() }).await.err().unwrap();
         assert!(end.code.is_none() && end.reason.contains("API key") && !end.reason.contains("bad"));
     }
+
+    /// Setups only: no question is asked. Prints which ones the real server takes.
+    #[tokio::test]
+    #[ignore = "opens real connections with the key in config/api_keys.json"]
+    async fn the_real_server_takes_the_setups() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/api_keys.json");
+        let keys: alfred_core::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let api_key = keys["gemini_api_key"].as_str().unwrap().to_owned();
+        let link = GeminiLink::new(tokio::runtime::Handle::current(), Duration::from_secs(15));
+        let model = |m: &str| format!("models/{m}");
+        for (model, language) in [
+            (alfred_core::link::LIVE_MODEL.to_owned(), None),
+            (alfred_core::link::LIVE_MODEL.to_owned(), Some("en".to_owned())),
+            (model("gemini-2.5-flash-native-audio-latest"), Some("en".to_owned())),
+            (model("gemini-3.8-live"), Some("en".to_owned())),
+            (model("gemini-4-live"), Some("en".to_owned())),
+        ] {
+            let name = format!("{model} {language:?}");
+            let s = LinkSetup { api_key: api_key.clone(), model, language, resume_handle: None, ..full() };
+            let end = link.connect(s).await.err().map(|e| (e.code, e.reason));
+            eprintln!("{name}: refused={end:?}");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
 }

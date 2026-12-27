@@ -31,6 +31,8 @@ pub struct LinkSetup {
     pub proactive_audio: bool,
     pub media_resolution: String,
     pub turn_tuning: TurnTuning,
+    /// What the user speaks, as a code such as "en": a hint for the transcript.
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +57,8 @@ pub enum ClientMsg {
     Text(String),
     /// Earlier turns, {"role", "parts"} in Gemini's own form, that the model does not answer.
     History(Vec<Value>),
+    /// What the user shows while speaking: part of their turn, asks for no reply by itself.
+    Frame(Vec<u8>),
     Image {
         jpeg: Vec<u8>,
         note: String,

@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use alfred_core::proc::Cmd;
-use alfred_core::services::Ask;
+use alfred_core::services::{Ask, llm_failed};
 use alfred_core::store::atomic_write;
 use alfred_core::tool::{boolean, integer, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
@@ -104,10 +104,14 @@ fn unfence(text: &str) -> &str {
 
 /// Code from the model, without the markdown fence it likes to add.
 fn generate(ctx: &ToolCtx, prompt: String) -> Res<String> {
-    let text = ctx.services.llm.need()?.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
+    let llm = ctx.services.llm.need()?;
+    let text = llm.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
+    if ctx.cancel.is_set() {
+        bail!("Stopped."); // before anything is saved or asked
+    }
     let code = unfence(&text);
     if code.is_empty() {
-        bail!("I could not generate that code right now.");
+        return Err(llm_failed(&*llm, "I could not generate that code right now."));
     }
     Ok(format!("{code}\n"))
 }
@@ -225,9 +229,10 @@ fn explain(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let code: String = code.chars().take(8000).collect();
     let prompt =
         format!("Explain this code in three to six plain spoken sentences, no markdown.{focus}\n\n{code}");
-    let answer = ctx.services.llm.need()?.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
+    let llm = ctx.services.llm.need()?;
+    let answer = llm.text(&Ask::smart(prompt).timeout(60.0)).unwrap_or_default();
     if answer.trim().is_empty() {
-        bail!("I could not explain that right now.");
+        return Err(llm_failed(&*llm, "I could not explain that right now."));
     }
     Ok(answer.trim().chars().take(600).collect())
 }

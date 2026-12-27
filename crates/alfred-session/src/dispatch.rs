@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 const NO_TOOL: &str = "[ALREADY_DONE] No tool is needed for this. Just say it to the user.";
 const TOO_MANY: &str =
     "[ALREADY_DONE] Too many tool calls for one request. Answer the user with what you have.";
+const STOPPED: &str = "[STOPPED] The user stopped this. Say nothing.";
 const SILENT: Option<&str> = Some("SILENT");
 /// Characters of a tool's arguments, and of its result, in the chat log.
 const LOGGED: usize = 600;
@@ -30,15 +31,15 @@ pub struct ToolReply {
     pub failed: bool,
 }
 impl ToolReply {
-    fn plain(text: impl Into<String>, scheduling: Option<&'static str>) -> Self {
+    pub fn plain(text: impl Into<String>, scheduling: Option<&'static str>) -> Self {
         Self { text: text.into(), scheduling, result: None, executed: false, failed: false }
     }
 }
 
 pub type Done = Box<dyn FnOnce(ToolReply) + Send>;
 pub type MakeCtx = Box<dyn Fn() -> ToolCtx + Send + Sync>;
-/// (tool, text) of a result that came after its timeout or its connection.
-pub type OnLate = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// (tool, result, private) of a result that came after its timeout or its connection.
+pub type OnLate = Arc<dyn Fn(&str, ToolResult, bool) + Send + Sync>;
 
 pub enum Started {
     Refused(ToolReply),
@@ -80,6 +81,28 @@ impl Ticket {
         let name = &self.job.call.name;
         let text = format!("Still working on {name}. I will tell you when it is done.");
         Some(ToolReply { executed: true, ..ToolReply::plain(text, self.job.scheduling) })
+    }
+    /// The user stopped it: what to answer now. Nobody is told when it ends.
+    pub fn stop(&self) -> Option<ToolReply> {
+        self.cancel();
+        self.give_up().map(|reply| ToolReply { text: STOPPED.into(), ..reply })
+    }
+    pub fn stopped(&self) -> bool {
+        self.job.ctx.cancel.is_set()
+    }
+    pub fn private(&self) -> bool {
+        self.job.ctx.private
+    }
+    pub fn name(&self) -> &str {
+        &self.job.call.name
+    }
+    pub fn running(&self) -> bool {
+        !matches!(*self.job.phase.lock(), Phase::Over)
+    }
+    /// The same tool with the same arguments.
+    pub fn is(&self, call: &ToolCall) -> bool {
+        let args = |c: &ToolCall| norm(&Value::Object(c.args.clone()));
+        self.job.call.name == call.name && args(&self.job.call) == args(call)
     }
 }
 
@@ -310,7 +333,9 @@ impl Dispatcher {
             }),
             (Phase::Waiting(done), None) => done(ToolReply::plain("Cancelled.", SILENT)),
             // Nobody is told about a cancelled call; one that the user stopped was promised an answer.
-            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_unwanted() => (self.on_late)(name, &r.text),
+            (Phase::GaveUp, Some(r)) if !job.ctx.cancel.is_unwanted() => {
+                (self.on_late)(name, r, job.ctx.private);
+            }
             _ => {}
         }
     }

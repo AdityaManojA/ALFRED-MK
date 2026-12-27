@@ -388,6 +388,7 @@ impl Platform for FakePlatform {
 /// Replies are used in order, then None. `asked` keeps the prompts.
 #[derive(Default)]
 pub struct FakeLlm {
+    pub trouble: Mutex<Option<String>>,
     pub asked: Mutex<Vec<String>>,
     pub replies: Mutex<std::collections::VecDeque<Value>>,
 }
@@ -409,6 +410,9 @@ impl Llm for FakeLlm {
     }
     fn search(&self, q: &str, _t: f64) -> Option<String> {
         self.next(q).and_then(|v| v.as_str().map(str::to_owned))
+    }
+    fn trouble(&self) -> Option<String> {
+        self.trouble.lock().clone()
     }
 }
 pub struct FakeSession {
@@ -475,6 +479,9 @@ impl SessionApi for FakeSession {
     }
     fn is_busy(&self) -> bool {
         *self.busy.lock()
+    }
+    fn play(&self, pcm: Vec<i16>) {
+        self.did(format!("play {}", pcm.len()));
     }
     fn seconds_since_user(&self) -> f64 {
         *self.quiet_s.lock()
@@ -607,6 +614,7 @@ impl TestBed {
             cancel: Cancel::default(),
             attached_file: None,
             call_tool: None,
+            private: false,
         }
     }
     /// The whole result of one tool call.

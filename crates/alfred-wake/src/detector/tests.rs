@@ -436,3 +436,33 @@ fn the_real_models_load_and_stay_quiet_on_noise() {
     word.stop();
     assert!(wakes.try_recv().is_err());
 }
+
+#[test]
+fn the_model_is_loaded_once_for_many_sleeps() {
+    let loads = Arc::new(Mutex::new(0));
+    let own = loads.clone();
+    let mut rig = Rig::build(
+        |_| Ok(vec![]),
+        move |m| {
+            *own.lock() += 1;
+            Ok(m.score())
+        },
+    );
+    for _ in 0..3 {
+        rig = rig.start();
+        rig.hit();
+        rig.word.stop();
+        rig.wait_thread_gone();
+        rig.bed.time.advance(2.0); // the cooldown
+    }
+    assert_eq!(*loads.lock(), 1);
+}
+
+#[test]
+fn the_voice_check_leaves_out_the_quiet_around_the_phrase() {
+    let level = |l: f64| (l, vec![l as i16; 2]);
+    let clip = |levels: &[f64]| voiced(levels.iter().map(|l| level(*l)).collect());
+    assert_eq!(clip(&[9.0, 8.0, 7.0, 900.0, 5.0, 800.0, 6.0, 4.0]), [7, 7, 900, 900, 5, 5, 800, 800, 6, 6]);
+    assert_eq!(clip(&[900.0, 800.0]), [900, 900, 800, 800]);
+    assert!(clip(&[]).is_empty());
+}

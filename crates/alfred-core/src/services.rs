@@ -23,6 +23,10 @@ pub struct Prompt {
     pub ttl_s: f64,
     pub tools_allowed: bool,
     pub needs_awake: bool,
+    /// Goes out with the text, in the same turn.
+    pub image: Option<Vec<u8>>,
+    /// It answers a question about the screen: nothing of it reaches the memory.
+    pub private: bool,
 }
 impl Prompt {
     pub fn announce(text: impl Into<String>) -> Self {
@@ -34,6 +38,8 @@ impl Prompt {
             ttl_s: 120.0,
             tools_allowed: false,
             needs_awake: false,
+            image: None,
+            private: false,
         }
     }
     pub fn tagged(tag: &str, text: impl Into<String>) -> Self {
@@ -60,6 +66,10 @@ impl Prompt {
         self.needs_awake = true;
         self
     }
+    pub fn private(mut self, on: bool) -> Self {
+        self.private = on;
+        self
+    }
 }
 /// Every method is thread-safe and returns at once.
 pub trait SessionApi: Send + Sync {
@@ -79,6 +89,8 @@ pub trait SessionApi: Send + Sync {
     fn is_awake(&self) -> bool;
     /// Model turn, tool running or user speaking.
     fn is_busy(&self) -> bool;
+    /// 24 kHz sound that is not a reply (a voice sample), with the microphone shut as for one.
+    fn play(&self, pcm: Vec<i16>);
     /// Since the last real user input.
     fn seconds_since_user(&self) -> f64;
     fn hold_prompts(&self, seconds: f64);
@@ -126,6 +138,14 @@ pub trait Llm: Send + Sync {
     fn json(&self, ask: &Ask) -> Option<Value>;
     /// Google-grounded answer; None on failure or while the quota breaker is open.
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
+    /// After a None: what the user should hear when it was the quota or an overload.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
+}
+/// The error of a tool whose one-shot call gave nothing: the quota when that was it, else `what`.
+pub fn llm_failed(llm: &dyn Llm, what: impl Into<String>) -> AlfredError {
+    AlfredError::user(llm.trouble().unwrap_or_else(|| what.into()))
 }
 pub trait Memory: Send + Sync {
     fn get(&self, category: &str, key: &str) -> Option<String>;
@@ -210,6 +230,11 @@ pub struct OcrLine {
 pub trait Vision: Send + Sync {
     /// Monitors count from 1.
     fn screen(&self, monitor: u32) -> Res<Capture>;
+    /// Only this part of the desktop.
+    fn area(&self, at: crate::marks::Area) -> Res<Capture> {
+        let _ = at;
+        Err(AlfredError::unsupported())
+    }
     fn camera(&self) -> Res<Capture>;
     fn close_camera(&self) -> String;
     fn ocr(&self, image: &[u8]) -> Res<Vec<OcrLine>>;

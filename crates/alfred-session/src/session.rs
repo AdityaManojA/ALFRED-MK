@@ -4,12 +4,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alfred_core::bus::{Link, Subscription};
+use alfred_core::bus::{Level, Link, Subscription};
 use alfred_core::config::Config;
 use alfred_core::link::{
     ClientMsg, ConnectFuture, LIVE_MODEL, LinkClosed, LinkConn, LinkSetup, ServerEvent, ToolCall,
 };
-use alfred_core::services::{PromptBuilder, Services};
+use alfred_core::services::{Capture, PromptBuilder, Services};
 use alfred_core::tool::Then;
 use alfred_core::{Boot, Core, Event, Registry, State};
 use parking_lot::Mutex;
@@ -20,8 +20,9 @@ use crate::dispatch::{Dispatcher, Ticket, ToolReply};
 use crate::gate::Gate;
 use crate::out::{Out, Sent};
 use crate::outbox::Outbox;
-use crate::reconnect::{ReconnectPolicy, classify};
+use crate::reconnect::{FailureKind, ReconnectPolicy, classify, quota_delay};
 use crate::state::{Deadline, SendKind, Turn, TurnState};
+use crate::turn::WAKE_WORD;
 use crate::{Cmd, Snapshot};
 
 /// 0.1 s of silence; the server drops sessions that are idle for about 2 minutes.
@@ -94,10 +95,16 @@ pub(crate) struct Task {
     pub parked: bool,
     pub fresh: bool,
     pub key_saved: bool,
+    /// The live model of the user that the server did not accept.
+    pub refused_model: Option<String>,
+    /// The feature tier went down for that model, not for the usual one.
+    pub tier_lent: bool,
+    /// He was told that the quota is used up.
+    pub quota_told: bool,
     /// The resume handle: memory only, never on disk.
     pub handle: Option<String>,
     /// User text typed while the link was coming up.
-    pub stash: Vec<String>,
+    pub stash: Vec<ClientMsg>,
     pub go_away_at: Option<f64>,
     keepalive_at: Option<f64>,
     pub slept_at: f64,
@@ -115,6 +122,20 @@ pub(crate) struct Task {
     pub last_fragment: String,
     pub calls: VecDeque<Call>,
     pub serial: u64,
+    /// Answered already, and still at work.
+    pub background: Vec<Ticket>,
+    /// When to look whether what the user stopped has ended.
+    pub stop_check: Option<f64>,
+    /// A reply that began while the user was speaking, and since when it waits.
+    pub held: Vec<ServerEvent>,
+    pub held_from: f64,
+    /// Words of the user came since then.
+    pub held_words: bool,
+    /// Since then what the model says is about something the user stopped.
+    pub muted_at: f64,
+    /// The user talked over him; without words until then it was his echo.
+    pub barge_until: Option<f64>,
+    pub barge_off: bool,
     /// The server is in the middle of a reply.
     pub server_turn: bool,
     /// The user stopped that reply: drop its rest.
@@ -124,8 +145,22 @@ pub(crate) struct Task {
     pub then: Then,
     pub then_armed: bool,
     pub image: Option<(Vec<u8>, String)>,
-    /// This conversation, for the summary.
-    pub lines: Vec<String>,
+    /// What the user drew around, until it was asked about or screen mode closed.
+    pub crop: Option<Capture>,
+    /// It went out with spoken words. It is kept: they may have been a noise.
+    pub shown: bool,
+    /// The question about it is being typed.
+    pub typing: bool,
+    /// The talk key or Ctrl+Space is down.
+    pub talk_held: bool,
+    /// This conversation, for the summary, and whether a line stays out of it.
+    pub lines: Vec<(String, bool)>,
+    /// The user's typed words about the screen and the reply to them are not for the memory.
+    pub private: bool,
+    /// That reply is over: what the user says next is not private.
+    pub private_over: bool,
+    /// Since then the conversation is about a late result, and the user has not spoken.
+    pub telling: Option<f64>,
     pub summaries: u32,
     // shutdown
     pub bye: Option<Bye>,
@@ -174,6 +209,7 @@ pub fn live_setup(
         proactive_audio: cfg.flag("proactive_audio"),
         media_resolution: cfg.str("media_resolution"),
         turn_tuning: cfg.turn_tuning(),
+        language: cfg.language().map(|(_, code)| code.into()),
         tools,
     }
 }
@@ -194,6 +230,8 @@ impl Task {
             confirm,
             registry: registry.clone(),
             attached: Mutex::default(),
+            private: false.into(),
+            tx: tx.clone(),
         });
         let make = contexts.clone();
         let dispatcher = Dispatcher::new(
@@ -205,7 +243,8 @@ impl Task {
         );
         let ts = TurnState::new(t.clone(), wake_enabled(&core.config, &services));
         let ptt = core.config.flag("push_to_talk_enabled");
-        let gate = Gate::new(t.clone(), core.clock.clone(), services.wake.get(), ts.gate(), ptt);
+        let gate =
+            Gate::new(t.clone(), core.clock.clone(), core.meter.clone(), services.wake.get(), ts.gate(), ptt);
         let snapshot = Snapshot { state: State::Offline, awake: ts.awake(), busy: false, last_user: None };
         Self {
             services,
@@ -227,6 +266,9 @@ impl Task {
             parked: false,
             fresh: false,
             key_saved: false,
+            refused_model: None,
+            tier_lent: false,
+            quota_told: false,
             handle: None,
             stash: vec![],
             go_away_at: None,
@@ -242,13 +284,28 @@ impl Task {
             last_fragment: String::new(),
             calls: VecDeque::new(),
             serial: 0,
+            background: vec![],
+            stop_check: None,
+            held: vec![],
+            held_from: 0.0,
+            held_words: false,
+            muted_at: f64::INFINITY,
+            barge_until: None,
+            barge_off: false,
             server_turn: false,
             discard: false,
             discard_at: 0.0,
             then: Then::Nothing,
             then_armed: false,
             image: None,
+            crop: None,
+            shown: false,
+            typing: false,
+            talk_held: false,
             lines: vec![],
+            private: false,
+            private_over: false,
+            telling: None,
             summaries: 0,
             bye: None,
             quit: false,
@@ -263,6 +320,7 @@ impl Task {
 
     // ---- the loop ----
     pub async fn run(mut self) {
+        self.watch_setting();
         self.slept_at = self.now();
         if let Some(speaker) = self.services.audio_out.get() {
             speaker.open(); // devices open once and outlive every connection
@@ -330,6 +388,7 @@ impl Task {
     /// Gate, UI state, ducking, devices, snapshot.
     pub fn sync(&mut self) {
         self.gate.set(self.ts.gate());
+        self.gate.set_connecting(matches!(self.phase, Phase::Connecting(_)));
         let state = self.ts.ui_state();
         let active = matches!(state, State::Listening | State::Thinking | State::Speaking);
         let new = Snapshot {
@@ -341,7 +400,11 @@ impl Task {
         let old = std::mem::replace(&mut *self.snapshot.lock(), new);
         if old.state != state {
             self.core.bus.publish(Event::StateChanged { state });
-            self.duck_wanted = state == State::Speaking && self.core.config.flag("suppress_other_media");
+            self.duck_wanted = match state {
+                State::Speaking => self.core.config.flag("suppress_other_media"),
+                State::Listening => self.core.config.flag("duck_while_listening"),
+                _ => false,
+            };
         }
         self.duck();
         self.devices(self.ts.want_mic_open() && !self.quit);
@@ -388,7 +451,7 @@ impl Task {
             if wake_on {
                 let tx = self.tx.clone();
                 wake.start(Arc::new(move |_score| {
-                    let _ = tx.send(Cmd::Wake("wake word".into()));
+                    let _ = tx.send(Cmd::Wake(WAKE_WORD.into()));
                 }));
             } else {
                 wake.stop();
@@ -410,6 +473,9 @@ impl Task {
             self.go_away_at,
             waiting,
             self.discard_ends(),
+            self.held_ends(),
+            self.barge_until,
+            self.stop_check,
             self.outbox.held_until(self.now()),
             self.bye.as_ref().map(|b| b.until),
         ]
@@ -432,8 +498,18 @@ impl Task {
             self.server_turn = false;
             self.discard = false;
         }
+        if self.barge_until.is_some_and(|at| at <= now) {
+            self.false_cut_in();
+        }
+        if self.stop_check.is_some_and(|at| at <= now) {
+            self.check_stopped();
+        }
+        if self.held_ends().is_some_and(|at| at <= now) {
+            self.end_hold(now).await;
+        }
         for fired in self.ts.on_deadline(now) {
             match fired {
+                Deadline::NoWords => self.no_words().await,
                 Deadline::Sleep => self.slept("quiet"),
                 Deadline::StaleTurn => {
                     self.server_turn = false;
@@ -446,7 +522,9 @@ impl Task {
         for call in self.calls.iter_mut().filter(|c| c.reply.is_none() && c.due <= now) {
             call.reply = call.ticket.as_ref().and_then(Ticket::give_up);
             call.due = f64::INFINITY; // without a reply it has just finished: ToolDone is on its way
+            self.background.extend(call.ticket.take());
         }
+        self.background.retain(Ticket::running);
         self.answer_calls().await;
         if self.go_away_at.is_some_and(|at| at <= now) {
             self.go_away();
@@ -526,11 +604,22 @@ impl Task {
         }));
     }
 
+    /// The usual model keeps its features.
+    pub fn return_tier(&mut self) {
+        if std::mem::take(&mut self.tier_lent) {
+            self.policy.tier = 0;
+        }
+    }
+    /// The user's choice, unless the server refused it.
+    fn live_model(&self) -> Option<String> {
+        self.core.config.model("live").filter(|m| self.refused_model.as_ref() != Some(m))
+    }
     fn setup(&self, api_key: String) -> impl FnOnce() -> LinkSetup + Send + 'static {
         let (core, registry) = (self.core.clone(), self.registry.clone());
         let (prompt, tier, resume_handle) =
             (self.services.prompt.get(), self.policy.tier, self.handle.clone());
-        move || LinkSetup { tier, resume_handle, ..live_setup(&core, &registry, prompt, api_key) }
+        let model = self.live_model().map_or(LIVE_MODEL.into(), |m| format!("models/{m}"));
+        move || LinkSetup { tier, resume_handle, model, ..live_setup(&core, &registry, prompt, api_key) }
     }
 
     async fn on_connected(&mut self, link: LinkConn) {
@@ -542,13 +631,14 @@ impl Task {
         self.policy.on_connected(now);
         self.ts.on_connected(now);
         self.status(Link::Online, "", 0.0);
-        for text in std::mem::take(&mut self.stash) {
-            if self.send(SendKind::UserText, [ClientMsg::Text(text.clone())]).await {
+        for msg in std::mem::take(&mut self.stash) {
+            if self.send(SendKind::UserText, [msg.clone()]).await {
                 self.ts.on_user_speech(now); // his turn: a failed attempt may have cleared it
             } else {
-                self.stash.push(text);
+                self.stash.push(msg);
             }
         }
+        self.pump_mic().await; // what was said meanwhile
     }
 
     pub fn end_link(&mut self, closed: Option<LinkClosed>, voluntary: bool) {
@@ -569,13 +659,18 @@ impl Task {
         let on_late = self.contexts.on_late();
         for c in self.calls.drain(..) {
             match (c.reply, c.ticket) {
-                (Some(r), _) if r.result.is_some() && r.scheduling != Some("SILENT") => {
-                    on_late(&c.call.name, &r.text);
+                (Some(r), ticket) if r.result.is_some() && r.scheduling != Some("SILENT") => {
+                    let private = ticket.is_some_and(|t| t.private());
+                    on_late(&c.call.name, r.result.unwrap_or_default(), private);
                 }
-                (None, Some(ticket)) => drop(ticket.give_up()),
+                (None, Some(ticket)) => {
+                    drop(ticket.give_up());
+                    self.background.push(ticket); // "stop" still reaches it
+                }
                 _ => {}
             }
         }
+        self.held.clear();
         self.server_turn = false;
         self.discard = false;
         self.then_armed = self.then != Then::Nothing;
@@ -584,8 +679,34 @@ impl Task {
         if self.quit {
             return;
         }
-        let kind = classify(closed.as_ref(), voluntary);
-        let d = self.policy.on_closed(kind, now);
+        let mut kind = classify(closed.as_ref(), voluntary);
+        if kind == FailureKind::ConfigRejected
+            && !self.policy.lived(now)
+            && let Some(model) = self.live_model()
+        {
+            if self.policy.tier == 0 {
+                self.tier_lent = true; // it may only dislike a feature: once more with fewer
+            } else {
+                log::warn!("live.model_refused {model}");
+                self.core
+                    .bus
+                    .toast(format!("{model} did not accept me, so I use my usual model."), Level::Warn);
+                self.refused_model = Some(model);
+                self.fresh = true; // the handle belongs to that model
+                kind = FailureKind::ServerRefresh;
+                self.return_tier();
+            }
+        }
+        let mut d = self.policy.on_closed(kind, now);
+        if kind == FailureKind::Quota {
+            let asked = closed.as_ref().and_then(|c| quota_delay(&c.reason));
+            d.delay_s = if d.offline_hold { d.delay_s } else { asked.unwrap_or(d.delay_s) };
+            if !std::mem::replace(&mut self.quota_told, true) {
+                let text =
+                    "My Gemini quota is used up for now, so I cannot talk. I keep trying and will be back.";
+                self.core.bus.toast(text, Level::Warn); // his voice is what is down
+            }
+        }
         let reason = closed.map_or("clean".into(), |c| format!("{:?} {}", c.code, c.reason));
         log::info!("link.closed kind={kind:?} retry_s={:.1} reason={reason}", d.delay_s);
         if std::mem::take(&mut self.fresh) || d.drop_handle {
@@ -600,6 +721,7 @@ impl Task {
         let detail = match (self.parked, d.offline_hold) {
             (true, _) => "Asleep.",
             (_, true) => "Too many reconnects.",
+            _ if kind == FailureKind::Quota => "The Gemini quota is used up.",
             _ => "Reconnecting.",
         };
         self.status(Link::Offline, detail, d.delay_s);

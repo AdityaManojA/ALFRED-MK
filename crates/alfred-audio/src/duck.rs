@@ -1,4 +1,4 @@
-//! Lowers other players while Alfred speaks. The saved volumes survive a crash.
+//! Lowers other players while Alfred speaks or listens. The saved volumes survive a crash.
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -77,7 +77,8 @@ fn percent(v: &Value) -> u32 {
 impl Ducker for MediaDucker {
     fn duck(&self) {
         let mut ducked = self.ducked.lock();
-        if *ducked || !self.core.config.flag("suppress_other_media") {
+        let wanted = ["suppress_other_media", "duck_while_listening"]; // the session knows which one applies
+        if *ducked || !wanted.iter().any(|key| self.core.config.flag(key)) {
             return;
         }
         match self.lower() {

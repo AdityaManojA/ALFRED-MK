@@ -118,7 +118,8 @@ fn flight_finder(args: &Args, ctx: &ToolCtx) -> Res<String> {
         ask += &format!(", {cabin} class");
     }
     ask += ". In two sentences: which airlines fly it, how long it takes and the typical lowest fare.";
-    let summary = ctx.services.llm.get().and_then(|l| l.search(&ask, 20.0)).unwrap_or_default();
+    let summary = ctx.services.llm.get().and_then(|l| l.search(&ask, 20.0).or_else(|| l.trouble()));
+    let summary = summary.unwrap_or_default();
     let said = format!("Google Flights is open for {trip}. {}", spoken(summary.trim(), 500));
     Ok(said.trim().to_owned())
 }
@@ -205,6 +206,14 @@ mod tests {
         );
         assert!(bed.llm.asked.lock()[0].contains("business"));
         assert!(bed.session.texts().is_empty());
+    }
+
+    #[test]
+    fn a_used_up_quota_is_said() {
+        let bed = bed();
+        *bed.llm.trouble.lock() = Some("The Gemini quota is used up.".into());
+        let args = json!({"origin": "Dubai", "destination": "London", "date": "2027-03-14"});
+        assert!(bed.call("flight_finder", args).ends_with("2027. The Gemini quota is used up."));
     }
 
     #[test]

@@ -66,6 +66,8 @@ config/users/
 dashboard/uploads/
 bin/
 data/wakeword_samples/
+data/wake_head.json
+data/voice_samples/
 
 
 # coverage artifacts
