@@ -70,7 +70,15 @@ pub fn run(deps: UiDeps) -> Res<()> {
 /// Shows every on-screen mark once and returns what it found out about focus and clicks. Main thread.
 pub fn overlay_demo(core: &Arc<alfred_core::Core>) -> Res<String> {
     #[cfg(target_os = "macos")]
-    return marks::mac::demo(core);
+    {
+        // ALFRED_DEMO names one part, to have less of the user's screen.
+        let part = std::env::var("ALFRED_DEMO").unwrap_or_default();
+        let mut said = if part == "helper" { String::new() } else { marks::mac::demo(core)? };
+        if part.is_empty() || part == "helper" {
+            said += &marks::mac_helper::demo(core)?;
+        }
+        Ok(said)
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = core;

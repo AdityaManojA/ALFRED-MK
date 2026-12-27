@@ -247,6 +247,10 @@ pub trait Platform: Send + Sync {
         no()
     }
     // ---- app integration ----
+    /// The user asked the system for less motion. Quick, so also for the UI thread.
+    fn reduce_motion(&self) -> bool {
+        false
+    }
     fn set_autostart(&self, enabled: bool) -> Res<()> {
         no()
     }
@@ -257,9 +261,13 @@ pub trait Platform: Send + Sync {
         false
     }
     /// Tests each one for real and asks the user nothing; empty where the system has none. May run a
-    /// process, so not on the UI thread; nor the three below.
+    /// process, so not on the UI thread; nor the four below.
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         vec![]
+    }
+    /// One of them, tested alone.
+    fn permission(&self, which: Perm) -> Grant {
+        self.permissions().into_iter().find(|r| r.0 == which).map_or(Grant::Unknown, |r| r.1)
     }
     /// Shows the system's own question, where it still has one. May wait for the answer.
     fn ask_permission(&self, which: Perm) -> Res<()> {

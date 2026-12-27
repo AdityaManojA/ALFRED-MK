@@ -11,7 +11,8 @@ fn sources() -> Vec<(String, String)> {
             if path.is_dir() {
                 todo.push(path);
             } else if name.ends_with(".rs") {
-                found.push((name, std::fs::read_to_string(&path).unwrap()));
+                // A checkout with core.autocrlf has CRLF, and the end of the code is looked for with \n.
+                found.push((name, std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n")));
             }
         }
     }

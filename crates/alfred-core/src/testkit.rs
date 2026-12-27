@@ -204,6 +204,8 @@ pub struct FakePlatform {
     pub ax: Mutex<Option<Arc<dyn AxDriver>>>,
     /// What permissions() answers.
     pub grants: Mutex<Vec<(Perm, Grant)>>,
+    /// What reduce_motion() answers.
+    pub still: Mutex<bool>,
     /// The one of the core: no key and no click goes out while it is up.
     pub ask_box: crate::AskBox,
     front_fns: Arc<Mutex<Vec<FrontFn>>>,
@@ -223,6 +225,7 @@ impl Default for FakePlatform {
             page: Mutex::default(),
             ax: Mutex::default(),
             grants: Mutex::default(),
+            still: Mutex::default(),
             ask_box: Default::default(),
             front_fns: Arc::default(),
         }
@@ -373,6 +376,9 @@ impl Platform for FakePlatform {
     }
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         self.grants.lock().clone()
+    }
+    fn reduce_motion(&self) -> bool {
+        *self.still.lock()
     }
     fn ask_permission(&self, p: Perm) -> Res<()> {
         self.did(format!("ask_permission {p:?}"))

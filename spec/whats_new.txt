@@ -15,3 +15,5 @@
 - Permissions page: what macOS allows, with a repair button for each.
 - Alfred points at things on your screen and works in tabs that are already open.
 - Alfred is written in Rust now: one program, no Python.
+- The guide shows how to draw around something, waits until a step is done, and offers a way past it.
+- A small card beside System Settings says what to turn on. Drag Alfred's icon from it onto the list; it says "All set!" when it works.

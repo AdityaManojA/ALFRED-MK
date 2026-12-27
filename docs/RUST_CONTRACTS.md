@@ -948,6 +948,8 @@ events! {
     OpenSettingsPage { page: String },
     /// The first-start guide, from its first step.
     OpenGuide,
+    /// Alfred opened the page of the system settings that has the switch for this one.
+    PermissionPage { which: crate::platform::Perm },
     /// A fresh conversation; what is remembered stays.
     NewChat,
     QuitRequested,
@@ -2903,6 +2905,10 @@ pub trait Platform: Send + Sync {
         no()
     }
     // ---- app integration ----
+    /// The user asked the system for less motion. Quick, so also for the UI thread.
+    fn reduce_motion(&self) -> bool {
+        false
+    }
     fn set_autostart(&self, enabled: bool) -> Res<()> {
         no()
     }
@@ -2913,9 +2919,13 @@ pub trait Platform: Send + Sync {
         false
     }
     /// Tests each one for real and asks the user nothing; empty where the system has none. May run a
-    /// process, so not on the UI thread; nor the three below.
+    /// process, so not on the UI thread; nor the four below.
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         vec![]
+    }
+    /// One of them, tested alone.
+    fn permission(&self, which: Perm) -> Grant {
+        self.permissions().into_iter().find(|r| r.0 == which).map_or(Grant::Unknown, |r| r.1)
     }
     /// Shows the system's own question, where it still has one. May wait for the answer.
     fn ask_permission(&self, which: Perm) -> Res<()> {
@@ -3461,6 +3471,8 @@ pub struct FakePlatform {
     pub ax: Mutex<Option<Arc<dyn AxDriver>>>,
     /// What permissions() answers.
     pub grants: Mutex<Vec<(Perm, Grant)>>,
+    /// What reduce_motion() answers.
+    pub still: Mutex<bool>,
     front_fns: Arc<Mutex<Vec<FrontFn>>>,
 }
 impl Default for FakePlatform {
@@ -3601,6 +3613,9 @@ impl Platform for FakePlatform {
     }
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         self.grants.lock().clone()
+    }
+    fn reduce_motion(&self) -> bool {
+        *self.still.lock()
     }
     fn ask_permission(&self, p: Perm) -> Res<()> {
         self.did(format!("ask_permission {p:?}"))

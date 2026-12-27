@@ -172,6 +172,8 @@ events! {
     OpenSettingsPage { page: String },
     /// The first-start guide, from its first step.
     OpenGuide,
+    /// Alfred opened the page of the system settings that has the switch for this one.
+    PermissionPage { which: crate::platform::Perm },
     /// A fresh conversation; what is remembered stays.
     NewChat,
     QuitRequested,

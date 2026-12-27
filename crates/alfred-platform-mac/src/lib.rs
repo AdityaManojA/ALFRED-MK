@@ -198,6 +198,12 @@ impl Platform for MacPlatform {
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         Perm::ALL.map(|p| (p, self.grant(p))).into()
     }
+    fn permission(&self, which: Perm) -> Grant {
+        self.grant(which)
+    }
+    fn reduce_motion(&self) -> bool {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
     fn ask_permission(&self, which: Perm) -> Res<()> {
         MacPlatform::ask_permission(self, which)
     }

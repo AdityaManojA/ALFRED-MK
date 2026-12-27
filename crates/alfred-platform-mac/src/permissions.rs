@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use alfred_core::bus::Event;
 use alfred_core::platform::{Grant, Perm};
 use alfred_core::proc::Cmd;
 use alfred_core::{Res, bail};
@@ -167,7 +168,9 @@ impl MacPlatform {
 
     pub(crate) fn permission_settings(&self, which: Perm) -> Res<()> {
         let page = format!("x-apple.systempreferences:com.apple.preference.security?{}", names(which).0);
-        self.run(&["open", &page], "I could not open System Settings.").map(drop)
+        self.run(&["open", &page], "I could not open System Settings.")?;
+        self.core.bus.publish(Event::PermissionPage { which });
+        Ok(())
     }
 }
 
@@ -175,6 +178,7 @@ impl MacPlatform {
 mod tests {
     use super::*;
     use crate::testing::Rig;
+    use alfred_core::bus::EventKind;
 
     fn bmp(pixels: &[u8]) -> Vec<u8> {
         let mut b = vec![0; 10];
@@ -272,5 +276,10 @@ mod tests {
         let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
         assert_eq!(r.bed.proc.argvs(), [vec!["open", "-g", "-b", SYSTEM_EVENTS], vec!["open", page]]);
         assert_eq!(r.os.done(), [format!("ask {SYSTEM_EVENTS}")]);
+        let told = [Event::PermissionPage { which: Perm::Screen }];
+        assert_eq!(r.bed.seen(EventKind::PermissionPage), told, "the card beside it comes up");
+        r.bed.proc.on_result(&["open"], 1, "", "no");
+        assert!(r.p().permission_settings(Perm::Camera).is_err());
+        assert_eq!(r.bed.seen(EventKind::PermissionPage), told, "no page, no card");
     }
 }

@@ -80,7 +80,8 @@ ALFRED_ROOT=/path/to/old/checkout cargo run -p alfred
 macOS asks for each permission the first time a feature needs it. If you answered No, switch it on
 in System Settings. Alfred's **Permissions** panel (Settings > Permissions, or say "check your
 permissions") tests each one and has a button to the right page of System Settings. The panel also opens
-by itself when a request fails for a permission. Only Screen Recording needs Alfred to be quit and opened again.
+by itself when a request fails for a permission. Beside System Settings a small card says what to do; for
+Accessibility and Screen Recording you can drag Alfred's icon from it onto the list. Only Screen Recording needs Alfred to be quit and opened again.
 
 **Why a switch can be on and still not work.** macOS ties a permission to the signature of the app, not to
 its name. An ad hoc signed build has a new signature every time, so the old entry stays in System
