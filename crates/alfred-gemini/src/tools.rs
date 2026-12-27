@@ -240,8 +240,11 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         let task = if payload.is_empty() { kind.clone() } else { format!("{kind}: {payload}") };
         let lower = kind.to_lowercase();
         let look_up = ["web", "search", "research", "news"].iter().any(|w| lower.contains(w));
-        let found = if look_up { llm.search(&task, 60.0) } else { None };
-        let answer = found.filter(|a| !a.trim().is_empty()).or_else(|| {
+        let about = if payload.is_empty() { &kind } else { &payload };
+        let search = later.services.search.get().filter(|_| look_up);
+        let found = search.and_then(|s| s.web(about, "background").ok()).filter(|a| !a.trim().is_empty());
+        let searched = found.is_some();
+        let answer = found.or_else(|| {
             let ask = format!(
                 "Do this task and answer in plain spoken sentences, at most 80 words, no markdown, no \
                  preamble.\n\nTask: {task}"
@@ -250,11 +253,12 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         });
         let text = match answer.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
             Some(answer) => {
-                let title = if payload.is_empty() { &kind } else { &payload };
                 // no undo: by now "undo that" means something the user did later
-                let keep = lower.contains("research");
-                let kept = if keep { later.keep_research(title, answer, false) } else { "" };
-                format!("{kind}: {}{kept}", head(answer, cap))
+                let keep = searched && lower.contains("research");
+                let kept = if keep { later.keep_research(about, answer, false) } else { "" };
+                let memory =
+                    if look_up && !searched { "I found nothing on the web; from memory: " } else { "" };
+                format!("{kind}: {memory}{}{kept}", head(answer, cap))
             }
             None => {
                 let why = llm.trouble().unwrap_or_default();
@@ -279,9 +283,29 @@ mod tests {
 
     use super::*;
     use crate::memory::LongTermMemory;
+    use alfred_core::services::{NewsItem, Search};
     use alfred_core::store::JsonExt;
     use alfred_core::testkit::TestBed;
     use alfred_core::{Services, json};
+    use parking_lot::Mutex;
+
+    /// Every search brings `.0`; keeps what it was asked.
+    #[derive(Default)]
+    struct Web(Mutex<String>, Mutex<Vec<String>>);
+    impl Search for Web {
+        fn web(&self, query: &str, mode: &str) -> Res<String> {
+            self.1.lock().push(format!("{mode}: {query}"));
+            Ok(self.0.lock().clone())
+        }
+        fn news(&self, _: &str, _: usize) -> Res<Vec<NewsItem>> {
+            Ok(vec![])
+        }
+    }
+    fn web(bed: &TestBed) -> Arc<Web> {
+        let web = Arc::new(Web::default());
+        bed.services.search.set(web.clone());
+        web
+    }
 
     fn bed() -> (TestBed, Arc<LongTermMemory>) {
         let bed = TestBed::with(register);
@@ -466,36 +490,47 @@ mod tests {
     }
 
     #[test]
-    fn background_research_tries_grounded_search_first() {
+    fn background_research_searches_first() {
         let (bed, _) = bed();
-        bed.llm.reply("");
+        let web = web(&bed);
         bed.llm.reply("From the model itself.");
         let args = json!({"task_type": "web research", "payload": "latest Mars mission"});
         bed.call("queue_background_task", args);
-        assert_eq!(bed.llm.asked.lock()[0], "web research: latest Mars mission");
-        bed.llm.reply("Grounded answer.");
+        assert_eq!(web.1.lock()[0], "background: latest Mars mission");
+        assert_eq!(bed.llm.asked.lock().len(), 1);
+        *web.0.lock() = "Grounded answer.".into();
         bed.call("queue_background_task", json!({"task_type": "research"}));
-        bed.llm.reply("é".repeat(9000));
+        *web.0.lock() = "é".repeat(9000);
         bed.call("queue_background_task", json!({"task_type": "news"}));
         let texts = bed.session.texts();
-        assert_eq!(texts[..2], ["web research: From the model itself.", "research: Grounded answer."]);
+        assert_eq!(
+            texts[..2],
+            [
+                "web research: I found nothing on the web; from memory: From the model itself.",
+                "research: Grounded answer."
+            ]
+        );
         assert_eq!(texts[2].chars().count(), "news: ".len() + bed.core.tunables.result_cap_chars);
     }
 
     #[test]
     fn background_research_is_kept_and_leaves_undo_alone() {
         let (bed, _) = bed();
-        let folder = bed.research_area();
+        let (web, folder) = (web(&bed), bed.research_area());
+        bed.llm.reply("From the model itself.");
+        bed.call("queue_background_task", json!({"task_type": "research", "payload": "tides"}));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "what no search brought is not kept");
+        *web.0.lock() = "Grounded answer.".into();
         bed.core.store.push_undo("move report", Box::new(|| "Moved back.".into()));
+        bed.llm.reply("Grounded answer.");
         for kind in ["summary", "research"] {
-            bed.llm.reply("Grounded answer.");
             bed.call("queue_background_task", json!({"task_type": kind, "payload": "tides"}));
         }
         let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name()).collect();
         assert_eq!(files, ["2026-03-10 tides.md"]);
         let said = bed.session.texts();
-        assert_eq!(said[0], "summary: Grounded answer.");
-        assert!(said[1].ends_with("It is saved in your research folder."));
+        assert_eq!(said[1], "summary: Grounded answer.");
+        assert!(said[2].ends_with("It is saved in your research folder."));
         assert_eq!(bed.core.store.undo(), "Moved back.");
     }
 
