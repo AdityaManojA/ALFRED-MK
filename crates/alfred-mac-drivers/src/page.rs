@@ -70,20 +70,20 @@ fn tab(app: &str) -> &'static str {
 fn title(app: &str) -> &'static str {
     if app == "Safari" { "name" } else { "title" }
 }
-/// AppleScript that runs `found` on the first tab (t, the i-th of window w, titled n) whose address, SEP and
-/// title begin with an argv item, tried in order. It returns "found <n>" or "none".
+/// AppleScript that runs `found` on the tab (t, the i-th of window w, titled n) whose id, SEP and address are
+/// argv item 1. It returns "found <n>" or "none".
 /// `get windows` gives windows by id; a plain `windows` loop holds them by number, and `found` may
 /// reorder them. A window that has no tabs is skipped.
 fn find_tab(app: &str, found: &str) -> String {
     let title = title(app);
     format!(
         "if not (it is running) then return \"none\"\nconsidering case\n\
-         repeat with cand in argv\nset c to cand as text\n\
-         repeat with w in (get windows)\nset ts to {{}}\ntry\nset ts to tabs of w\nend try\n\
+         set c to item 1 of argv\nrepeat with w in (get windows)\nset ts to {{}}\ntry\nset ts to tabs of w\nend try\n\
          set i to 0\nrepeat with t in ts\nset i to i + 1\nset n to ({title} of t) as text\n\
-         if (((URL of t) as text) & (character id 31) & n) starts with c then\n\
+         if ({id} & (character id 31) & ((URL of t) as text)) is c then\n\
          {found}\nreturn \"found \" & n\nend if\n\
-         end repeat\nend repeat\nend repeat\nend considering\nreturn \"none\""
+         end repeat\nend repeat\nend considering\nreturn \"none\"",
+        id = if app == "Safari" { "((id of w) as text) & \":\" & i" } else { "((id of t) as text)" }
     )
 }
 /// AppleScript that brings the tab found by find_tab to the front.
@@ -360,9 +360,7 @@ impl Page {
     /// Runs `found` on this tab (see find_tab); its title, or None when it is gone.
     fn on_tab(&self, app: &str, tab: &TabInfo, found: &str) -> Res<Option<String>> {
         let url = if tab.url.is_empty() { NO_URL } else { &tab.url };
-        let at = format!("{url}{SEP}");
-        // a title may have changed since it was read, as in "(1) Inbox"
-        let out = self.tell(app, &find_tab(app, found), &[&format!("{at}{}", tab.title), &at], 15.0)?;
+        let out = self.tell(app, &find_tab(app, found), &[&format!("{}{SEP}{url}", tab.id)], 15.0)?;
         Ok(out.strip_prefix("found").map(|name| name.trim_start().to_owned()))
     }
     /// The open tab that `query` means. No guess: browser_task would click and type in the wrong site or
@@ -506,22 +504,28 @@ impl PageDriver for Page {
     fn list_tabs(&self, app: &str) -> Res<Vec<TabInfo>> {
         let active = if app == "Safari" { "index of current tab of w" } else { "active tab index of w" };
         let title = title(app);
+        let (ids, id) = if app == "Safari" {
+            ("(id of w) as text", "ds & \":\" & i")
+        } else {
+            ("id of tabs of w", "(item i of ds)")
+        };
         // whole lists, not tab by tab: one Apple event each. A window without tabs is skipped.
         let body = format!(
             "set out to \"\"\nset sep to item 1 of argv\nif not (it is running) then return out\n\
              repeat with k from 1 to (count of windows)\ntry\nset w to window k\n\
-             set a to {active}\nset ns to {title} of tabs of w\nset us to URL of tabs of w\n\
+             set a to {active}\nset ds to {ids}\nset ns to {title} of tabs of w\nset us to URL of tabs of w\n\
              repeat with i from 1 to (count of ns)\n\
-             set out to out & (k is 1 and i is a) & sep & (item i of us) & sep & (item i of ns) & linefeed\n\
+             set out to out & (k is 1 and i is a) & sep & {id} & sep & (item i of us) & sep & (item i of ns) & linefeed\n\
              end repeat\nend try\nend repeat\nreturn out"
         );
         let raw = self.tell(app, &body, &[SEP], 15.0)?;
         let tabs = raw.lines().filter_map(|line| {
-            let mut parts = line.splitn(3, SEP);
-            let (active, url, title) = (parts.next()? == "true", parts.next()?, parts.next()?);
+            let mut parts = line.splitn(4, SEP);
+            let (active, id) = (parts.next()? == "true", parts.next()?.to_owned());
+            let (url, title) = (parts.next()?, parts.next()?);
             // an empty Safari tab has no address
             let url = if url == NO_URL { "" } else { url };
-            Some(TabInfo { title: title.trim().into(), url: url.into(), active })
+            Some(TabInfo { id, title: title.trim().into(), url: url.into(), active })
         });
         Ok(tabs.collect())
     }

@@ -102,6 +102,13 @@ impl Config {
     pub fn flag(&self, key: &str) -> bool {
         truthy(&self.get(key))
     }
+    /// Refuses while the user has "Look only" on. Before every click, key and typed text.
+    pub fn may_act(&self) -> Res<()> {
+        if self.flag("look_only") {
+            crate::bail!("Look only is on in Settings, so I do not click or type anything.");
+        }
+        Ok(())
+    }
     /// A number, also when it is stored as text.
     pub fn num(&self, key: &str) -> Option<f64> {
         number(&self.get(key))

@@ -76,7 +76,8 @@ impl Rig {
 #[test]
 fn d1_unknown_tool() {
     let r = rig(false, vec![]);
-    assert_eq!(r.call("nope", json!({}), 1), ToolReply::plain("Unknown tool: nope", None));
+    let unknown = ToolReply { failed: true, ..ToolReply::plain("Unknown tool: nope", None) };
+    assert_eq!(r.call("nope", json!({}), 1), unknown);
     assert_eq!(r.d.suppressed_streak(), 1);
 }
 
@@ -103,6 +104,16 @@ fn d4_twelve_calls_per_epoch() {
     assert_eq!(replies.iter().filter(|x| x.executed).count(), 12);
     assert_eq!(replies[12], ToolReply::plain(TOO_MANY, None)); // he should speak, not stay silent
     assert!(r.call("lookup", json!({"q": "new"}), 2).executed);
+}
+
+#[test]
+fn a_repeated_failure_is_still_a_failure() {
+    let lost: Run = |_, _| Err(alfred_core::AlfredError::user("There is no order 7."));
+    let r = rig(false, vec![(tool("task"), lost), (tool("search"), ok)]);
+    let twice =
+        |name: &str| [r.call(name, json!({}), 1), r.call(name, json!({}), 1)].map(|x| (x.executed, x.failed));
+    assert_eq!(twice("task"), [(true, true), (false, true)]);
+    assert_eq!(twice("search"), [(true, false), (false, false)]);
 }
 
 #[test]

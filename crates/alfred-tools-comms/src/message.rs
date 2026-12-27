@@ -94,12 +94,16 @@ fn send_message(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if receiver.is_empty() || text.is_empty() {
         bail!("I need a contact and a message.");
     }
-    let (platform, clock) = (ctx.platform.clone(), ctx.core.clock.clone());
+    ctx.may_act()?;
+    let later = ctx.clone();
     Ok(ctx.confirm(
         "send_message",
         &format!("Send {app} message to {receiver}"),
         &format!("{app} to {receiver}:\n\n{text}"),
-        move || type_and_send(&*platform, &*clock, app, &receiver, &text),
+        move || {
+            later.may_act()?; // it may have been switched on since
+            type_and_send(&*later.platform, &*later.core.clock, app, &receiver, &text)
+        },
     ))
 }
 

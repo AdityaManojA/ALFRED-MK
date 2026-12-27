@@ -39,9 +39,18 @@ fn quote_plus(text: &str) -> String {
         .collect()
 }
 
+/// An address for comparing: without scheme, www, the last slash and what a sentence puts around it.
+pub(crate) fn address(url: &str) -> String {
+    let low = url.trim_matches(|c| "()[]{},.;:!?'“”‘’*".contains(c)).to_lowercase();
+    let rest = match low.split_once("://") {
+        Some((scheme, rest)) if scheme.chars().all(char::is_alphanumeric) => rest,
+        _ => &low,
+    };
+    rest.strip_prefix("www.").unwrap_or(rest).trim_end_matches('/').to_owned()
+}
 /// The results page of a search engine.
 pub(crate) fn is_search(url: &str) -> bool {
-    ENGINES.iter().any(|e| url.starts_with(e.1))
+    ENGINES.iter().any(|e| address(url).starts_with(&address(e.1)))
 }
 
 /// A full web address: a bare word becomes https://word.com, several words a search.

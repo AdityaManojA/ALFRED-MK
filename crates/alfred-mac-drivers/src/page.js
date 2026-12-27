@@ -301,7 +301,7 @@ const snapshot = () => {
   const line = (i, n) => {
     const e = control(i.e), st = state(i.e) + (i.over ? (state(i.e) ? ', ' : '') + 'covered by something in front of it' : '');
     return '[' + n + '] ' + (isFrame(e) ? 'frame of another site, cannot be read' : kind(i.e)) + ' "' + i.n + '"' + value(e) + (st ? ' (' + st + ')' : '')
-      + (i.hint ? ' near "' + i.hint + '"' : '') + (link(e) ? ' -> ' + link(e).slice(0, 90) : '');
+      + (i.hint ? ' near "' + i.hint + '"' : '') + (link(e) ? ' -> ' + cut(link(e), 90) : '');
   };
   const seen = shown.filter(free).length, full = whole(lines), join = (ls, n) => { const t = ls.map(mark).filter(x => x.trim()).join('\n'); return t.length > n ? t.slice(0, n) + '…' : t };
   const high = pane.clientHeight || W.innerHeight, on = active(), cursor = on && (on.matches(Q) || isField(on)) ? on : null;
@@ -632,9 +632,10 @@ const type = (t, v, submit, add, id) => {
     if (active() !== into) into.focus({ preventScroll: true });
     const had = add ? held(into) : '';
     insert(into, v, add);
-    if (!submit) A.act.want = had + v; // what is sent off may leave the field
+    // what is sent off may leave the field: it is compared before that, and a wrong text is not sent
+    if (!submit || wrong(into, had + v)) A.act.want = had + v;
     if (submit || !suggests(into)) fire(into, Event, 'change', { cancelable: false });
-    if (!submit) return;
+    if (!submit || A.act.want !== undefined) return;
     const n = active() || into, f = into.form, free = key(n, 'keydown', 'Enter') && key(n, 'keypress', 'Enter');
     if (n.isConnected) key(n, 'keyup', 'Enter');
     if (!free) return; // the page did it
@@ -727,16 +728,27 @@ const check = id => {
   return send(difference(a, facts()));
 };
 const held = e => e.localName === 'select' ? [...e.selectedOptions].map(o => o.text).join() : e.isContentEditable ? text(e) : e.value;
-/// The field does not have what was put in: it refused it, cut it off or changed it. A field may add to it and set
-/// its own punctuation ("1,200"); a box for one digit of a code passes the rest on.
+/// "$1,200.50" as "1200.5", however its digits are set; null for other text, and for "007": that is a code.
+const number = s => {
+  s = s.replace(/[\s$€£¥₹+]/g, '').replace('−', '-');
+  if (s.includes(',')) s = s.replace(/,/g, /,\d{3}(\.\d*)?$/.test(s) ? '' : '.'); // "1,200" and "1,20,000" are groups, "12,50" is a decimal
+  const m = /^(-?)(0|[1-9]\d*|(?=\.\d))(?:\.(\d*))?$/.exec(s);
+  return m && m[1] + (m[2] || '0') + '.' + (m[3] || '').replace(/0+$/, '');
+};
+/// The field does not have what was put in: it refused it, cut it off or changed it. A field may set its own
+/// punctuation ("1,200") and add a unit; one with suggestions or an address may complete it; a box for one digit
+/// of a code passes the rest on.
 const wrong = (f, want) => {
   if (want === undefined || secret(f) || f.maxLength === 1) return false;
   const has = held(f), bare = s => low(s).replace(/[^\p{L}\p{N}]/gu, '');
   if (/^(date|time|month|week|datetime-local|range|color)$/.test(f.type)) return !!want && !has;
   if (!want) return !!has.trim();
-  if (!bare(want)) return !low(has).includes(low(want));
-  // a phone field puts the country in front
-  return f.type === 'tel' ? !bare(has).includes(bare(want)) : !bare(has).startsWith(bare(want));
+  if (low(has) === low(want)) return false;
+  if (f.type === 'tel') return !bare(want) || !bare(has).endsWith(bare(want)); // it puts the country in front
+  if ((f.type === 'url' || suggests(f)) && number(has) === null && low(has).startsWith(low(want))) return false;
+  const n = number(want), h = n === null ? null : number(has.replace(/[^\d.,−-]/g, ''));
+  if (h !== null) return h !== n;
+  return !bare(want) || bare(has) !== bare(want);
 };
 const difference = (a, is) => {
   const was = a.was, out = [], minus = (x, y) => { const n = new Map(); y.forEach(l => n.set(l, (n.get(l) || 0) + 1)); return x.filter(l => { const k = n.get(l) || 0; if (k) n.set(l, k - 1); return !k }) };

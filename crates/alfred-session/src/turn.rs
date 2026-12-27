@@ -206,7 +206,7 @@ impl Task {
                 id: call.id,
                 name: call.name,
                 text: reply.text,
-                failed: reply.result.as_ref().is_some_and(|r| r.failed),
+                failed: reply.failed,
                 scheduling: reply.scheduling,
             };
             let answered = reply.scheduling != Some("SILENT");

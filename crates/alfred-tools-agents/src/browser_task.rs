@@ -1,4 +1,5 @@
 //! browser_task, and the step loop it shares with app_task.
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use alfred_core::logging::hide_passwords;
@@ -10,7 +11,7 @@ use alfred_core::{AlfredError, Args, ErrorKind, Registry, Res, Tool, ToolCtx, Va
 
 use regex::Regex;
 
-use crate::browser::{is_search, pick, tab_lines, web_url};
+use crate::browser::{address, is_search, pick, tab_lines, web_url};
 use crate::show::{key_words, ring_on};
 
 const MAX_STEPS: usize = 25;
@@ -55,9 +56,17 @@ them. Do not guess at what is off the screen: use find or scroll. A field, box o
 shows what is wanted needs no step. If something in front of the page is in the way, close it first; \
 decline cookies when you can.";
 
+/// One look at what a job works in.
+pub(crate) struct Look {
+    /// For the model.
+    pub text: String,
+    /// Only what is there, without the headings of `text`: a proof has to be in it.
+    pub shown: String,
+}
+
 /// What one kind of job can see and do. Only the verbs `act` names exist.
 pub(crate) trait Job {
-    fn observe(&mut self) -> Res<String>;
+    fn observe(&mut self) -> Res<Look>;
     fn act(&mut self, verb: &str, step: &Value) -> Res<String>;
 }
 
@@ -200,15 +209,18 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, mut done: Vec<String>)
     let (mut acted, mut old): (Vec<(Value, String)>, usize) = (vec![], 0);
     // every step with what was seen then; and how often "done" was sent back
     let (mut tries, mut doubts): (Vec<(Value, String)>, usize) = (vec![], 0);
+    // the last step that does something, and how often it was done in a row: a text that grows with every
+    // "type", or a clock on the page, makes each of its results look new
+    let mut row = (Value::Null, 0);
     for n in 1..=MAX_STEPS {
         if ctx.cancel.is_set() {
             let after = if last.is_empty() { String::new() } else { format!(" after {} steps", n - 1) };
             return Ok(last_note(&format!("Stopped{after}"), &last));
         }
-        let seen = match job.observe() {
-            Ok(seen) => seen,
+        let Look { text: seen, shown } = match job.observe() {
+            Ok(look) => look,
             Err(e) if e.kind == ErrorKind::NeedsUser => return Err(e),
-            Err(e) => format!("(could not read the {source}: {e})"),
+            Err(e) => Look { text: format!("(could not read the {source}: {e})"), shown: String::new() },
         };
         log::debug!("task.seen n={n} {seen:?}"); // the page's own words: only when debugging
         let end = if n == MAX_STEPS {
@@ -258,7 +270,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         };
         let verb = text_of(&step, "do", "");
         if matches!(verb.as_str(), "done" | "ask" | "fail") {
-            let sure = verb != "done" || shows(&seen, &step);
+            let sure = verb != "done" || shows(&shown, &step);
             if !sure && doubts < DOUBTS && n < MAX_STEPS {
                 doubts += 1;
                 last = format!(
@@ -288,7 +300,11 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         let mut same = step.clone();
         same.as_object_mut().map(|s| s.remove("note"));
         let tried = (same, seen);
-        let round = old + 1 >= SAME && acted.iter().filter(|a| a.0 == tried.0).count() >= SAME
+        let row_of_same = matches!(verb.as_str(), "type" | "select" | "press" | "menu")
+            && row.0 == tried.0
+            && row.1 >= SAME;
+        let round = row_of_same
+            || old + 1 >= SAME && acted.iter().filter(|a| a.0 == tried.0).count() >= SAME
             || verb != "goto" && tries.iter().filter(|t| **t == tried).count() >= BLIND; // a list is gone back to
         tries.push(tried.clone());
         let result = if round || useless.contains(&tried) {
@@ -299,6 +315,10 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             Err(user!("not done again: this step brought nothing new before. Do something else"))
         } else {
             stuck = 0;
+            if !matches!(verb.as_str(), "read" | "scroll" | "find" | "hover" | "wait" | "tabs") {
+                let times = if row.0 == tried.0 { row.1 + 1 } else { 1 };
+                row = (tried.0.clone(), times);
+            }
             job.act(&verb, &step)
         };
         trace_step(n, &tried.1, &step, result.as_ref().unwrap_or_else(|e| &e.say));
@@ -344,10 +364,47 @@ struct Page<'a> {
     tabs: bool,
     /// The tabs as they were listed last.
     listed: Vec<TabInfo>,
-    /// The address of the job's tab at the last look.
-    url: String,
-    /// The goal and all that was seen, in lower case: the addresses in it are not made up.
-    known: String,
+    /// The tab the job works in, as it was last. Only the job's own "tab" step makes it another one.
+    own: TabInfo,
+    /// The last step may have taken that tab to another address, or opened one more.
+    acted: bool,
+    /// How many tabs there were.
+    open: usize,
+    /// The last step opened one more.
+    opened: bool,
+    /// The addresses in the goal and in all that was seen: they are not made up.
+    known: HashSet<String>,
+}
+
+/// The tab that was `was`, among those open now; `acted`: a step of the job may have changed its address.
+fn same_tab<'a>(tabs: &'a [TabInfo], was: &TabInfo, acted: bool) -> Option<&'a TabInfo> {
+    let there = tabs.iter().find(|t| t.id == was.id);
+    let Some((window, _)) = was.id.split_once(':').filter(|_| !acted) else { return there };
+    // Safari: only a place, which is another tab's once one before it was closed
+    if there.is_some_and(|t| t.url == was.url) {
+        return there;
+    }
+    let in_window = |t: &&TabInfo| t.id.split_once(':').is_some_and(|i| i.0 == window) && t.url == was.url;
+    let mut moved = tabs.iter().filter(in_window);
+    match (moved.next(), moved.next()) {
+        (Some(one), None) => Some(one),
+        // the page went on by itself
+        _ => there.filter(|t| !site(&t.url).is_empty() && site(&t.url) == site(&was.url)),
+    }
+}
+/// The tab in front.
+fn front(page: &dyn PageDriver, app: &str) -> Res<TabInfo> {
+    let found = page.list_tabs(app)?.into_iter().find(|t| t.active);
+    found.ok_or_else(|| user!("No tab is open in {app}."))
+}
+/// A tab of its own for the job: the one that was not there before, also when the user is already in another.
+fn fresh(page: &dyn PageDriver, app: &str) -> Res<TabInfo> {
+    let before = page.list_tabs(app)?;
+    page.new_tab(app)?;
+    let mut new = page.list_tabs(app)?;
+    new.retain(|t| before.iter().all(|b| b.id != t.id));
+    let at = new.iter().position(|t| t.active).or((new.len() == 1).then_some(0));
+    at.map(|i| new.swap_remove(i)).ok_or_else(|| user!("I could not open a new tab in {app}."))
 }
 
 /// Only the site: the rest of an address can hold private things.
@@ -377,25 +434,44 @@ impl Page<'_> {
     }
     /// An address with a path must come from the goal or from a page; home pages and searches are free.
     fn not_made_up(&self, url: &str) -> Res<()> {
-        let host = site(url).to_lowercase();
-        let host = host.strip_prefix("www.").unwrap_or(&host);
-        let path = url.split_once("://").map_or(url, |u| u.1).split_once(['/', '?', '#']);
-        if path.is_none_or(|p| p.1.is_empty()) || is_search(url) || self.known.contains(host) {
+        let bare = address(url);
+        if !bare.contains(['/', '?', '#']) || is_search(url) || self.known.contains(&bare) {
             return Ok(());
         }
         bail!("{url} is in no page or request I saw. Open the site's home page, or search")
     }
-    /// The user may have gone to another tab meanwhile: back to the job's own, never on in theirs.
-    fn stay(&self) -> Res<()> {
-        let tabs = self.page.list_tabs(&self.app).unwrap_or_default();
-        if self.url.is_empty() || tabs.iter().any(|t| t.active && t.url == self.url) {
-            return Ok(());
+    /// Remembers the addresses in `text`.
+    fn learn(&mut self, text: &str) {
+        let words = text.split(|c: char| c.is_whitespace() || "<>\"|".contains(c));
+        self.known.extend(words.filter(|w| w.contains(['.', ':'])).map(address));
+    }
+    /// The user may have gone to another tab meanwhile: back to the job's own, never on in theirs. Before
+    /// every look and every step; the open tabs.
+    // shortcut: the step itself still goes to the tab in front, some 0.1 s later; name the tab in every
+    // script of page.rs if that ever hits
+    fn stay(&mut self) -> Res<Vec<TabInfo>> {
+        let mut tabs = self.page.list_tabs(&self.app)?;
+        let Some(own) = same_tab(&tabs, &self.own, self.acted).cloned() else {
+            // ends the job, unlike a step that failed
+            return Err(AlfredError::needs_user("The tab I was working in is gone, so I stopped."));
+        };
+        if !own.active {
+            self.page.show_tab(&self.app, &own)?;
         }
-        // not there at all: the page itself moved on
-        match tabs.iter().find(|t| t.url == self.url) {
-            Some(own) => self.page.show_tab(&self.app, own).map(drop),
-            None => Ok(()),
+        if self.acted && tabs.len() > self.open {
+            (self.opened, self.tabs) = (true, true);
         }
+        (self.acted, self.open) = (false, tabs.len());
+        tabs.iter_mut().for_each(|t| t.active = t.id == own.id);
+        self.own = TabInfo { active: true, ..own };
+        Ok(tabs)
+    }
+    /// Opens the page the job begins on.
+    fn begin(&mut self, start: &str) -> Res<String> {
+        self.not_made_up(start)?;
+        self.stay()?;
+        self.acted = true;
+        open(self.page, &self.app, start)
     }
     /// Shows what the step will do and, when the place on the screen is certain, where.
     fn announce(&self, verb: &str, step: &Value) -> Res<()> {
@@ -440,8 +516,8 @@ impl Page<'_> {
 }
 
 impl Job for Page<'_> {
-    fn observe(&mut self) -> Res<String> {
-        self.url.clear(); // a page that cannot be read has no address to go back to
+    fn observe(&mut self) -> Res<Look> {
+        let open = self.stay()?;
         let s = self.page.snapshot(&self.app)?;
         let mut out = format!("Current page: {}  ({})\nScreen {} of the page.", s.url, s.title, s.at);
         let mut add = |title: &str, text: &str| {
@@ -465,16 +541,22 @@ impl Job for Page<'_> {
             add(&format!("{} more controls are not listed: scroll, or use find.", s.rest), " ");
         }
         add("The cursor is in:", &s.cursor);
+        let mut tabs = String::new();
         if self.tabs {
-            self.listed = self.page.list_tabs(&self.app).unwrap_or_default();
+            self.listed = open;
             let line = |(n, t): (usize, &str)| format!("{}. {}", n + 1, t.trim_start_matches("- "));
             let lines: Vec<String> = tab_lines(&self.listed).lines().enumerate().map(line).collect();
-            add("Open tabs:", &lines.join("\n"));
+            tabs = lines.join("\n");
+            add("Open tabs:", &tabs);
         }
-        self.known += &out.to_lowercase();
-        self.known.extend(self.listed.iter().map(|t| format!(" {}", t.url.to_lowercase())));
-        self.url = s.url;
-        Ok(out)
+        if std::mem::take(&mut self.opened) {
+            add("One more tab opened during your last step. To work in it, go to it with \"tab\".", " ");
+        }
+        let (read, controls) = (self.read.concat(), s.controls.join("\n"));
+        let shown = [s.url, s.title, s.front, s.screen, s.below, read, controls, s.cursor, tabs].join("\n");
+        self.learn(&shown);
+        self.known.extend(self.listed.iter().map(|t| address(&t.url))); // the list cuts them off
+        Ok(Look { text: out, shown })
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
@@ -488,6 +570,10 @@ impl Job for Page<'_> {
             self.stay()?;
         }
         self.announce(verb, step)?;
+        if self.point.on() && !matches!(verb, "tab" | "tabs") {
+            self.stay()?; // the mark took a moment
+        }
+        self.acted = matches!(verb, "goto" | "click" | "type" | "select" | "back" | "key");
         let (page, app) = (self.page, self.app.as_str());
         if matches!(verb, "goto" | "click" | "type" | "select" | "tab" | "back" | "key") {
             self.read.clear(); // it may be another page now
@@ -518,9 +604,18 @@ impl Job for Page<'_> {
                 self.tabs = true;
                 Ok("the open tabs are listed after the controls".into())
             }
-            "tab" => match self.numbered(step) {
-                Some(tab) => page.show_tab(app, tab),
-                None => page.focus_tab(app, &needed(step, "name")?),
+            "tab" => match self.numbered(step).cloned() {
+                Some(was) => page.list_tabs(app).and_then(|tabs| {
+                    let tab =
+                        same_tab(&tabs, &was, false).ok_or_else(|| user!("That tab is not open now."))?;
+                    let said = page.show_tab(app, tab)?;
+                    self.own = tab.clone();
+                    Ok(said)
+                }),
+                None => page.focus_tab(app, &needed(step, "name")?).and_then(|said| {
+                    self.own = front(page, app)?;
+                    Ok(said)
+                }),
             }
             .inspect_err(|_| self.tabs = true), // the next look shows what there is to choose from
             "back" => page.history(app, "back"),
@@ -538,22 +633,38 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let (named, tab) = (args.str("browser"), args.str("tab"));
     let app = if tab.is_empty() { page.pick_browser(&named)? } else { pick(page.as_ref(), ctx, &named)? };
     let mut done = vec![];
-    match tab.to_lowercase().as_str() {
+    let own = match tab.to_lowercase().as_str() {
         // the job gets its own tab; the user's tabs stay as they were
-        "" => drop(page.new_tab(&app)?),
+        "" => fresh(page.as_ref(), &app)?,
         "current" | "current tab" | "current page" | "this" | "this tab" | "this page" => {
-            if page.list_tabs(&app)?.is_empty() {
-                bail!("No tab is open in {app}.");
-            }
+            front(page.as_ref(), &app)?
         }
-        _ => done.push(format!("0. {}", page.focus_tab(&app, &tab)?)),
-    }
+        _ => {
+            done.push(format!("0. {}", page.focus_tab(&app, &tab)?));
+            front(page.as_ref(), &app)?
+        }
+    };
     let start = web_url(&args.str("start_url"))?;
-    let point = Pointing::new(ctx);
+    let goal = args.str("goal");
+    let mut job = Page {
+        ctx,
+        point: Pointing::new(ctx),
+        page: page.as_ref(),
+        app: app.clone(),
+        read: vec![],
+        tabs: false,
+        listed: vec![],
+        own,
+        acted: false,
+        open: 0,
+        opened: false,
+        known: HashSet::new(),
+    };
+    job.learn(&goal);
     if !start.is_empty() {
-        point.show(&format!("Opening {}", site(&start)), None)?;
+        job.point.show(&format!("Opening {}", site(&start)), None)?;
         // saves the first model call when the start is obvious
-        done.push(match open(page.as_ref(), &app, &start) {
+        done.push(match job.begin(&start) {
             Ok(said) => format!("0. opened {start} -> {said}"),
             Err(e @ AlfredError { kind: ErrorKind::NeedsUser, .. }) => return Err(e),
             Err(e) => format!("0. opening {start} failed: {e}"),
@@ -562,20 +673,8 @@ fn browser_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     log::info!("task.tab app={app:?} tab={tab:?}");
     let place = if tab.is_empty() { "" } else { " Work in the tab in front: the user already had it open." };
     let intro = format!("You are driving the user's web browser ({app}) to reach a goal.{place}");
-    let goal = args.str("goal");
     let brief =
         Brief { goal: &goal, intro: &intro, source: "web page", steps: PAGE_STEPS, rules: PAGE_RULES };
-    let mut job = Page {
-        ctx,
-        point,
-        page: page.as_ref(),
-        app,
-        read: vec![],
-        tabs: false,
-        listed: vec![],
-        url: String::new(),
-        known: goal.to_lowercase(),
-    };
     run_loop(ctx, &brief, &mut job, done)
 }
 
@@ -598,4 +697,31 @@ pub(crate) fn register(reg: &mut Registry) {
     .platforms(&["macos"])
     .timeout(TIMEOUT_S);
     reg.add(tool);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_jobs_tab_is_known_by_its_number_or_in_safari_by_place_and_address() {
+        let tab = |id: &str, url: &str| TabInfo { id: id.into(), url: url.into(), ..TabInfo::default() };
+        let place = |tabs: &[TabInfo], was: &TabInfo, acted| same_tab(tabs, was, acted).map(|t| t.id.clone());
+        let at = |id: &str| Some(id.to_owned());
+        assert_eq!(
+            place(&[tab("8", "https://b/"), tab("7", "https://c/")], &tab("7", "https://a/"), false),
+            at("7")
+        );
+        assert_eq!(place(&[tab("8", "https://a/")], &tab("7", "https://a/"), false), None);
+
+        let was = tab("1:3", "https://a/x");
+        let bank = "https://bank/";
+        // a tab before it was closed, and the bank is in its place
+        assert_eq!(place(&[tab("1:2", "https://a/x"), tab("1:3", bank)], &was, false), at("1:2"));
+        assert_eq!(place(&[tab("1:3", bank)], &was, false), None);
+        assert_eq!(place(&[tab("2:1", "https://a/x"), tab("1:3", bank)], &was, false), None);
+        assert_eq!(place(&[tab("1:3", "https://a/y")], &was, false), at("1:3")); // the page went on by itself
+        assert_eq!(place(&[tab("1:3", "https://b/")], &was, true), at("1:3")); // the job went there
+        assert_eq!(place(&[tab("1:3", bank)], &tab("1:3", ""), false), None);
+    }
 }

@@ -34,6 +34,9 @@ struct Fake {
     /// What a hit test finds: the first one whose box has the point.
     hits: Vec<((f64, f64, f64, f64), El)>,
     did: Arc<Mutex<Vec<String>>>,
+    /// The app is in front, or comes there when asked to.
+    front: Mutex<bool>,
+    stays_behind: bool,
     /// What was put into the fields that tell their text.
     texts: Mutex<Vec<(El, String)>>,
 }
@@ -51,11 +54,15 @@ impl Native for Fake {
     }
     fn activate(&self, pid: i32) {
         self.did.lock().push(format!("activate {pid}"));
+        *self.front.lock() |= !self.stays_behind;
     }
     fn app_element(&self, _: i32) -> El {
         self.root.clone()
     }
     fn attr(&self, el: &El, name: &str) -> Option<Val<El>> {
+        if name == "AXFrontmost" {
+            return Some(Val::Bool(*self.front.lock()));
+        }
         if name == "AXValue"
             && let Some((_, now)) = self.texts.lock().iter().rev().find(|(e, _)| Arc::ptr_eq(e, el))
         {
@@ -107,10 +114,14 @@ fn with(root: El, change: impl FnOnce(&mut Fake)) -> (TestBed, Ax<Fake>, Did) {
         looks,
         hits: vec![],
         did: did.clone(),
+        front: Mutex::new(true),
+        stays_behind: false,
         texts: Mutex::default(),
     };
     change(&mut fake);
+    let owner = Some((7, fake.root.clone()));
     let ax = Ax::new(bed.core.clone(), fake);
+    *ax.owner.lock() = owner; // the tests put their elements into `refs` themselves
     (bed, ax, did)
 }
 fn plain(root: El) -> (TestBed, Ax<Fake>, Did) {
@@ -406,17 +417,40 @@ fn text_is_inserted_into_a_document_not_put_over_it() {
 
 #[test]
 fn a_field_that_changes_what_it_gets_is_told() {
-    for (now, text, insert, ok) in [
-        ("1,200", "1200", false, true),
-        ("a.test/x", "a.test", false, true), // an address bar completes
-        ("Hello  World", "hello world", false, true),
-        ("12", "a1b2", false, false),
-        ("", "x", false, false),
-        ("", "", false, true),
-        ("eggs milk", "milk", true, true),
-        ("eggs", "milk", true, false),
+    let old = Some("old");
+    for (was, now, text, longer, ok) in [
+        (old, "1,200", "1200", false, true),
+        (old, "₹1,20,000.00", "120000", false, true),
+        (old, "12 kg", "12", false, true),
+        (old, "+1 (555) 010", "1555010", false, true),
+        (old, "a.test/x", "a.test", true, true), // an address bar completes
+        (Some("a.test/x"), "a.test/x", "a.test", true, false), // it had that before
+        (old, "a.test/x", "a.test", false, false),
+        (old, "Hello  World", "hello world", false, true),
+        (old, "12", "a1b2", false, false),
+        (old, "", "x", false, false),
+        (old, "", "", false, true),
+        (old, "old", "", false, false),
+        (Some("10"), "10", "1", false, false),
+        (old, "1250", "12.50", false, false),
+        (old, "1250", "12,50", false, false),
+        (old, "15", "1.5", false, false),
+        (old, "5", "-5", false, false),
+        (old, "129", "12", true, false),
+        (old, "1234", "01234", false, false),
     ] {
-        assert_eq!(more::took(now, text, insert), ok, "{now:?} {text:?}");
+        assert_eq!(more::took(was, now, text, longer), ok, "{was:?} {now:?} {text:?}");
+    }
+    for (was, picked, now, text, ok) in [
+        (Some("eggs"), "", "eggs milk", "milk", true),
+        (Some("eggs"), "", "eggs", "milk", false),
+        (Some("eggs milk"), "", "eggs milk", "milk", false), // it was there before
+        (Some("milk"), "", "milkmilk", "milk", true),
+        (Some("milk"), "milk", "milk", "milk", true), // put over itself
+        (Some("eggs"), "", "eggs\n", "\n", true),
+        (None, "", "milk", "milk", true),
+    ] {
+        assert_eq!(more::inserted(was, picked, now, text), ok, "{was:?} {now:?} {text:?}");
     }
 }
 
@@ -433,9 +467,57 @@ fn a_control_is_named_by_words_that_only_it_has() {
         one("AXButton", "Open"),
         one("AXButton", "Open"),
     ];
-    assert_eq!((ax.named("export").unwrap(), ax.named("add").unwrap(), ax.named("note").unwrap()), (2, 5, 4));
+    assert_eq!((ax.named("export").unwrap(), ax.named("add").unwrap()), (2, 5));
+    let more = "No control is called just 'item'. There is: [3] 'Add item'. Use the number if you mean that.";
+    assert_eq!(say(ax.named("item")), more);
+    for (only, words) in [("Don't Save", "Save"), ("Delete All", "Delete"), ("Send Later", "Send")] {
+        ax.refs.lock().push(one("AXButton", only));
+        let said = say(ax.named(words));
+        assert!(said.contains("[8] ") && said.contains(only), "{said}");
+        ax.refs.lock().pop();
+    }
     assert_eq!(say(ax.named("open")), "Several controls say 'open': [6] 'Open', [7] 'Open'. Use the number.");
     assert_eq!(say(ax.named("send")), "No control in the window says 'send'.");
+}
+
+#[test]
+fn keys_and_clicks_go_only_to_the_app_of_the_element() {
+    let place = vec![("AXPosition", Val::Point(10.0, 20.0)), ("AXSize", Val::Size(30.0, 11.0))];
+    for stays_behind in [false, true] {
+        let (bed, ax, did) = with(node(vec![]), |f| {
+            f.front = Mutex::new(false); // the user went to another app
+            f.stays_behind = stays_behind;
+        });
+        bed.proc.on(&["osascript"], "");
+        *ax.refs.lock() =
+            vec![node(vec![]), refusing(vec![], &["AXValue"]), refusing(place.clone(), &["AXPress"])];
+        let back = || *ax.native.front.lock() = false;
+        let all = [
+            ax.set_text(1, "milk", true),
+            {
+                back();
+                ax.set_text(2, "milk", false)
+            },
+            {
+                back();
+                ax.press(3)
+            },
+        ];
+        for said in all {
+            assert_eq!(said.is_err(), stays_behind, "{said:?}");
+        }
+        let sent = did.lock().iter().filter(|d| d.starts_with("key") || d.starts_with("click")).count();
+        assert_eq!((sent, bed.proc.argvs().len()), if stays_behind { (0, 0) } else { (3, 1) });
+    }
+}
+
+#[test]
+fn a_number_belongs_to_one_look() {
+    let (_bed, ax, _) = plain(node(vec![("AXFocusedWindow", Val::El(notes_window()))]));
+    let first = ax.snapshot("Notes").unwrap();
+    assert!(ax.current(first.id));
+    let second = ax.snapshot("Mail").unwrap(); // another tool
+    assert!(!ax.current(first.id) && ax.current(second.id));
 }
 
 #[test]

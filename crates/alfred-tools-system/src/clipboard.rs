@@ -181,8 +181,12 @@ fn manager(args: &Args, ctx: &ToolCtx) -> Res<String> {
                     items.len()
                 ));
             };
+            let paste = args.bool("auto_paste", false);
+            if paste {
+                ctx.may_act()?;
+            }
             set_clipboard(ctx, item.s("text"))?;
-            if args.bool("auto_paste", false) {
+            if paste {
                 ctx.platform.paste_text(item.s("text"))?;
                 format!("Pasted item {n}.")
             } else {
@@ -297,6 +301,11 @@ mod tests {
             "Pasted item 3."
         );
         assert_eq!(bed.platform.called().pop().unwrap(), "paste_text alpha");
+        bed.core.config.set("look_only", true.into()).unwrap();
+        let before = bed.platform.called().len();
+        let said = manager(&bed, json!({"action": "paste", "index": 3, "auto_paste": true}));
+        assert!(said.contains("Look only is on") && bed.platform.called().len() == before);
+        bed.core.config.set("look_only", false.into()).unwrap();
         let item = stored(&bed)[0].clone();
         assert_eq!(
             manager(&bed, json!({"action": "paste", "index": item["id"]})),

@@ -344,6 +344,21 @@ fn message_no_sends_nothing_and_never_types_into_another_app() {
     assert_eq!(bed.platform.called(), ["open_app Discord"]);
 }
 
+#[test]
+fn message_is_not_typed_while_look_only_is_on() {
+    let bed = bed();
+    bed.platform.switch_to("WhatsApp", "Chats");
+    let look = |on: bool| bed.core.config.set("look_only", on.into()).unwrap();
+    look(true);
+    assert!(bed.call("send_message", message("Mum", "wp")).contains("Look only is on"));
+    assert!(bed.gate.pending_title().is_none());
+    look(false);
+    bed.call("send_message", message("Mum", "wp"));
+    look(true); // before the Yes
+    assert!(bed.answer(true).contains("Look only is on"));
+    assert!(bed.platform.called().is_empty());
+}
+
 /// The fake platform, but the user clicks into Terminal after `after` actions.
 struct Wanders {
     inner: FakePlatform,

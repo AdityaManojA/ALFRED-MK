@@ -182,6 +182,16 @@ fn a_macro_runs_only_after_yes() {
 }
 
 #[test]
+fn a_macro_types_nothing_while_look_only_is_on() {
+    let (bed, s) = started();
+    add(&s, "scheduled macro", 1, "once", "macro", macro_text());
+    bed.time.advance(60.0);
+    bed.core.config.set("look_only", true.into()).unwrap();
+    assert!(bed.answer(true).contains("Look only is on"));
+    assert!(bed.platform.called().is_empty());
+}
+
+#[test]
 fn a_refused_or_windowless_macro_never_types() {
     let (bed, s) = started();
     add(&s, "scheduled macro", 1, "once", "macro", macro_text());

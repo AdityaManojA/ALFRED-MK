@@ -5,7 +5,7 @@ use alfred_core::text::elide;
 use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
-use crate::browser_task::{Brief, Job, NO_CHANGE, TIMEOUT_S, needed, run_loop, text_of};
+use crate::browser_task::{Brief, Job, Look, NO_CHANGE, TIMEOUT_S, needed, run_loop, text_of};
 use crate::show::{key_words, no_question, ring_on};
 
 const SHELLS: [&str; 11] = [
@@ -22,7 +22,7 @@ const SHELLS: [&str; 11] = [
     "shortcuts",
 ];
 const APP_STEPS: &str = r#"{"do":"press","ref":12}        press or click element 12; "text":"Save" instead of ref does it by
-                               the words on it, when only one control has them
+                               the words on it: all of them, and only one control has them
 {"do":"type","ref":7,"text":"...","submit":false}   put text in field 7; submit presses Return.
                                A text area that has text gets it at the cursor, which may be
                                at the start: move there first (cmd+down is the end). To
@@ -46,6 +46,9 @@ struct App<'a> {
     seen: Option<AxSnap>,
     /// `seen` was read after the last step: the next look needs no other one.
     fresh: bool,
+}
+fn alike(a: &AxSnap, b: &AxSnap) -> bool {
+    a.window == b.window && a.elements == b.elements
 }
 /// What is in the window now and was not before, and the other way round.
 fn difference(was: &AxSnap, is: &AxSnap) -> String {
@@ -86,14 +89,29 @@ impl App<'_> {
                 return String::new();
             }
             let Ok(now) = self.ax.snapshot(&self.app) else { return String::new() }; // it may have quit
-            let (took, still) = (clock.mono() - start, last.as_ref() == Some(&now));
-            if took >= REST_S || still && (now != before || took >= REACT_S) {
+            let (took, still) = (clock.mono() - start, last.as_ref().is_some_and(|l| alike(l, &now)));
+            if took >= REST_S || still && (!alike(&now, &before) || took >= REACT_S) {
                 let said = difference(&before, &now);
                 (self.seen, self.fresh) = (Some(now), true);
                 return said;
             }
             last = Some(now);
         }
+    }
+    /// The numbers belong to the last look of all, and another tool may have looked at another window since.
+    fn own_numbers(&mut self) -> Res<()> {
+        let Some(seen) = self.seen.take() else { bail!("I have not seen the window yet.") };
+        if self.ax.current(seen.id) {
+            self.seen = Some(seen);
+            return Ok(());
+        }
+        let now = self.ax.snapshot(&self.app)?;
+        let same = alike(&seen, &now);
+        self.seen = Some(now);
+        if !same {
+            bail!("the window has changed since you saw it. Look again");
+        }
+        Ok(())
     }
     /// The element a step means, by its number or by its words.
     fn element(&self, step: &Value) -> Res<usize> {
@@ -158,19 +176,20 @@ fn number(step: &Value) -> Res<usize> {
 }
 
 impl Job for App<'_> {
-    fn observe(&mut self) -> Res<String> {
+    fn observe(&mut self) -> Res<Look> {
         let s = match self.seen.take().filter(|_| self.fresh) {
             Some(s) => s,
             None => self.ax.snapshot(&self.app)?,
         };
         self.fresh = false;
         let elements = if s.elements.is_empty() { "(none)".into() } else { s.elements.join("\n") };
-        let out = format!(
+        let text = format!(
             "Front window of {}: {}\nElements in it (number, role, \"label | value\"):\n{elements}",
             self.app, s.window
         );
+        let shown = format!("{}\n{}", s.window, s.elements.join("\n"));
         self.seen = Some(s);
-        Ok(out)
+        Ok(Look { text, shown })
     }
 
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
@@ -181,12 +200,19 @@ impl Job for App<'_> {
         if matches!(verb, "press" | "type" | "key" | "menu") {
             self.ctx.may_act()?;
         }
+        let numbers = matches!(verb, "press" | "type");
+        if numbers {
+            self.own_numbers()?;
+        }
         let element = match verb {
             "press" => self.element(step)?,
             "type" => number(step)?,
             _ => 0,
         };
         self.announce(verb, step, element)?;
+        if numbers {
+            self.own_numbers()?; // the mark took a moment
+        }
         let did = match verb {
             "press" => self.ax.press(element),
             "type" => {
@@ -195,6 +221,10 @@ impl Job for App<'_> {
             }
             "key" => {
                 self.ax.open_app(&self.app)?; // keys go to the front app: make sure it is this one
+                let front = self.ctx.platform.frontmost().0;
+                if !front.is_empty() && !front.eq_ignore_ascii_case(&self.app) {
+                    bail!("{front} is in front, so I pressed nothing");
+                }
                 self.ax.key(&keys(step))
             }
             "menu" => self.ax.menu(&self.app, &needed(step, "path")?),

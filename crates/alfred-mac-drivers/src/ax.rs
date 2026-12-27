@@ -4,7 +4,7 @@
 //! snapshot. The C calls are behind `Native`, so everything here is tested without a real app.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use alfred_core::marks::{Area, Bit, Spot, rank};
 use alfred_core::platform::{AxDriver, AxSnap, WinState, WindowInfo};
@@ -184,11 +184,17 @@ fn role_words(role: &str) -> String {
     out
 }
 
+/// The process and the element of an app.
+type Owner<N> = Option<(i32, <N as Native>::El)>;
+
 pub(crate) struct Ax<N: Native> {
     core: Arc<Core>,
     native: N,
     /// Elements of the last snapshot; element n is refs[n - 1].
     refs: Mutex<Vec<N::El>>,
+    /// The app of `refs`, and which look they are from. Both change only while `refs` is locked.
+    owner: Mutex<Owner<N>>,
+    look: AtomicU64,
     /// Elements of the last bits; bit n is bits[n].
     bits: Mutex<Vec<N::El>>,
     /// Window id of the last list_windows -> its element.
@@ -205,6 +211,8 @@ impl<N: Native> Ax<N> {
             core,
             native,
             refs: Mutex::default(),
+            owner: Mutex::new(None),
+            look: AtomicU64::new(0),
             bits: Mutex::default(),
             wins: Mutex::default(),
             told: AtomicBool::new(false),
@@ -247,13 +255,16 @@ impl<N: Native> Ax<N> {
         self.text(el, "AXSubrole") == "AXSecureTextField"
     }
     fn app_root(&self, name: &str) -> Res<N::El> {
+        Ok(self.app(name)?.1)
+    }
+    fn app(&self, name: &str) -> Res<(i32, N::El)> {
         let app = self.native.running(name).ok_or_else(|| user!("{name} is not running."))?;
         if is_self(app.pid) {
             bail!("I cannot work in my own window.");
         }
         let root = self.native.app_element(app.pid);
         self.wake(app.pid, &root);
-        Ok(root)
+        Ok((app.pid, root))
     }
 
     fn label(&self, el: &N::El) -> String {
@@ -407,29 +418,6 @@ impl<N: Native> Ax<N> {
     fn menu_titles(&self, root: &N::El) -> Vec<N::El> {
         self.element(root, "AXMenuBar").map(|b| self.elements(&b, "AXChildren")).unwrap_or_default()
     }
-    /// The items one level inside the menus that fit, each at the title of its menu.
-    fn in_menus(&self, titles: &[N::El], words: &str) -> Vec<(u8, Spot)> {
-        let mut found = vec![];
-        for title in titles {
-            let (menu, at) = (self.text(title, "AXTitle"), self.in_view(title));
-            let items =
-                self.elements(title, "AXChildren").into_iter().flat_map(|m| self.elements(&m, "AXChildren"));
-            for item in items {
-                let name = self.text(&item, "AXTitle");
-                if let (Some(rank), Some(at)) = (rank(&name, words), at) {
-                    let via = format!("{menu} > {name}");
-                    found.push((rank, Spot { name, kind: "menu item".into(), at, via, from: AX, parts: 1 }));
-                }
-            }
-        }
-        found
-    }
-
-    fn numbered(&self, n: usize) -> Res<N::El> {
-        let found = n.checked_sub(1).and_then(|i| self.refs.lock().get(i).cloned());
-        found.ok_or_else(|| user!("There is no element {n} in the last snapshot."))
-    }
-
     fn window(&self, id: &str) -> Res<N::El> {
         self.need_trust()?;
         let known = || self.wins.lock().get(id).cloned();
@@ -480,11 +468,16 @@ impl<N: Native> AxDriver for Ax<N> {
     /// The front window of `app` as numbered lines: [N] Role "label" (disabled).
     fn snapshot(&self, app: &str) -> Res<AxSnap> {
         self.need_trust()?;
-        let root = self.app_root(app)?;
+        let (pid, root) = self.app(app)?;
         let win = self.front_window(&root);
-        self.refs.lock().clear();
+        let id = {
+            let mut refs = self.refs.lock();
+            refs.clear();
+            *self.owner.lock() = Some((pid, root));
+            self.look.fetch_add(1, Relaxed) + 1
+        };
         let Some(win) = win else {
-            return Ok(AxSnap { app: app.into(), window: "(no window open)".into(), elements: vec![] });
+            return Ok(AxSnap { id, app: app.into(), window: "(no window open)".into(), elements: vec![] });
         };
         let (mut refs, mut lines) = (vec![], vec![]);
         self.walk(win.clone(), |el, role| {
@@ -502,21 +495,31 @@ impl<N: Native> AxDriver for Ax<N> {
             }
             refs.len() < MAX_ELEMENTS
         });
-        *self.refs.lock() = refs;
+        let mut shared = self.refs.lock();
+        if self.look.load(Relaxed) == id {
+            *shared = refs; // else another look began meanwhile, and the numbers are its
+        }
+        drop(shared);
         let mut window = self.text(&win, "AXTitle");
         if window.is_empty() {
             window = "(untitled)".into();
         }
-        Ok(AxSnap { app: app.into(), window, elements: lines })
+        Ok(AxSnap { id, app: app.into(), window, elements: lines })
+    }
+
+    fn current(&self, id: u64) -> bool {
+        let _still = self.refs.lock();
+        self.look.load(Relaxed) == id
     }
 
     fn press(&self, n: usize) -> Res<String> {
-        let el = self.numbered(n)?;
+        let (el, owner) = self.numbered(n)?;
         if self.native.act(&el, "AXPress") {
             return Ok("pressed".into());
         }
         let (x, y, w, h) = self.frame(&el).ok_or_else(|| user!("That element has no position on screen."))?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.forward(&owner)?;
         if !self.native.click(x, y) {
             bail!("I could not click that element.");
         }
@@ -530,14 +533,15 @@ impl<N: Native> AxDriver for Ax<N> {
     /// Fills a one-line field; in a text area that is not empty, inserts at the cursor.
     /// Secure (password) fields are refused: only the user types those.
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String> {
-        let el = self.numbered(n)?;
+        let (el, owner) = self.numbered(n)?;
         if self.is_secure(&el) {
             return Err(AlfredError::needs_user(
                 "That is a password field. Please type the password yourself.",
             ));
         }
-        let said = self.put_text(&el, text)?;
+        let said = self.put_text(&el, &owner, text)?;
         if submit {
+            self.forward(&owner)?;
             self.key("return")?;
         }
         Ok(said)
@@ -643,7 +647,7 @@ impl<N: Native> AxDriver for Ax<N> {
     }
 
     fn spot(&self, n: usize) -> Option<Spot> {
-        let el = self.numbered(n).ok()?;
+        let (el, _) = self.numbered(n).ok()?;
         let at = self.in_view(&el)?;
         let role = self.text(&el, "AXRole");
         let kind = role_words(&role);

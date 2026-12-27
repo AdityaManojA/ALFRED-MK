@@ -50,6 +50,8 @@ pub struct FakePage {
     pub bits: Mutex<Vec<Bit>>,
     /// The page has a clock: no two looks at it are alike.
     pub clock: Mutex<bool>,
+    /// A click opens one more tab.
+    pub pops_up: Mutex<bool>,
     /// So many of several bits are out of view.
     pub hidden: Mutex<usize>,
 }
@@ -65,9 +67,14 @@ impl PageDriver for FakePage {
         }
     }
     fn goto(&self, _: &str, url: &str) -> Res<String> {
+        self.tabs.lock().iter_mut().filter(|t| t.active).for_each(|t| t.url = url.into());
         self.log.did("goto", url.into())
     }
     fn new_tab(&self, _: &str) -> Res<String> {
+        let mut tabs = self.tabs.lock();
+        tabs.iter_mut().for_each(|t| t.active = false);
+        let id = format!("new{}", tabs.len());
+        tabs.push(TabInfo { id, active: true, ..TabInfo::default() });
         self.log.did("new_tab", String::new())
     }
     fn close_tab(&self, _: &str, q: &str) -> Res<String> {
@@ -81,10 +88,15 @@ impl PageDriver for FakePage {
         Ok(self.tabs.lock().clone())
     }
     fn focus_tab(&self, _: &str, q: &str) -> Res<String> {
+        let mut tabs = self.tabs.lock();
+        if let Some(at) = tabs.iter().position(|t| t.title.to_lowercase().contains(q)) {
+            tabs.iter_mut().enumerate().for_each(|(i, t)| t.active = i == at);
+        }
         self.log.did("focus_tab", q.into())
     }
     fn show_tab(&self, _: &str, tab: &TabInfo) -> Res<String> {
-        self.log.did("show_tab", tab.url.clone())
+        self.tabs.lock().iter_mut().for_each(|t| t.active = t.id == tab.id);
+        self.log.did("show_tab", tab.id.clone())
     }
     fn reopen_tab(&self, _: &str) -> Res<String> {
         self.log.did("reopen_tab", String::new())
@@ -98,8 +110,9 @@ impl PageDriver for FakePage {
         if *self.clock.lock() {
             text += &format!(" {} seconds", self.log.calls().len());
         }
+        let front = self.tabs.lock().iter().find(|t| t.active).map(|t| t.url.clone());
         Ok(PageSnap {
-            url: "https://a.test/".into(),
+            url: front.filter(|u| !u.is_empty()).unwrap_or("https://a.test/".into()),
             title: "A".into(),
             text: text.clone(),
             parts: self.more.lock().len() + 1,
@@ -116,6 +129,9 @@ impl PageDriver for FakePage {
         all.get(part - 1).cloned().ok_or_else(|| AlfredError::user(format!("no part {part}")))
     }
     fn click(&self, _: &str, t: &str) -> Res<String> {
+        if *self.pops_up.lock() {
+            self.new_tab("")?;
+        }
         self.log.did("click", t.into())
     }
     fn hover(&self, _: &str, t: &str) -> Res<String> {
@@ -163,6 +179,10 @@ pub struct FakeAx {
     pub spots: Mutex<Vec<Spot>>,
     /// What the window shows once something was pressed.
     pub after: Mutex<Vec<String>>,
+    /// Every text typed stays in the window, after those before it.
+    pub grows: Mutex<bool>,
+    /// The looks at any window, those of other tools too.
+    pub looks: Mutex<u64>,
 }
 impl AxDriver for FakeAx {
     fn trusted(&self) -> bool {
@@ -181,7 +201,15 @@ impl AxDriver for FakeAx {
         if self.log.calls().iter().any(|c| c.starts_with("press")) {
             elements.extend(self.after.lock().clone());
         }
-        Ok(AxSnap { app: app.into(), window: "All Notes".into(), elements })
+        if *self.grows.lock() {
+            let typed = self.log.calls().iter().filter(|c| c.starts_with("set_text")).count();
+            elements.push(format!("[2] TextArea \"{}\"", "milk".repeat(typed)));
+        }
+        *self.looks.lock() += 1;
+        Ok(AxSnap { id: *self.looks.lock(), app: app.into(), window: "All Notes".into(), elements })
+    }
+    fn current(&self, id: u64) -> bool {
+        *self.looks.lock() == id
     }
     fn press(&self, n: usize) -> Res<String> {
         self.log.did("press", n.to_string())

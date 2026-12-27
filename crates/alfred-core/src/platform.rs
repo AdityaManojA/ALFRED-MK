@@ -314,6 +314,9 @@ pub struct PageSnap {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TabInfo {
+    /// Stays the same while the tab is open. Safari has no such number: there it is "window:place", and
+    /// another tab has it once one before it is closed.
+    pub id: String,
     pub title: String,
     pub url: String,
     /// The tab the user is looking at: the active one of the front window.
@@ -381,6 +384,8 @@ pub trait PageDriver: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AxSnap {
+    /// Which look this was: see `AxDriver::current`.
+    pub id: u64,
     pub app: String,
     pub window: String,
     pub elements: Vec<String>,
@@ -394,12 +399,19 @@ pub trait AxDriver: Send + Sync {
     fn open_app(&self, name: &str) -> Res<String>;
     fn snapshot(&self, app: &str) -> Res<AxSnap>;
     fn press(&self, n: usize) -> Res<String>;
-    /// The number of the only control of the last snapshot that carries `words`.
+    /// Whether the numbers still are those of snapshot `id`: all callers share the last one.
+    #[allow(unused_variables)]
+    fn current(&self, id: u64) -> bool {
+        true
+    }
+    /// The number of the only control of the last snapshot that is called `words`, and nothing more:
+    /// "Save" is not "Don't Save".
     #[allow(unused_variables)]
     fn named(&self, words: &str) -> Res<usize> {
         no()
     }
-    /// Reads the field back: an error when it does not hold `text` afterwards.
+    /// Reads the field back: an error when it does not hold `text` afterwards. Keys are sent only while
+    /// the app of the last snapshot is in front.
     fn set_text(&self, n: usize, text: &str, submit: bool) -> Res<String>;
     fn key(&self, combo: &str) -> Res<String>;
     /// path "File > New Window"

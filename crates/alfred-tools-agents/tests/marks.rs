@@ -140,6 +140,7 @@ fn with_the_setting_off_nothing_is_sent_looked_up_or_waited_for() {
 fn a_page_step_is_ringed_only_where_the_place_is_certain() {
     let (bed, page, _) = bed("Safari");
     *page.place.lock() = Some(spot("Sign in"));
+    *page.text.lock() = "https://me:pw@a.test/x?token=1".into(); // else it would be made up
     web(
         &bed,
         &[

@@ -87,6 +87,9 @@ const cases = {
     eq(await wrong('Money', '1200', false, false), false);
     eq(await wrong('Phone', '555 0100', false, false), false);
     eq(await wrong('Short', 'abcdef', false, false), true);
+    let sent = 0; document.querySelector('[aria-label=Short]').onkeydown = e => { if (e.key === 'Enter') sent++ };
+    eq([await wrong('Short', 'abcdef', true, false), sent], [true, 0]); // a wrong text is not sent off
+    eq([await wrong('Short', 'abc', true, false), sent], [false, 1]);
     eq(await wrong('Day', '2026-12-31', false, false), false);
     eq(await wrong('Free', 'new', false, false), false);
     eq(await wrong('Free', 'er', false, true), false);
@@ -95,6 +98,14 @@ const cases = {
     eq(await wrong('Text', ' two\nthree', false, true), false);
     eq(await wrong('Size', 'Large', false, false), false);
     eq(await wrong('Rich', 'Hello there', false, false), false);
+  },
+  async 'an amount is compared by its value'() {
+    document.body.innerHTML = '<input id=p aria-label=Plain><input id=s type=search aria-label=Site>';
+    const p = $('#p'), s = $('#s');
+    for (const [has, want, bad] of [['1250', '12.50', true], ['1250', '12,50', true], ['15', '1.5', true], ['5', '-5', true], ['129', '12', true], ['1234', '01234', true],
+      ['12.5', '12.50', false], ['₹1,20,000.00', '120000', false], ['12 kg', '12', false], ['555-0100', '5550100', false], ['Milka', 'Milk', true]])
+      { p.value = has; eq([has, want, wrong(p, want)], [has, want, bad]) }
+    s.value = 'a.test/x'; eq(wrong(s, 'a.test'), false); s.value = '129'; eq(wrong(s, '12'), true);
   },
   async 'the page may take a key itself, and a value it refuses is reported'() {
     document.body.innerHTML = '<input id=q aria-label=Digits><input type=date aria-label=Day>';

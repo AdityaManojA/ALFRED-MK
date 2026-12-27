@@ -1,7 +1,7 @@
 //! computer_control.
 use std::io::Write;
 
-use alfred_core::marks::{Area, Mark, Pointing, rank};
+use alfred_core::marks::{Area, Mark, Pointing};
 use alfred_core::platform::Button;
 use alfred_core::services::Ask;
 use alfred_core::text::ratio;
@@ -126,17 +126,19 @@ fn click(ctx: &ToolCtx, x: i32, y: i32, button: Button, count: u8, words: &str) 
 }
 
 /// Presses the one control of the app in front that says `what`. False: there is none or more than one, or
-/// Accessibility cannot tell, so the picture of the screen has to do. "Don't Save" is not "Save".
+/// Accessibility cannot tell, so the picture of the screen has to do.
 fn press_by_words(ctx: &ToolCtx, what: &str) -> Res<bool> {
     let Some(ax) = ctx.platform.ax().filter(|ax| ax.trusted()) else { return Ok(false) };
     let app = ctx.platform.frontmost().0;
-    let Ok(n) = ax.snapshot(&app).and_then(|_| ax.named(what)) else { return Ok(false) };
-    let Some(spot) = ax.spot(n).filter(|s| !s.at.is_empty() && rank(&s.name, what) == Some(0)) else {
-        return Ok(false);
-    };
+    let Ok(snap) = ax.snapshot(&app) else { return Ok(false) };
+    let Ok(n) = ax.named(what) else { return Ok(false) };
+    let Some(spot) = ax.spot(n).filter(|s| !s.at.is_empty()) else { return Ok(false) };
     let point = Pointing::new(ctx);
     point.show(&format!("Clicking {what}"), Some(Mark::Target { to: spot.at }))?;
     no_question_open(ctx)?; // one may have opened meanwhile
+    if !ax.current(snap.id) {
+        return Ok(false); // a job looked at its own window meanwhile: n is a control of that one now
+    }
     ax.press(n)?;
     Ok(true)
 }
@@ -427,8 +429,8 @@ mod tests {
         assert_eq!(say(&bed, json!({"action": "screen_find", "description": "save"})), "0.5000,0.7000");
     }
 
-    /// Element 3 is called so; every press is noted.
-    struct Named(&'static str, std::sync::Mutex<Vec<usize>>);
+    /// "Save" is element 3, when there is one; every press is noted. `2`: a job looks at its window meanwhile.
+    struct Named(bool, std::sync::Mutex<Vec<usize>>, bool);
     impl alfred_core::platform::AxDriver for Named {
         fn trusted(&self) -> bool {
             true
@@ -447,14 +449,13 @@ mod tests {
             Ok("pressed".into())
         }
         fn named(&self, _: &str) -> Res<usize> {
-            Ok(3)
+            if self.0 { Ok(3) } else { Err(AlfredError::unsupported()) }
+        }
+        fn current(&self, _: u64) -> bool {
+            !self.2
         }
         fn spot(&self, _: usize) -> Option<alfred_core::marks::Spot> {
-            Some(alfred_core::marks::Spot {
-                name: self.0.into(),
-                at: Area::point(5, 6),
-                ..Default::default()
-            })
+            Some(alfred_core::marks::Spot { at: Area::point(5, 6), ..Default::default() })
         }
         fn set_text(&self, _: usize, _: &str, _: bool) -> Res<String> {
             Err(AlfredError::unsupported())
@@ -480,14 +481,16 @@ mod tests {
     fn a_control_with_these_very_words_is_pressed_without_looking_at_the_picture() {
         let bed = TestBed::with(register);
         bed.services.vision.set(Arc::new(Eyes(vec![line("Save", 0.4, 0.6)])));
-        for (name, presses, clicks) in [("Save…", vec![3], 0), ("Don't Save", vec![], 1)] {
-            let ax = Arc::new(Named(name, Default::default()));
+        for (named, jobs, presses, clicks) in
+            [(true, false, vec![3], 0), (false, false, vec![], 1), (true, true, vec![], 2)]
+        {
+            let ax = Arc::new(Named(named, Default::default(), jobs));
             *bed.platform.ax.lock() = Some(ax.clone());
             assert_eq!(say(&bed, json!({"action": "screen_click", "description": "save"})), "Clicked save.");
             assert_eq!(
                 (ax.1.lock().unwrap().clone(), bed.platform.called().len()),
                 (presses, clicks),
-                "{name}"
+                "{named} {jobs}"
             );
         }
     }

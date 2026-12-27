@@ -18,7 +18,12 @@ fn bed() -> (TestBed, Arc<FakePage>, Arc<FakeAx>) {
     let (page, ax) = (Arc::new(FakePage::default()), Arc::new(FakeAx::default()));
     *page.text.lock() = "page words".into();
     *page.tabs.lock() = [("My Bank", "https://bank.test/", false), ("A", "https://a.test/", true)]
-        .map(|(title, url, active)| TabInfo { title: title.into(), url: url.into(), active })
+        .map(|(title, url, active)| TabInfo {
+            id: title.into(),
+            title: title.into(),
+            url: url.into(),
+            active,
+        })
         .into();
     *bed.platform.page.lock() = Some(page.clone());
     *bed.platform.ax.lock() = Some(ax.clone());
@@ -37,6 +42,7 @@ fn task(bed: &TestBed, goal: &str) -> String {
     bed.call("browser_task", json!({"goal": goal}))
 }
 fn app(bed: &TestBed, name: &str) -> String {
+    *bed.platform.front.lock() = Default::default(); // the fake driver brings no app forward
     bed.call("app_task", json!({"goal": "x", "app": name}))
 }
 const MAC: bool = cfg!(target_os = "macos");
@@ -228,13 +234,16 @@ fn a_task_works_in_the_tab_the_user_already_has() {
     *bed.platform.front.lock() = ("Brave Browser".into(), "A".into());
     let (said, calls) = run(json!({"goal": "what is on this page", "tab": "Current"}));
     assert_eq!(said, "It shows A.");
-    assert_eq!(calls, ["pick_browser Brave Browser", "list_tabs Brave Browser", "snapshot"]);
+    assert_eq!(
+        calls,
+        ["pick_browser Brave Browser", "list_tabs Brave Browser", "list_tabs Brave Browser", "snapshot"]
+    );
     assert!(asked(&bed)[0].contains("the user already had it open"));
 
     *bed.platform.front.lock() = ("Finder".into(), String::new());
-    let (_, calls) = run(json!({"goal": "x", "tab": "bank", "start_url": "bank.test/cards"}));
+    let (_, calls) = run(json!({"goal": "bank.test/cards", "tab": "bank", "start_url": "bank.test/cards"}));
     let want = ["pick_browser Finder", "pick_browser", "focus_tab bank", "goto https://bank.test/cards"];
-    assert_eq!(calls[..4], want);
+    assert_eq!(calls.iter().filter(|c| *c != "list_tabs Safari").take(4).collect::<Vec<_>>(), want);
     assert!(asked(&bed)[1].contains("0. focus_tab ok\n0. opened https://bank.test/cards"));
 
     // nothing to work in: say so, without opening anything or asking the model
@@ -317,14 +326,22 @@ fn browser_task_runs_steps_until_done() {
         page.log.calls(),
         [
             "pick_browser",
+            "list_tabs Safari",
             "new_tab",
+            "list_tabs Safari",
+            "list_tabs Safari",
             "goto https://news.ycombinator.com",
+            "list_tabs Safari",
             "snapshot",
             "list_tabs Safari",
+            "list_tabs Safari", // and again after the mark was shown
             "click [0]",
+            "list_tabs Safari",
             "snapshot",
             "list_tabs Safari",
+            "list_tabs Safari", // and again after the mark was shown
             "type_text [2]|hi |true",
+            "list_tabs Safari",
             "snapshot",
         ]
     );

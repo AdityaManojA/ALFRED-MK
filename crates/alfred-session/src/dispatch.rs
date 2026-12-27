@@ -26,10 +26,12 @@ pub struct ToolReply {
     /// None when the call was refused, cancelled or is still running.
     pub result: Option<ToolResult>,
     pub executed: bool,
+    /// The text says why it did not work, or repeats that.
+    pub failed: bool,
 }
 impl ToolReply {
     fn plain(text: impl Into<String>, scheduling: Option<&'static str>) -> Self {
-        Self { text: text.into(), scheduling, result: None, executed: false }
+        Self { text: text.into(), scheduling, result: None, executed: false, failed: false }
     }
 }
 
@@ -84,8 +86,8 @@ impl Ticket {
 #[derive(Default)]
 struct Guard {
     epoch: Option<u64>,
-    /// key -> (times run, last result)
-    ledger: HashMap<String, (u32, String)>,
+    /// key -> (times run, last result, whether it failed)
+    ledger: HashMap<String, (u32, String, bool)>,
     /// Executed calls this epoch.
     count: u32,
     streak: u32,
@@ -168,17 +170,17 @@ impl Dispatcher {
     /// Judges the call at once and, when it may run, starts it on a thread of its own.
     pub fn start(self: &Arc<Self>, call: ToolCall, epoch: u64, tools_allowed: bool, done: Done) -> Started {
         let name = call.name.clone();
-        let refuse = |text: String, scheduling| {
+        let refuse = |text: String, scheduling, failed| {
             log::info!("tool.refused name={name} epoch={epoch}");
             chat(&format!("tool {name}"), &format!("refused: {}", elide(&text, LOGGED)));
             self.guard.lock().streak += 1; // D8
-            Started::Refused(ToolReply::plain(text, scheduling))
+            Started::Refused(ToolReply { failed, ..ToolReply::plain(text, scheduling) })
         };
         let Some(tool) = self.registry.get(&name) else {
-            return refuse(format!("Unknown tool: {name}"), None); // D1
+            return refuse(format!("Unknown tool: {name}"), None, true); // D1
         };
         if !tools_allowed {
-            return refuse(NO_TOOL.into(), SILENT); // D2
+            return refuse(NO_TOOL.into(), SILENT, false); // D2
         }
         let key = match tool.once_per_request {
             true => name.clone(),
@@ -193,20 +195,20 @@ impl Dispatcher {
             }
             let ran = g.ledger.get(&key);
             if g.count >= self.calls_per_epoch {
-                Some((TOO_MANY.to_owned(), None)) // D4
-            } else if let Some((_, last)) = ran.filter(|r| r.0 >= tool.repeat.max(1)) {
+                Some((TOO_MANY.to_owned(), None, false)) // D4
+            } else if let Some((_, last, failed)) = ran.filter(|r| r.0 >= tool.repeat.max(1)) {
                 let last: String = last.chars().take(300).collect(); // D5
                 let text = format!("[ALREADY_DONE] {name} already ran for this request. Result: {last}");
-                Some((text, SILENT))
+                Some((text, SILENT, *failed))
             } else {
-                g.ledger.entry(key.clone()).or_insert((0, "It is still running.".into())).0 += 1;
+                g.ledger.entry(key.clone()).or_insert((0, "It is still running.".into(), false)).0 += 1;
                 g.count += 1;
                 g.streak = 0; // D8
                 None
             }
         };
-        if let Some((text, scheduling)) = refusal {
-            return refuse(text, scheduling);
+        if let Some((text, scheduling, failed)) = refusal {
+            return refuse(text, scheduling, failed);
         }
         if !tool.blocking {
             // a long job: the app may be gone before its result comes
@@ -288,7 +290,7 @@ impl Dispatcher {
             let mut g = self.guard.lock();
             if g.epoch == Some(job.epoch) {
                 match (&result, g.ledger.get_mut(&job.key)) {
-                    (Some(r), Some(entry)) => entry.1.clone_from(&r.text),
+                    (Some(r), Some(entry)) => (entry.1, entry.2) = (r.text.clone(), r.failed),
                     (None, Some(entry)) => {
                         entry.0 = entry.0.saturating_sub(1); // it did not use up the real call
                         g.count = g.count.saturating_sub(1);
@@ -302,6 +304,7 @@ impl Dispatcher {
             (Phase::Waiting(done), Some(r)) => done(ToolReply {
                 text: r.text.clone(),
                 scheduling: if r.silent { SILENT } else { job.scheduling }, // D7
+                failed: r.failed,
                 result: Some(r),
                 executed: true,
             }),

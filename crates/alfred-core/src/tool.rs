@@ -215,10 +215,7 @@ impl ToolCtx {
     }
     /// Refuses while the user has "Look only" on. Before every click, key and typed text.
     pub fn may_act(&self) -> Res<()> {
-        if self.core.config.flag("look_only") {
-            bail!("Look only is on in Settings, so I do not click or type anything.");
-        }
-        Ok(())
+        self.core.config.may_act()
     }
     /// Parks a destructive action behind the on-screen Yes/No. Return this unchanged.
     pub fn confirm(

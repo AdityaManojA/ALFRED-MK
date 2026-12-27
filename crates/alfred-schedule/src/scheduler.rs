@@ -232,6 +232,9 @@ impl TaskScheduler {
             if target.is_empty() || text.is_empty() {
                 return Ok(fail(&core, &task_id, "The scheduled macro has no target or no text."));
             }
+            if let Err(e) = core.config.may_act() {
+                return Ok(fail(&core, &task_id, &e.say));
+            }
             if !platform.focus_window(&target) {
                 let why = format!("I could not bring {target} to the front.");
                 return Ok(fail(&core, &task_id, &why));
