@@ -178,10 +178,26 @@ pub fn parse(msg: &Value) -> Vec<ServerEvent> {
     if let Some(away) = msg.get("goAway").filter(|v| !v.is_null()) {
         out.push(ServerEvent::GoAway { time_left_s: seconds(&away["timeLeft"]) });
     }
-    if let Some(total_tokens) = msg["usageMetadata"]["totalTokenCount"].as_u64().filter(|n| *n > 0) {
-        out.push(ServerEvent::Usage { total_tokens });
-    }
     out
+}
+
+/// The token counts of a usageMetadata, for the log. The live link and one-shot calls name the output differently.
+pub fn usage(meta: &Value) -> String {
+    let n = |key: &str| meta[key].as_u64().unwrap_or(0);
+    let audio = |key: &str| -> u64 {
+        let of = items(&meta[key]).iter().filter(|d| d["modality"] == "AUDIO");
+        of.filter_map(|d| d["tokenCount"].as_u64()).sum()
+    };
+    format!(
+        "prompt={} audio_in={} cached={} thoughts={} output={} audio_out={} total={}",
+        n("promptTokenCount"),
+        audio("promptTokensDetails"),
+        n("cachedContentTokenCount"),
+        n("thoughtsTokenCount"),
+        n("responseTokenCount") + n("candidatesTokenCount"),
+        audio("responseTokensDetails") + audio("candidatesTokensDetails"),
+        n("totalTokenCount"),
+    )
 }
 
 #[cfg(test)]
@@ -336,7 +352,6 @@ pub(crate) mod tests {
     #[test]
     fn parse_covers_every_event_in_order() {
         let msg = json!({
-            "usageMetadata": {"totalTokenCount": 1234},
             "goAway": {"timeLeft": "42s"},
             "toolCallCancellation": {"ids": ["c0"]},
             "toolCall": {"functionCalls": [
@@ -370,9 +385,20 @@ pub(crate) mod tests {
                 ServerEvent::GenerationDone,
                 ServerEvent::TurnDone,
                 ServerEvent::GoAway { time_left_s: 42.0 },
-                ServerEvent::Usage { total_tokens: 1234 },
             ]
         );
+    }
+
+    #[test]
+    fn usage_reads_both_forms() {
+        let live = json!({"promptTokenCount": 900, "cachedContentTokenCount": 100, "responseTokenCount": 40,
+            "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 850}, {"modality": "AUDIO", "tokenCount": 50}],
+            "responseTokensDetails": [{"modality": "AUDIO", "tokenCount": 40}], "totalTokenCount": 940});
+        let want = "prompt=900 audio_in=50 cached=100 thoughts=0 output=40 audio_out=40 total=940";
+        assert_eq!(usage(&live), want);
+        let rest = json!({"promptTokenCount": 9, "thoughtsTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 17});
+        let want = "prompt=9 audio_in=0 cached=0 thoughts=5 output=3 audio_out=0 total=17";
+        assert_eq!(usage(&rest), want);
     }
 
     #[test]

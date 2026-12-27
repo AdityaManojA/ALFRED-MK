@@ -204,7 +204,6 @@ impl Task {
                 log::info!("link.go_away left_s={time_left_s:.1}");
                 self.go_away_at = Some(now + (time_left_s - 1.0).max(0.0));
             }
-            ServerEvent::Usage { total_tokens } => log::debug!("link.usage tokens={total_tokens}"),
             ServerEvent::GenerationDone => {}
         }
     }

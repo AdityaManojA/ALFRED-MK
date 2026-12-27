@@ -140,6 +140,9 @@ where
             Ok(msg) => msg,
             Err(end) => return end,
         };
+        if let Some(meta) = msg.get("usageMetadata") {
+            log::info!("link.usage {}", wire::usage(meta));
+        }
         for event in wire::parse(&msg) {
             if events.send(Ok(event)).await.is_err() {
                 return closed(None, "Nobody is listening.", key);

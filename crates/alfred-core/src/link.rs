@@ -47,7 +47,6 @@ pub enum ServerEvent {
     TurnDone,
     Resumable(String),
     GoAway { time_left_s: f64 },
-    Usage { total_tokens: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
