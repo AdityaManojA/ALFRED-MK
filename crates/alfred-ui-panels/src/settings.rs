@@ -26,7 +26,7 @@ use crate::setup::KeyField;
 use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 18] = [
+const TOGGLES: [&str; 19] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -45,6 +45,7 @@ const TOGGLES: [&str; 18] = [
     "duck_while_listening",
     "sound_effects",
     "lite_mode",
+    "game_mode",
 ];
 /// The jobs a model can be picked for, and the models offered; empty is the usual one.
 const LIVE_MODELS: &[&str] =
@@ -66,13 +67,13 @@ const MODELS: [(&str, &str, &[&str]); 6] = [
     ("Web search", "model_search", ONE_SHOT_MODELS),
     ("Plan of a divided task", "model_plan", ONE_SHOT_MODELS),
 ];
-const TEXTS: [&str; 3] = ["assistant_name", "user_name", "distracting_sites"];
+const TEXTS: [&str; 4] = ["assistant_name", "user_name", "distracting_sites", "game_apps"];
 
 /// It shows only while the marks on the screen are on.
 const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
 
 /// Shown while the mouse rests on the control of a setting.
-const HELP: [(&str, &str); 36] = [
+const HELP: [(&str, &str); 38] = [
     ("assistant_name", "What he calls himself. The wake word stays Alfred."),
     ("user_name", "What Alfred calls you."),
     ("voice_name", "How Alfred sounds. A new voice starts a fresh conversation."),
@@ -118,6 +119,8 @@ const HELP: [(&str, &str); 36] = [
         "lite_mode",
         "The lightest model for every job, one helper at a time, shorter jobs, and nothing new is learned.",
     ),
+    ("game_mode", "While a game fills the screen, the orb and cards stay at the sides and take no clicks."),
+    ("game_apps", "Apps that count as a game although macOS does not know them as one."),
 ];
 fn help(key: &str) -> &'static str {
     HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
@@ -653,6 +656,8 @@ impl SettingsSheet {
         self.choice(ui, "Orb beside the pointer", "pointer_orb", &ORB.map(|(t, v)| (t.into(), v.into())));
         self.toggle(ui, "Capsule at the notch", "notch_capsule");
         self.toggle(ui, "Start at login", "start_at_login");
+        self.toggle(ui, "Keep clear of full screen games", "game_mode");
+        self.text(ui, "Also games", "game_apps", "for example Minecraft, Roblox");
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });
         }

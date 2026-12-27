@@ -127,6 +127,9 @@ impl Jobs {
         };
         self.rows.iter().map(row).min_by(f64::total_cmp)
     }
+    pub(crate) fn working(&self) -> bool {
+        self.rows.iter().any(|r| r.end.is_none())
+    }
     /// None while there is no job. On the other side when something there is pointed at.
     pub(crate) fn place(&self, screen: Rect, pointed: &[Rect]) -> Option<Rect> {
         let size = vec2(WIDE, self.head() + self.rows.iter().map(Row::tall).sum::<f32>());

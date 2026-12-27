@@ -148,6 +148,7 @@ fn each_toggle_round_trips() {
         ("Lower other sound while I talk", "duck_while_listening"),
         ("Quiet sound effects", "sound_effects"),
         ("Lite mode: cheaper and faster, less thorough", "lite_mode"),
+        ("Keep clear of full screen games", "game_mode"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();

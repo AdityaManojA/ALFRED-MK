@@ -950,7 +950,10 @@
       "app": "STRING",
       "nodes": "ARRAY",
       "edges": "ARRAY",
-      "node": "STRING"
+      "node": "STRING",
+      "shape": "STRING",
+      "points": "ARRAY",
+      "links": "ARRAY"
     },
     "required": [
       "action"
@@ -995,7 +998,7 @@
     },
     "behavior": null,
     "scheduling": null,
-    "description": "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is the export button', 'show me how' (one call per step), 'show me the conversion rate' (say the number it answers) and what is easier to see: a card, diagram, chart, timeline, checklist, web sources. Only asked what a figure is: read it with browser_task or screen_process. When several fit, ask which."
+    "description": "Points at things on the screen, or draws an answer there; it never clicks. For 'where is the export button', 'show me how' (one call per step), 'show me the conversion rate' (say the number it answers) and what is easier to see: a card, diagram, chart, timeline, checklist, sources, molecule, 3D model. Only asked a figure: read it with browser_task or screen_process. When several fit, ask which."
   },
   "shutdown_alfred": {
     "params": {

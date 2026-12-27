@@ -80,7 +80,7 @@ pub const BACKUP_MODELS: [(&str, &str); 4] = [
 pub const SECRET_WORDS: [&str; 4] = ["key", "secret", "token", "password"];
 
 /// Defaults: the Python DEFAULTS table plus `screen_marks`, `pointer_orb`, `notch_capsule`, `look_only`,
-/// `distracting_sites` and the shortcuts (a default beats the caller's fallback).
+/// `distracting_sites`, `game_mode`, `game_apps` and the shortcuts (a default beats the caller's fallback).
 pub fn defaults() -> Map<String, Value> {
     let table = json!({
         "assistant_name": "Alfred", "user_name": "", "voice_name": "Charon",
@@ -93,7 +93,7 @@ pub fn defaults() -> Map<String, Value> {
         "system_alerts": false, "wellbeing_remarks": false,
         "input_device": "", "output_device": "", "camera_index": 0,
         "ui_frosted": true, "debug_timestamps": false, "screen_marks": true, "pointer_orb": "medium",
-        "notch_capsule": true,
+        "notch_capsule": true, "game_mode": false, "game_apps": "Minecraft, Roblox, Dota 2, GeForce NOW",
         "suppress_other_media": true, "video_play_destination": "app",
         "city": "", "global_hotkey": "", "start_at_login": false,
         "look_only": false,

@@ -73,13 +73,13 @@ native-app driver are macOS only.
   A black capsule at the notch (under the menu bar where there is none) shows whether he listens,
   thinks, speaks or works. Point at it for the current job, Stop, the microphone and the window.
   Settings > "Capsule at the notch" turns it off.
+  Cards (diagrams, charts, timelines, checklists, sources, molecules and 3D shapes that turn) can be moved, resized, pinned and saved as a
+  picture to `~/Pictures/Alfred`.
 - **Tasks with several parts.** Give Alfred a task that has separate parts ("compare three laptops, pick
   one and write me a note about it"). He makes a plan of goals, hands the work of each goal to helpers,
   checks it, and only then goes on to the next goal. The panel shows the goal, its parts and Stop. At
   most two helpers work at once, and only one at a time uses the browser, an app or changes files.
   `alfred --delegate "..." --plan-only` prints a plan without doing anything.
-  Cards (diagrams, charts, timelines, checklists, sources) can be moved, resized, pinned and saved as a
-  picture to `~/Pictures/Alfred`.
 - **Shortcuts** (Settings > Keys; they work while another app is in front). *Draw on the screen
   and ask*, right Command + Down unless you change it and also in the menu bar menu: draw around something,
   then ask about it aloud or by typing. *Type beside the pointer*: a small box; a click elsewhere closes it and

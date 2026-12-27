@@ -329,3 +329,18 @@ fn the_parts_of_a_divided_job_are_in_the_drop_down_above_the_keys() {
     let shown = words(&mut c, 7.0);
     assert!(shown.contains("Find the invoice|2 of 4: Compare them|Find prices|Read reviews|Stop"), "{shown}");
 }
+
+#[test]
+fn in_a_game_it_stays_shut_in_the_corner() {
+    let mut c = capsule(&[state(State::Idle)]);
+    c.game = true;
+    c.event(&Event::Toast { text: "a long line ".repeat(9), level: Level::Info }, 1.0);
+    c.hover(true, ON, 1.0);
+    for on in [notched(), plain()] {
+        let (body, _) = c.step(3.0, &on, &measure);
+        assert!(!c.open && on.frame.contains_rect(body), "{body:?}");
+        assert!(body.max.x < on.frame.min.x + 0.3 * on.frame.width() && body.height() == 26.0);
+    }
+    c.game = false;
+    assert_eq!(c.step(3.1, &notched(), &measure).0.center().x, 640.0);
+}

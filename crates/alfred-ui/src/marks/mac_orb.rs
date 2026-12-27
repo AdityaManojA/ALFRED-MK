@@ -6,6 +6,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 
 use super::draw::Prim;
+use super::game::park;
 use super::mac::{Canvas, Glass, Glazing, canvas, glazing, text_width, unflip};
 use super::orb::Look;
 
@@ -57,6 +58,7 @@ impl Glass {
     ) -> Option<f64> {
         self.orb.still = self.scene.still;
         self.orb.avoid = super::ask::box_place();
+        let pointer = self.game.map_or(pointer, park);
         let next = self.orb.step(now, pointer, &self.screens, allowed && self.on);
         if !self.orb.is_up(now) {
             close(&mut self.orb_panel);
@@ -66,7 +68,7 @@ impl Glass {
             levels: self.levels.make_contiguous(),
             voice: self.core.meter.out(),
             hint: &self.hint,
-            away: self.scene.cursor_at(now).is_some(),
+            away: self.scene.travels(),
             measure: &text_width,
         };
         let (picture, rect) = self.orb.paint(now, &look);
@@ -90,7 +92,7 @@ impl Glass {
             return next.filter(|_| self.on && !self.asking);
         };
         let picture = self.jobs.paint(now, at, &text_width);
-        let clicks = !self.scene.lets_through(now);
+        let clicks = self.scene.takes_clicks(now);
         show(&mut self.jobs_panel, (at, at), picture, (true, clicks), self.photographed, mtm);
         // It takes clicks again as soon as ALFRED's own one went through.
         let shut = self.scene.lets_through(now).then_some(0.05);

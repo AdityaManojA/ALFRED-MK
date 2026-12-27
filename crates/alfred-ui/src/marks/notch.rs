@@ -23,6 +23,8 @@ const TWICE_S: f64 = 0.3;
 const SIZE: f32 = 12.0;
 /// The line and the drop-down.
 const WIDEST: f32 = 420.0;
+/// Its line during a game.
+const ASIDE: f32 = 300.0;
 const LINE_H: f32 = 26.0;
 const OPEN: Vec2 = vec2(318.0, 116.0);
 /// One part of a divided job in it.
@@ -128,6 +130,8 @@ pub(crate) struct Capsule {
     offline: Option<String>,
     /// Reduce Motion.
     pub(crate) still: bool,
+    /// A game fills a display: it goes to the corner, stays shut and takes no clicks.
+    pub(crate) game: bool,
     pub(crate) open: bool,
     /// The pointer is on it (or not), since when.
     over: (bool, f64),
@@ -152,6 +156,7 @@ impl Capsule {
             cut: false,
             offline: None,
             still: false,
+            game: false,
             open: false,
             over: (false, f64::NEG_INFINITY),
             pressed: None,
@@ -304,12 +309,23 @@ impl Capsule {
     fn wants_open(&self) -> Vec2 {
         OPEN + vec2(0.0, self.parts().len() as f32 * PART)
     }
+    fn most(&self) -> f32 {
+        if self.game { ASIDE } else { WIDEST }
+    }
+    /// Its place on this display.
+    fn at(&self, on: &Display, size: Vec2) -> Rect {
+        if self.game {
+            Rect::from_min_size(on.frame.min + vec2(12.0, 3.0), size.round())
+        } else {
+            place(on, size)
+        }
+    }
     fn wants(&self, hangs: bool, measure: Measure) -> Vec2 {
         if self.open {
             return self.wants_open();
         }
         if let Some((text, _)) = &self.line {
-            return vec2((measure(text, SIZE, false) + 3.0 * PAD).min(WIDEST), LINE_H);
+            return vec2((measure(text, SIZE, false) + 3.0 * PAD).min(self.most()), LINE_H);
         }
         match self.sign() {
             Sign::Dot(_) | Sign::Dash => vec2(42.0, if hangs { 9.0 } else { 12.0 }),
@@ -326,7 +342,8 @@ impl Capsule {
             (true, false) => self.open = now < since + LEAVE_S,
             _ => {}
         }
-        let to = place(on, self.wants(on.notch.is_some(), measure)).size();
+        self.open &= !self.game;
+        let to = self.at(on, self.wants(on.notch.is_some() && !self.game, measure)).size();
         let dt = (now - self.looked).clamp(0.001, 0.05);
         self.looked = now;
         let way = to - self.size;
@@ -348,7 +365,7 @@ impl Capsule {
             Some(self.through),
         ];
         let due = due.into_iter().flatten().filter(|t| t.is_finite() && *t > now).map(|t| t - now);
-        (place(on, self.size), due.chain(sign).min_by(f64::total_cmp))
+        (self.at(on, self.size), due.chain(sign).min_by(f64::total_cmp))
     }
 
     /// The job that Stop is for; None: it is for the reply.
@@ -460,7 +477,7 @@ impl Capsule {
                 ink.text(at, word.into(), SIZE, if on { theme::TEXT } else { theme::MUTED }, false);
             }
         } else if let Some((text, _)) = &self.line {
-            let wide = (measure(text, SIZE, false) + 3.0 * PAD).min(WIDEST);
+            let wide = (measure(text, SIZE, false) + 3.0 * PAD).min(self.most());
             let left = mid - wide / 2.0;
             let sign = if self.sign() == Sign::Meter { Sign::Dot(theme::WHITE) } else { self.sign() };
             self.draw(&mut ink, sign, pos2(left + 15.0, top + LINE_H / 2.0), now, levels);

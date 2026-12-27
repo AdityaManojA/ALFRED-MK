@@ -64,11 +64,14 @@ fn amount(text: &str) -> Option<f64> {
     bare.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
-/// What the card shows, and the ids of a diagram's nodes.
+/// What the card shows, and the ids of a diagram's nodes or the name of a molecule that is built in.
 pub(crate) fn body(action: &str, args: &Args) -> Res<(Body, Vec<String>)> {
     if action == "diagram" {
         let (nodes, edges, ids) = diagram(args)?;
         return Ok((Body::Flow { nodes, edges }, ids));
+    }
+    if matches!(action, "molecule" | "model") {
+        return crate::models::body(action, args);
     }
     let lines = args.list("lines");
     if lines.len() > MAX_LINES {
@@ -210,6 +213,15 @@ pub(crate) fn put(
         let _sub = ctx.core.bus.subscribe(&[EventKind::Marks], Arc::new(ended));
         let nodes = ids.into_iter().zip(nodes.iter().map(|n| n.text.clone())).collect();
         drawn.up.lock().push(Diagram { card: card.clone(), nodes, gone, _sub });
+    } else if let Body::Model { names, .. } = &body {
+        said = "It is on the screen; the user can turn it by dragging it.".into();
+        if !names.is_empty() {
+            said += " It is a sketch: the angles are not exact.";
+        }
+        if let Some(name) = ids.first() {
+            // One formula can stand for several.
+            said += &format!(" This is {name}; for any other substance send its atoms and bonds.");
+        }
     }
     let mark = match body {
         Body::Points(lines) => Mark::Card { title, lines, beside },

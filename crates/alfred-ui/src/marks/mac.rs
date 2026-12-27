@@ -8,9 +8,9 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use alfred_core::bus::{Event, EventKind, Role, Subscription};
+use alfred_core::bus::{Event, EventKind, State, Subscription};
 use alfred_core::keys::shown;
-use alfred_core::marks::{Area, Mark, MarkOp};
+use alfred_core::marks::MarkOp;
 use alfred_core::{Core, Res};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -36,7 +36,10 @@ use super::cards::Button;
 use super::draw::{CELL, Prim};
 use super::jobs::Jobs;
 use super::mac_cards::{CardPanel, pictures};
-use super::mac_demo::demo_cards;
+use super::mac_demo::{demo_cards, play};
+use super::mac_game;
+use super::mac_model_demo::demo_models;
+use super::mac_motion_demo::demo_motion;
 use super::mac_notch::keep_out;
 use super::mac_orb::Small;
 use super::mac_orb_demo::demo_orb;
@@ -101,6 +104,10 @@ impl Host {
             asking: false,
             level_at: 0.0,
             stand_in: None,
+            game: None,
+            pretend: None,
+            game_near: false,
+            game_at: f64::NEG_INFINITY,
         };
         glass.settings();
         GLASS.set(Some(glass));
@@ -134,6 +141,7 @@ fn moved() {
     with(|glass, mtm| {
         glass.tick(mtm); // what was sent before the change
         glass.scene.moved(glass.core.clock.mono());
+        glass.game_at = f64::NEG_INFINITY;
         glass.tick(mtm);
     });
 }
@@ -174,9 +182,17 @@ pub(super) struct Glass {
     level_at: f64,
     /// The demo's own pointer: it must not move the user's.
     pub(super) stand_in: Option<Pos2>,
+    /// The display that a game fills.
+    pub(super) game: Option<Rect>,
+    /// The demo's own game.
+    pub(super) pretend: Option<Rect>,
+    /// A game is in front, whether it fills a display or not; and when it looked for one.
+    pub(super) game_near: bool,
+    pub(super) game_at: f64,
 }
 impl Drop for Glass {
     fn drop(&mut self) {
+        mac_game::turn(false);
         self.close_small();
         self.clear();
     }
@@ -221,6 +237,7 @@ impl Glass {
                 Event::ConfirmClosed { .. } => self.asking = false,
                 Event::ConfigChanged { keys } => {
                     self.settings();
+                    self.game_at = f64::NEG_INFINITY;
                     if on && keys.iter().any(|k| k == "pointer_orb") {
                         self.orb.preview(now);
                     }
@@ -252,7 +269,10 @@ impl Glass {
         }
         if self.screens != screens {
             self.settings(); // the capsule may be elsewhere now
+            self.game_at = f64::NEG_INFINITY;
         }
+        let game = self.sync_game(now, mtm);
+        self.scene.busy = self.orb.state == State::Thinking || self.jobs.working();
         self.scene.arrange(now, pointer, &text_width);
         let next = self.scene.next(now);
         if self.screens != screens {
@@ -262,7 +282,7 @@ impl Glass {
         let orb = self.sync_orb(now, pointer, !active, mtm);
         let jobs = self.sync_jobs(now, mtm);
         self.sync_marks(now, pointer, mtm);
-        if let Some(wait) = next.into_iter().chain(orb).chain(jobs).min_by(f64::total_cmp) {
+        if let Some(wait) = next.into_iter().chain(orb).chain(jobs).chain(game).min_by(f64::total_cmp) {
             let block = RcBlock::new(|_| tick());
             // SAFETY: the block takes the timer and captures nothing.
             unsafe {
@@ -640,6 +660,16 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
         check("ALFRED never became the app in front", !ACTIVE.get());
         return Ok(said);
     }
+    if std::env::var_os("ALFRED_DEMO").is_some_and(|v| v == "motion") {
+        demo_motion(core, &app, &under, &mut check); // 15 s
+        check("ALFRED never became the app in front", !ACTIVE.get());
+        return Ok(said);
+    }
+    if std::env::var_os("ALFRED_DEMO").is_some_and(|v| v == "models") {
+        demo_models(core, &app, &mut check); // 8 s
+        check("ALFRED never became the app in front", !ACTIVE.get());
+        return Ok(said);
+    }
     let actor = core.clone();
     core.workers.spawn("overlay-demo", Box::new(move || play(&actor, screen)));
     pump(&app, 1.5);
@@ -671,65 +701,16 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     );
     demo_cards(core, &app, &under, &mut check);
     demo_orb(core, &app, &under, &mut check);
+    demo_motion(core, &app, &under, &mut check);
+    demo_models(core, &app, &mut check);
     check("ALFRED never became the app in front", !ACTIVE.get());
     Ok(said)
 }
 
-/// (seconds to wait first, id, mark, seconds to show)
-fn play(core: &Core, screen: Rect) {
-    let c = screen.center();
-    let area = |x: f32, y: f32, w: f32, h: f32| Area { x: c.x + x, y: c.y + y, w, h };
-    let put = |wait: f64, id: &str, mark: Mark, secs: f32| {
-        core.clock.wait(wait, &Default::default());
-        core.bus.publish(Event::Marks { op: MarkOp::Put { id: id.into(), mark, secs } });
-    };
-    let text = String::from;
-    let button = area(-420.0, -250.0, 96.0, 30.0);
-    put(0.0, "demo/ring", Mark::Ring { at: button, tag: text("Format") }, 4.0);
-    put(0.5, "demo/caption", Mark::Caption { text: text("First, open the Format menu.") }, 5.5);
-    let sentence = "How do I turn this into a table?";
-    let ends: Vec<usize> = sentence.match_indices(' ').map(|(i, _)| i).chain([sentence.len()]).collect();
-    for (i, end) in ends.iter().enumerate() {
-        let is_final = i + 1 == ends.len();
-        let heard = Event::Transcript { role: Role::User, text: sentence[..*end].into(), is_final };
-        core.bus.publish(heard);
-        for _ in 0..8 {
-            let t = core.clock.mono() as f32;
-            core.meter.set_mic(0.5 + 0.3 * (t * 9.0).sin() + 0.2 * (t * 23.0).sin());
-            core.clock.wait(0.033, &Default::default());
-        }
-    }
-    core.meter.set_mic(0.0);
-    // 2.6 s so far.
-    put(0.0, "demo/hover", Mark::Hover { at: area(-180.0, -250.0, 120.0, 30.0), tag: text("Table") }, 3.4);
-    put(0.6, "demo/frame", Mark::Frame { at: area(60.0, -260.0, 240.0, 120.0), tag: text("Preview") }, 2.8);
-    put(0.1, "demo/under", Mark::Underline { at: area(-420.0, -130.0, 230.0, 20.0) }, 2.7);
-    put(0.1, "demo/high", Mark::Highlight { at: area(-420.0, -70.0, 330.0, 24.0) }, 2.6);
-    for n in 1..=3u8 {
-        let at = area(-420.0 + 130.0 * f32::from(n - 1), 10.0, 90.0, 30.0);
-        put(0.1, &format!("demo/number{n}"), Mark::Number { at, n }, 2.2);
-    }
-    let arrow = Mark::Arrow { at: area(60.0, -90.0, 90.0, 30.0) };
-    put(0.1, "demo/arrow", arrow, 2.1);
-    let word = area(-420.0, -100.0, 300.0, 60.0);
-    put(3.0, "demo/spot", Mark::Spotlight { at: word }, 4.6);
-    let lines = [
-        "A pivot table groups rows that share a value.",
-        "Drag a column to Rows, another to Values.",
-        "Nothing in your sheet changes.",
-    ];
-    let card = Mark::Card {
-        title: text("What a pivot table does"),
-        lines: lines.map(text).to_vec(),
-        beside: Some(word),
-    };
-    put(0.6, "demo/card", card, 30.0);
-    core.clock.wait(3.9, &Default::default());
-    core.bus.publish(Event::Marks { op: MarkOp::Clear { group: "demo/".into() } });
-}
-
 #[cfg(test)]
 mod tests {
+    use alfred_core::bus::EventKind;
+    use alfred_core::marks::Mark;
     use alfred_core::testkit::TestBed;
 
     use super::super::mac_cards::{bitmap, png};

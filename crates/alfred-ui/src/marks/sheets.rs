@@ -6,6 +6,7 @@ use egui::{Color32, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, Cell, LIT, Prim};
 use super::flow;
+use super::model;
 use super::scene::{Ink, LINE, wrap};
 
 /// Width of one line: text, size, bold.
@@ -24,6 +25,8 @@ pub(crate) struct Sheet {
     /// Of a diagram: its nodes.
     pub(crate) boxes: Vec<Rect>,
     pub(crate) hits: Vec<(Rect, Hit)>,
+    /// Of a diagram: its arrows from the start to the tip; None where a label covers one.
+    pub(crate) ways: Vec<Vec<Option<Cell>>>,
 }
 
 pub(crate) fn name(body: &Body) -> &'static str {
@@ -34,6 +37,13 @@ pub(crate) fn name(body: &Body) -> &'static str {
         Body::Chart { .. } => "chart",
         Body::Timeline(_) => "timeline",
         Body::Checklist(_) => "checklist",
+        Body::Model { names, .. } => {
+            if names.is_empty() {
+                "3D model"
+            } else {
+                "molecule"
+            }
+        }
     }
 }
 /// The width a card asks for before anyone resized it.
@@ -41,13 +51,14 @@ pub(crate) fn width(body: &Body) -> f32 {
     match body {
         Body::Flow { .. } => 760.0,
         Body::Chart { .. } => 420.0,
+        Body::Model { .. } => 380.0,
         _ => 350.0,
     }
 }
 /// `grown`: the user made the card larger, so what can grow fills `room`. `lit`: highlighted nodes.
 pub(crate) fn sheet(body: &Body, room: Vec2, grown: bool, lit: &[usize], measure: Measure) -> Sheet {
     let mut pen = Pen { ink: Ink { out: vec![], left: 1.0 }, y: 0.0, right: 0.0, measure };
-    let (mut boxes, mut hits) = (vec![], vec![]);
+    let (mut boxes, mut hits, mut ways) = (vec![], vec![], vec![]);
     match body {
         Body::Points(lines) => {
             for line in lines {
@@ -102,9 +113,12 @@ pub(crate) fn sheet(body: &Body, room: Vec2, grown: bool, lit: &[usize], measure
         Body::Chart { line: true, points } => {
             pen.curve(points, vec2(room.x, if grown { room.y.max(120.0) } else { 189.0 }));
         }
-        Body::Flow { nodes, edges } => boxes = pen.flow(nodes, edges, room, grown, lit),
+        Body::Model { points, names, lines } => {
+            return model::sheet(points, names, lines, room, model::START, measure);
+        }
+        Body::Flow { nodes, edges } => (boxes, ways) = pen.flow(nodes, edges, room, grown, lit),
     }
-    Sheet { size: vec2(pen.right, pen.y), prims: pen.ink.out, boxes, hits }
+    Sheet { size: vec2(pen.right, pen.y), prims: pen.ink.out, boxes, hits, ways }
 }
 
 /// 1,234 and 0.5 and 12.25: as many decimals as it needs, at most two.
@@ -233,7 +247,15 @@ impl Pen<'_> {
         (self.right, self.y) = (size.x, size.y);
     }
 
-    fn flow(&mut self, nodes: &[Node], edges: &[Edge], room: Vec2, grown: bool, lit: &[usize]) -> Vec<Rect> {
+    /// The boxes, and the ways of the arrows.
+    fn flow(
+        &mut self,
+        nodes: &[Node],
+        edges: &[Edge],
+        room: Vec2,
+        grown: bool,
+        lit: &[usize],
+    ) -> (Vec<Rect>, Vec<Vec<Option<Cell>>>) {
         // The largest letters with which it fits; with the smallest one scrolls.
         let sizes: &[f32] = if grown { &[18.0, 16.0, 14.0, 12.0, 11.0, 10.0] } else { &[12.0, 11.0, 10.0] };
         let fits = |f: &flow::Flow| f.size.x <= room.x && (!grown || f.size.y <= room.y);
@@ -270,11 +292,15 @@ impl Pen<'_> {
                 self.ink.text(at, line.clone(), size, colour, false);
             }
         }
+        let labels: Vec<Rect> = flow.lines.iter().filter_map(|l| l.label).collect();
+        let free = |k: &Cell| !labels.iter().any(|r| r.expand(CELL).contains(draw::centre(*k)));
+        let mut ways = vec![];
         for line in &flow.lines {
             let corners: Vec<Cell> = line.points.iter().map(|p| draw::cell(*p)).collect();
             let mut way: Vec<Cell> = corners.windows(2).flat_map(|w| draw::line(w[0], w[1])).collect();
             let tip = corners.last().copied().unwrap_or_default();
             way.retain(|k| *k != tip);
+            ways.push(way.iter().map(|k| Some(*k).filter(free)).collect());
             self.cells(way, theme::TEXT_MED);
             let head = (1..=3).flat_map(|i| (1 - i..i).map(move |x| (tip.0 + x, tip.1 - i))).collect();
             self.solid(head, theme::WHITE);
@@ -288,7 +314,7 @@ impl Pen<'_> {
             }
         }
         (self.right, self.y) = (flow.size.x, flow.size.y);
-        flow.boxes
+        (flow.boxes, ways)
     }
     fn arrange(&self, nodes: &[Node], edges: &[Edge], size: f32) -> (Vec<Vec<String>>, flow::Flow) {
         let wide = |t: &str| (self.measure)(t, size, false);
@@ -326,8 +352,9 @@ pub(crate) fn around(boxes: &[Rect], which: &[usize]) -> Option<Rect> {
 /// As much of the picture as is there after `share` of its letters are typed.
 pub(crate) fn typed(prims: Vec<Prim>, share: f32) -> Vec<Prim> {
     let count = |p: &Prim| if let Prim::Text { text, .. } = p { text.chars().count() } else { 0 };
-    let mut budget = (prims.iter().map(count).sum::<usize>() as f32 * share).ceil() as usize;
-    if share >= 1.0 {
+    let all = prims.iter().map(count).sum::<usize>();
+    let mut budget = (all as f32 * share).ceil() as usize;
+    if share >= 1.0 || all == 0 {
         return prims;
     }
     let mut out = vec![];

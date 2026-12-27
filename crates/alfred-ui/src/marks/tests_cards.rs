@@ -77,8 +77,8 @@ fn cards_lie_side_by_side_and_the_oldest_goes_when_there_are_too_many() {
 fn a_card_types_itself_and_its_x_closes_it() {
     let mut s = scene();
     add(&mut s, "card/a", Body::Points(vec!["word ".repeat(30)]), 0.0);
-    assert!(shown(&s, "card/a", 0.3).starts_with("answer|"));
-    assert!(!shown(&s, "card/a", 0.3).contains("word word word word"));
+    assert!(shown(&s, "card/a", 0.65).starts_with("answer|")); // the crosshair opened it before that
+    assert!(!shown(&s, "card/a", 0.65).contains("word word word word"));
     assert!(shown(&s, "card/a", 5.0).contains("-|word word word word"));
     assert_eq!(press(&mut s, "card/a", Button::Close, 5.0), None);
     assert!(s.button("card/a", Button::Close, 5.0, &measure).is_none() && s.next(5.3).is_none());
@@ -313,7 +313,7 @@ fn a_card_makes_room_for_what_is_pointed_at() {
     assert!(!now.intersects(button) && !now.intersects(b) && SCREEN.contains_rect(now), "{now:?}");
     assert_eq!((now.size(), place(&s, "card/b", 1.0)), (a.size(), b), "the other one stays");
     add(&mut s, "card/c", short(), 2.0);
-    assert!(!place(&s, "card/c", 2.0).intersects(button), "nor does a new one hide it");
+    assert!(!place(&s, "card/c", 2.7).intersects(button), "nor does a new one hide it");
 
     press(&mut s, "card/a", Button::Full, 3.0);
     s.apply(ring(button), 3.0, Pos2::ZERO);
@@ -361,4 +361,44 @@ fn no_card_lies_under_the_capsule() {
         add(&mut s, &format!("card/{i}"), short(), 2.0);
         assert!(!place(&s, &format!("card/{i}"), 3.0).intersects(capsule), "{i}");
     }
+}
+
+#[test]
+fn a_model_turns_for_a_while_and_follows_the_mouse() {
+    let cube = || {
+        let points = vec![[-0.7, 0.0, 0.0], [0.7, 0.0, 0.0], [0.0, 0.7, 0.7]];
+        Body::Model { points, names: vec![], lines: vec![(0, 1, 1), (1, 2, 1), (2, 0, 1)] }
+    };
+    let mut s = scene();
+    add(&mut s, "card/a", cube(), 0.0);
+    let look = |s: &Scene, now| s.frames(now, &measure).remove(0).prims;
+    assert!(look(&s, 5.0) != look(&s, 6.0) && s.next(5.0).unwrap() < 0.05);
+    s.hide("card/a", true);
+    assert!(s.next(5.0).unwrap() > 5.0, "nobody can see it");
+    s.hide("card/a", false);
+    assert!(s.next(5.0).unwrap() < 0.05);
+    assert!(look(&s, 40.0) == look(&s, 50.0) && s.next(40.0).unwrap() > 5.0, "it rests");
+
+    let was = place(&s, "card/a", 6.0);
+    let at = was.center() + vec2(0.0, 20.0);
+    s.press("card/a", at, 6.0, &measure);
+    let before = look(&s, 6.0);
+    s.drag(at + vec2(60.0, 0.0), 6.0);
+    s.release();
+    assert!(look(&s, 6.0) != before && look(&s, 6.0) == look(&s, 9.0) && s.next(6.0).unwrap() > 5.0);
+    assert_eq!(place(&s, "card/a", 6.0), was, "the card itself stays");
+    // By its bar and its corner it is moved and resized like the others; the model fills it.
+    s.press("card/a", was.min + vec2(20.0, 9.0), 7.0, &measure);
+    s.drag(was.min + vec2(-40.0, 39.0), 7.0);
+    s.release();
+    let moved = place(&s, "card/a", 7.0);
+    assert_eq!(moved, was.translate(vec2(-60.0, 30.0)));
+    s.press("card/a", moved.max - vec2(3.0, 3.0), 7.0, &measure);
+    s.drag(moved.max - vec2(3.0, 93.0), 7.0);
+    s.release();
+    assert_eq!(place(&s, "card/a", 7.0).height(), moved.height() - 90.0);
+
+    s.still = true;
+    add(&mut s, "card/a", cube(), 100.0);
+    assert!(look(&s, 100.0) == look(&s, 110.0) && s.next(100.0).unwrap() > 5.0, "Reduce motion");
 }

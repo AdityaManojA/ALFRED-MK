@@ -8,6 +8,7 @@ mod code;
 mod delegate;
 mod given;
 mod meaning;
+mod models;
 mod show;
 mod skills;
 

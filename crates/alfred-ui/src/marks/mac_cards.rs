@@ -10,13 +10,16 @@ use alfred_core::{AlfredError, Res};
 use dispatch2::DispatchQueue;
 use egui::{Pos2, Rect, pos2, vec2};
 use objc2::rc::Retained;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSEvent, NSGraphicsContext,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowDidChangeOcclusionStateNotification,
+    NSWindowOcclusionState, NSWorkspace,
 };
 use objc2_core_graphics::CGContext;
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSString, NSURL};
+use objc2_foundation::{
+    NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSString, NSURL,
+};
 
 use super::cards::Act;
 use super::draw::Prim;
@@ -32,7 +35,7 @@ impl Glass {
     /// One panel for each card that is up, where it is now.
     pub(super) fn sync_cards(&mut self, now: f64, mtm: MainThreadMarker) {
         let frames = self.scene.frames(now, &text_width);
-        let through = self.scene.lets_through(now);
+        let through = !self.scene.takes_clicks(now);
         self.cards.extract_if(.., |c| !frames.iter().any(|f| f.id == c.id)).for_each(|c| c.panel.close());
         for f in frames {
             let card = match self.cards.iter().position(|c| c.id == f.id) {
@@ -42,6 +45,15 @@ impl Glass {
                     panel.setIgnoresMouseEvents(through);
                     let view = card_view(mtm, &f.id, f.rect);
                     panel.setContentView(Some(&view));
+                    // SAFETY: the view has that method, and the centre forgets a view that is gone.
+                    unsafe {
+                        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                            &view,
+                            sel!(seen:),
+                            Some(NSWindowDidChangeOcclusionStateNotification),
+                            Some(&panel),
+                        );
+                    }
                     panel.orderFrontRegardless();
                     self.cards.push(CardPanel { id: f.id, panel, view });
                     &self.cards[self.cards.len() - 1]
@@ -196,6 +208,14 @@ define_class!(
         fn dragged(&self, _event: &NSEvent) {
             let at = pointer(&crate::mac::screens());
             with(|g, _| g.scene.drag(at, g.core.clock.mono()));
+            later();
+        }
+        /// The panel was covered, or can be seen again: what turns on it stops and goes on.
+        #[unsafe(method(seen:))]
+        fn seen(&self, _note: &NSNotification) {
+            let Some(window) = self.window() else { return };
+            let hidden = !window.occlusionState().contains(NSWindowOcclusionState::Visible);
+            with(|g, _| g.scene.hide(&self.ivars().0, hidden));
             later();
         }
         #[unsafe(method(mouseUp:))]
