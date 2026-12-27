@@ -144,6 +144,15 @@ impl<'a> Tree<'a> {
         Err(Halt::NotMet("I could not divide this into clear parts. Ask me for one part at a time.".into()))
     }
 
+    /// A plan with research in it does not begin while no search can work and no page is known.
+    fn can_search(&self, plan: &[Parent]) -> Result<(), Halt> {
+        let research = plan.iter().flat_map(|p| &p.children).any(|c| c.kind == plan::Kind::Research);
+        match self.ctx.services.search.get().and_then(|s| s.down()) {
+            Some(why) if research && !self.links.lock().any() => Err(Halt::Stuck(why)),
+            _ => Ok(()),
+        }
+    }
+
     /// Runs the children of one parent; `ends`: how each ended, in their order, also of a run that halts.
     fn children(&self, parent: &Parent, met: &[Met], ends: &mut Vec<End>) -> Result<(), Halt> {
         let all = &parent.children;
@@ -257,7 +266,8 @@ Be strict: met only when these results show it. What is missing, empty, NOT DONE
             parent.done_when,
             fenced(&found)
         );
-        let answer = self.aside(move |ctx, llm| next_step(ctx, llm, &prompt, "met", 0))?.flatten();
+        let answer =
+            self.aside(move |ctx, llm| next_step(ctx, llm, &Ask::light_steps(prompt), "met", 0))?.flatten();
         let answer = answer.ok_or_else(|| self.trouble("I could not check the result."))?;
         let why = text_of(&answer, "why", "");
         let met = answer["met"] == true || answer["met"] == "true";
@@ -315,7 +325,14 @@ fn report(plan: &[Parent], met: &[Met], part: &[String], halt: Option<Halt>) -> 
         })
         .collect();
     let found = found.join("\n");
-    let Some(halt) = halt else { return Ok(format!("All {} parts are done.\n{found}", plan.len())) };
+    let Some(halt) = halt else {
+        let all = if plan.len() == 1 {
+            "It is done.".into()
+        } else {
+            format!("All {} parts are done.", plan.len())
+        };
+        return Ok(format!("{all}\n{found}"));
+    };
     let Some(open) = plan.get(met.len()) else {
         return match halt {
             Halt::Stopped => Ok("Stopped before the plan was ready. Nothing was done.".into()),
@@ -367,7 +384,7 @@ fn divided(ctx: &ToolCtx, goal: &str, job: &Working) -> Res<String> {
         Ok(plan) => plan,
         Err(halt) => return report(&[], &met, &open, Some(halt)),
     };
-    let halt = tree.run(&plan, &mut met, &mut open).err();
+    let halt = tree.can_search(&plan).and_then(|()| tree.run(&plan, &mut met, &mut open)).err();
     report(&plan, &met, &open, halt)
 }
 

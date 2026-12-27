@@ -2,7 +2,7 @@
 use alfred_core::Value;
 use alfred_core::tool::plain;
 
-const PARENTS: std::ops::RangeInclusive<usize> = 2..=6;
+const PARENTS: std::ops::RangeInclusive<usize> = 1..=6;
 const CHILDREN: std::ops::RangeInclusive<usize> = 1..=4;
 /// The most characters of a goal or a check.
 const LONG: usize = 400;
@@ -119,8 +119,8 @@ pub(crate) fn prompt(goal: &str, today: &str, look_only: bool) -> String {
 The task, in the user's words: {goal}
 Today is {today}.
 
-parents: 2 to 6 goals. They are worked on strictly in this order, and one begins only when the one before
-it is met. The last one gives the user what they asked for.
+parents: 1 to 6 goals; one is enough when no child needs the result of another. They are worked on strictly in
+this order, and one begins only when the one before it is met. The last one gives the user what they asked for.
 children: 1 to 4 tasks that together meet the goal of their parent. The children of one parent may run at the
 same time and do not see each other's results; every child sees the results of all earlier parents. So
 whatever needs a result goes into a later parent.
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(with(&|_| {}), Ok(2));
         let worker = "/parents/1/children/0/worker";
         let cases: [(&dyn Fn(&mut Value), &str); 6] = [
-            (&|p| p["parents"] = json!("no"), "parents has 0 entries, not 2 to 6"),
+            (&|p| p["parents"] = json!("no"), "parents has 0 entries, not 1 to 6"),
             (&|p| p["parents"][0]["goal"] = json!(" "), "parent 1 has no goal"),
             (
                 &|p| p["parents"][0]["children"] = json!([1, 2, 3, 4, 5]),

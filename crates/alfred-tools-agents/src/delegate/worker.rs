@@ -9,7 +9,7 @@ use alfred_core::bus::{Event, EventKind, Outcome};
 use alfred_core::job::JobEnd;
 use alfred_core::marks::Pointing;
 use alfred_core::services::{Ask, Llm};
-use alfred_core::text::head;
+use alfred_core::text::{head, squeeze};
 use alfred_core::tool::Cancel;
 use alfred_core::{AlfredError, Args, ErrorKind, Res, ToolCtx, Value, bail, json};
 use parking_lot::Mutex;
@@ -22,6 +22,8 @@ use crate::given::{Given, next_step};
 
 const STEPS: usize = 8;
 const LITE_STEPS: usize = 5;
+/// Searches of one research child: each may cost a grounded search.
+const SEARCHES: usize = 3;
 /// So many times "done" without proof is sent back, as in a browser job.
 const DOUBTS: usize = 2;
 /// Characters of one result that a sub-agent sees.
@@ -85,6 +87,9 @@ impl Llm for Counted {
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
         self.ask(|llm| llm.search(query, timeout_s))
     }
+    fn search_closed(&self) -> bool {
+        self.llm.search_closed()
+    }
     fn trouble(&self) -> Option<String> {
         self.trouble.lock().clone()
     }
@@ -117,6 +122,10 @@ pub(super) struct Links {
 impl Links {
     pub fn new(goal: &str) -> Self {
         Self { seen: addresses(goal).collect(), wrote: false }
+    }
+    /// There is a page to read. A word at the end of a sentence is in `seen` too, without a dot.
+    pub fn any(&self) -> bool {
+        self.seen.iter().any(|a| a.contains('.'))
     }
     /// `asked`: what the model gave the tool, which may only repeat it.
     fn learn(&mut self, text: &str, asked: &str) {
@@ -158,8 +167,10 @@ pub(super) fn run(ctx: &ToolCtx, llm: &Arc<Counted>, task: &Task) -> End {
     let own = ToolCtx { services: Arc::new(ctx.services.with_llm(llm.clone())), ..ctx.clone() };
     let end = match task.child.kind {
         Kind::Browser | Kind::App => drive(&own, task),
-        _ => Helper { ctx: &own, outer: ctx, llm, task, read: String::new(), done: vec![], changed: false }
-            .run(),
+        _ => {
+            let (read, done, missed) = Default::default();
+            Helper { ctx: &own, outer: ctx, llm, task, read, done, changed: false, searches: 0, missed }.run()
+        }
     };
     match (end, llm.trouble()) {
         (End::Failed(..), Some(why)) => End::Stuck(why), // the quota
@@ -254,6 +265,8 @@ fn after_yes(
 const RESEARCH_STEPS: &str = r#"{"do":"search","query":"...","mode":"search"}   search the web; mode: search, research (thorough), price,
                                compare, or news (headlines, without pages to read)
 {"do":"read","url":"..."}      read a public page whose address is in the goal or in a result"#;
+const FREE_ONLY: &str = "\nOnly free search works now: an encyclopedia and headlines. Search with a few plain \
+                         names or keywords, then read the best page instead of rewording the search.";
 const FILE_TOOLS: [&str; 5] =
     ["file_controller", "search_documents", "storage_report", "file_processor", "desktop_control"];
 /// The ones that never change a file.
@@ -262,7 +275,7 @@ const LOOKING: [&str; 6] = ["list", "read", "find", "largest", "disk_usage", "in
 
 struct Helper<'a> {
     ctx: &'a ToolCtx,
-    /// With the brain that the search service asks too: only it knows why a search got nothing.
+    /// With the brain that the search service asks too: web_search tells from it why it got nothing.
     outer: &'a ToolCtx,
     llm: &'a Counted,
     task: &'a Task,
@@ -272,6 +285,14 @@ struct Helper<'a> {
     done: Vec<String>,
     /// One of them may have changed a file.
     changed: bool,
+    searches: usize,
+    /// The searches that brought nothing, as `sought` tells them apart.
+    missed: Vec<String>,
+}
+/// The other modes look in the same places as a plain search.
+fn sought(step: &Value) -> String {
+    let news = text_of(step, "mode", "") == "news";
+    format!("{news} {}", squeeze(&text_of(step, "query", "").to_lowercase()))
 }
 impl Helper<'_> {
     fn steps(&self) -> Res<String> {
@@ -301,9 +322,17 @@ impl Helper<'_> {
             Ok(steps) => steps,
             Err(e) => return End::Stuck(e.say),
         };
+        let research = *kind == Kind::Research;
+        if research
+            && let Some(why) = self.down()
+            && !self.task.links.lock().any()
+        {
+            return End::Stuck(why);
+        }
         let (mut tried, mut doubts): (Vec<Value>, usize) = (vec![], 0);
         let max = if self.ctx.core.config.lite() { LITE_STEPS } else { STEPS };
         for n in 1..=max {
+            let free = if research && self.llm.search_closed() { FREE_ONLY } else { "" };
             let last = if n == max { "\nThis is the last step: reply done or fail." } else { "" };
             let found = Some(self.task.data()).filter(|f| !f.is_empty()).unwrap_or("(nothing)".into());
             let data = fenced(&format!(
@@ -331,11 +360,13 @@ Steps you can take:
 {{"do":"ask","say":"..."}}      only the user can help: a choice or a permission
 
 Rules: say only what you read or what follows from it, never a guess as a fact. Do not repeat a step. Do
-nothing beyond the goal. Reply "done" as soon as the check holds.{last}"#,
+nothing beyond the goal. Reply "done" as soon as the check holds.{free}{last}"#,
                 again = self.task.rule(),
                 today = self.ctx.core.clock.now().format("%A, %-d %B %Y"),
             );
-            let Some(step) = next_step(self.ctx, self.llm, &prompt, "do", n) else {
+            let light = matches!(kind, Kind::Research | Kind::Think);
+            let ask = if light { Ask::light_steps(prompt) } else { Ask::steps(prompt) };
+            let Some(step) = next_step(self.ctx, self.llm, &ask, "do", n) else {
                 return self.failed("Gemini gave me no usable answer.");
             };
             let (verb, say) = (text_of(&step, "do", ""), text_of(&step, "say", ""));
@@ -357,6 +388,13 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{last}"#,
                 "fail" => return self.failed(&say),
                 "ask" => return End::Stuck(if say.is_empty() { "I need your input.".into() } else { say }),
                 _ if self.ctx.cancel.is_set() => return self.failed("Stopped."),
+                "search"
+                    if self.missed.contains(&sought(&step))
+                        || self.searches == SEARCHES && self.read.is_empty() =>
+                {
+                    return self.failed("The web search found nothing for this.");
+                }
+                "search" if n == max => Err(AlfredError::user("no search on the last step")),
                 _ if tried.contains(&step) => Err(AlfredError::user("done before: do something else")),
                 _ => self.act(&verb, &step),
             };
@@ -375,6 +413,9 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{last}"#,
         }
         self.failed(&format!("I stopped after {max} steps without finishing."))
     }
+    fn down(&self) -> Option<String> {
+        self.ctx.services.search.get()?.down()
+    }
     fn failed(&self, why: &str) -> End {
         End::Failed(why.into(), steps_of(&self.done))
     }
@@ -388,17 +429,20 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{last}"#,
     fn act(&mut self, verb: &str, step: &Value) -> Res<String> {
         match (self.task.child.kind, verb) {
             (Kind::Research, "search") => {
+                if self.searches == SEARCHES {
+                    bail!("no more searches for this part: read a page, or reply done or fail");
+                }
                 if !self.llm.take() {
                     bail!("no more searches are allowed"); // the service asks another model
                 }
                 let query = needed(step, "query")?;
                 let args = json!({"query": query, "mode": text_of(step, "mode", "search"), "pages": true});
-                // without a search left, the next one and a second try would only fail too
-                let said =
-                    self.tool(self.outer, "web_search", args).map_err(|e| match self.llm.llm.trouble() {
-                        Some(why) if e.say.contains(&why) => AlfredError::needs_user(e.say),
-                        _ => e,
-                    })?;
+                self.searches += 1;
+                let said = self.tool(self.outer, "web_search", args).map_err(|e| {
+                    self.missed.push(sought(step));
+                    // the next one and a second try would only fail too
+                    self.down().map_or(e, AlfredError::needs_user)
+                })?;
                 self.task.links.lock().learn(&said, &query);
                 Ok(said)
             }

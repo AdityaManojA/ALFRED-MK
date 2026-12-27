@@ -6,6 +6,7 @@ use alfred_core::job::JobEnd;
 use alfred_core::logging::hide_passwords;
 use alfred_core::marks::{Pointing, plain_line};
 use alfred_core::platform::{PageDriver, TabInfo};
+use alfred_core::services::Ask;
 use alfred_core::tool::{plain, string};
 use alfred_core::{AlfredError, Args, ErrorKind, Registry, Res, Tool, ToolCtx, Value, bail, user};
 
@@ -248,7 +249,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
             seen = defang(&seen),
             look_only = if ctx.may_act().is_err() { LOOK_ONLY } else { "" },
         );
-        let Some(step) = next_step(ctx, llm.as_ref(), &prompt, "do", n) else {
+        let Some(step) = next_step(ctx, llm.as_ref(), &Ask::steps(prompt), "do", n) else {
             if ctx.cancel.is_set() {
                 continue;
             }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use alfred_core::bus::{Event, EventKind};
 use alfred_core::job::{JobEnd, Part};
-use alfred_core::services::{Ask, Llm, NewsItem, Search, Services};
+use alfred_core::services::{Ask, Llm, NewsItem, Search, Services, Tier};
 use alfred_core::testkit::TestBed;
 use alfred_core::time::RealWorkers;
 use alfred_core::tool::{Registry, ToolResult, string};
@@ -19,13 +19,14 @@ mod fakes;
 type Answer = Arc<dyn Fn(&str) -> Value + Send + Sync>;
 /// Answers by what it is asked; keeps the prompts.
 #[derive(Clone)]
-struct Brain(Answer, Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<String>>>);
+struct Brain(Answer, Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<String>>>, Arc<Mutex<Vec<Tier>>>);
 impl Llm for Brain {
     fn text(&self, _: &Ask) -> Option<String> {
         None
     }
     fn json(&self, ask: &Ask) -> Option<Value> {
         self.1.lock().push(ask.prompt.clone());
+        self.3.lock().push(ask.tier);
         Some((self.0)(&ask.prompt)).filter(|v| !v.is_null())
     }
     fn search(&self, _: &str, _: f64) -> Option<String> {
@@ -33,6 +34,9 @@ impl Llm for Brain {
     }
     fn trouble(&self) -> Option<String> {
         self.2.lock().clone()
+    }
+    fn search_closed(&self) -> bool {
+        self.2.lock().is_some()
     }
     fn answered(&self) -> Option<String> {
         Some("small-model".into())
@@ -65,15 +69,18 @@ fn goal(prompt: &str) -> String {
     prompt.lines().find_map(line).unwrap()
 }
 
-/// Every page says the same; keeps the addresses.
+/// Every page says the same; keeps the addresses. `.1`: no search works.
 #[derive(Default)]
-struct Pages(Mutex<Vec<String>>);
+struct Pages(Mutex<Vec<String>>, Mutex<Option<String>>);
 impl Search for Pages {
     fn web(&self, _: &str, _: &str) -> Res<String> {
         alfred_core::bail!("the tool is asked")
     }
     fn news(&self, _: &str, _: usize) -> Res<Vec<NewsItem>> {
         Ok(vec![])
+    }
+    fn down(&self) -> Option<String> {
+        self.1.lock().clone()
     }
     fn page(&self, url: &str) -> Res<String> {
         self.0.lock().push(url.into());
@@ -87,9 +94,10 @@ struct Rig {
     asked: Arc<Mutex<Vec<String>>>,
     /// What the file and search tools were asked.
     used: Arc<Mutex<Vec<String>>>,
-    /// The quota is used up: every search fails.
+    /// The quota is used up: every search fails, and grounded search is closed.
     trouble: Arc<Mutex<Option<String>>>,
     pages: Arc<Pages>,
+    tiers: Arc<Mutex<Vec<Tier>>>,
 }
 impl Rig {
     fn new(plan: Value, threads: bool, answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> Self {
@@ -120,7 +128,7 @@ impl Rig {
         let mut shared = Registry::new();
         tools(&mut shared);
         let plan_or = move |p: &str| if asks(p) == Asks::Plan { plan.clone() } else { answer(p) };
-        let brain = Brain(Arc::new(plan_or), Arc::default(), trouble.clone());
+        let brain = Brain(Arc::new(plan_or), Arc::default(), trouble.clone(), Arc::default());
         let services = Arc::new(Services::default());
         services.llm.set(Arc::new(brain.clone()));
         services.session.set(bed.session.clone());
@@ -128,7 +136,7 @@ impl Rig {
         let pages = Arc::new(Pages::default());
         services.search.set(pages.clone());
         let ctx = ToolCtx { services, ..bed.ctx() };
-        Self { bed, ctx, asked: brain.1, used, trouble, pages }
+        Self { bed, ctx, asked: brain.1, used, trouble, pages, tiers: brain.3 }
     }
     fn go(&self) -> ToolResult {
         self.bed.registry.call("delegate_task", json!({"goal": "Do the big thing"}), &self.ctx, 4000)
@@ -406,11 +414,13 @@ fn stop_does_not_wait_for_a_model_that_thinks() {
 fn model_calls_and_time_have_an_end() {
     let greedy: Vec<Value> = ["a", "b", "c", "d"].iter().map(|g| child(g, "research")).collect();
     let n = AtomicUsize::new(0);
-    let rig = Rig::new(
-        plan(&[("First", &greedy), ("Second", &greedy)]),
-        false,
-        move |_| json!({"do": "search", "query": n.fetch_add(1, Ordering::Relaxed).to_string()}),
-    );
+    let all = plan(&[("First", &greedy), ("Second", &greedy), ("Third", &greedy)]);
+    let rig = Rig::new(all, false, move |p| {
+        if asks(p) == Asks::Check || p.contains("This is the last step") {
+            return fine(p);
+        }
+        json!({"do": "search", "query": n.fetch_add(1, Ordering::Relaxed).to_string()})
+    });
     let said = rig.go();
     assert!(said.failed && said.text.contains("more than the 100 model calls"), "{}", said.text);
     assert_eq!(rig.asked.lock().len() + rig.used.lock().len(), 100, "a search asks a model too");
@@ -433,7 +443,7 @@ fn a_bad_plan_is_asked_for_once_more() {
     let said = rig.go();
     assert!(said.failed && said.text.starts_with("I could not divide this"), "{}", said.text);
     let asked = rig.asked.lock();
-    assert!(asked.len() == 2 && asked[1].contains("parents has 1 entries, not 2 to 6"));
+    assert!(asked.len() == 2 && asked[1].contains("children of parent 1 has 0 entries, not 1 to 4"));
     drop(asked);
 
     let good = two(child("a", "think"));
@@ -533,12 +543,67 @@ fn a_file_goes_to_the_trash_only_after_a_yes() {
 }
 
 #[test]
-fn without_quota_for_a_search_it_ends_at_once() {
-    let rig = Rig::new(two(child("a", "research")), false, |_| json!({"do": "search", "query": "x"}));
-    *rig.trouble.lock() = Some("The Gemini quota is used up.".into());
+fn a_plan_of_one_part_is_enough() {
+    let rig = Rig::new(plan(&[("Only", &[child("a", "think")])]), false, fine);
     let said = rig.go();
-    assert!(said.failed && said.text.contains("The Gemini quota is used up."), "{}", said.text);
+    assert_eq!(said.text, "It is done.\n1. Only: - a: result of a");
+    assert_eq!(*rig.tiers.lock(), [Tier::Plan, Tier::LightSteps, Tier::LightSteps], "a step and the check");
+}
+
+#[test]
+fn without_any_search_only_the_plan_is_asked_for() {
+    let search = |_: &str| json!({"do": "search", "query": "x"});
+    let down = Some("Web search does not work right now.".to_owned());
+    let rig = Rig::new(two(child("a", "research")), false, search);
+    *rig.pages.1.lock() = down.clone();
+    let said = rig.go();
+    assert!(said.failed && said.text.contains("Web search does not work right now."), "{}", said.text);
+    assert_eq!(rig.asked.lock().len(), 1);
+
+    // it turns out at the first search
+    let rig = Rig::new(two(child("a", "research")), false, search);
+    let (trouble, pages) = (rig.trouble.clone(), rig.pages.clone());
+    *trouble.lock() = Some("The Gemini quota is used up.".into());
+    let ctx = rig.ctx.clone();
+    let goal = json!({"goal": "Read museum.test and tell me"}); // a page that is known can still be read
+    *pages.1.lock() = down;
+    let said = rig.bed.registry.call("delegate_task", goal, &ctx, 4000);
+    assert!(said.failed && said.text.contains("Web search does not work right now."), "{}", said.text);
     assert_eq!(rig.asked.lock().len(), 2, "the plan and one step");
+
+    // without one the other parts still work
+    let rig = Rig::new(two(child("a", "think")), false, fine);
+    *rig.pages.1.lock() = Some("no".into());
+    assert!(rig.go().text.starts_with("All 2 parts"));
+}
+
+#[test]
+fn a_helper_searches_three_times_and_no_failed_search_twice() {
+    // other words each time
+    let n = AtomicUsize::new(0);
+    let other =
+        move |_: &str| json!({"do": "search", "query": n.fetch_add(1, Ordering::Relaxed).to_string()});
+    let rig = Rig::new(two(child("a", "research")), false, other);
+    assert!(rig.go().text.contains("after 8 steps"));
+    assert_eq!(rig.used.lock().len(), 6, "three in each try");
+    assert!(rig.asked.lock().iter().any(|p| p.contains("no more searches for this part")));
+    assert!(!rig.asked.lock().iter().any(|p| p.contains("Only free search works now")));
+
+    // the same words in another mode, while the search fails
+    let modes = |p: &str| json!({"do": "search", "query": "Mars", "mode": if p.contains("1. {") { "price" } else { "search" }});
+    let rig = Rig::new(two(child("a", "research")), false, modes);
+    *rig.trouble.lock() = Some("The Gemini quota is used up.".into());
+    assert!(rig.go().text.contains("The web search found nothing for this."));
+    assert_eq!(rig.goals(Asks::Child).len(), 4, "two steps in each try");
+    assert!(rig.asked.lock()[1].contains("Only free search works now"));
+}
+
+#[test]
+fn a_used_up_day_is_not_waited_for() {
+    let rig = Rig::new(two(child("a", "think")), false, |_| Value::Null);
+    *rig.trouble.lock() = Some("The Gemini quota for today is used up. It comes back around 9:00 AM.".into());
+    assert!(rig.go().text.contains("for today is used up"));
+    assert_eq!(rig.goals(Asks::Child).len(), 1);
 }
 
 #[test]

@@ -14,6 +14,9 @@ pub(crate) const RISKY: &str = " When you stop with \"ask\" before a step that b
                      amount: the user answers Yes or No to that line, and after a Yes you go on. Never add it \
                      for a choice, a login or a password.";
 
+/// How `Llm::trouble` begins when every model has used up its day (`sentence` in alfred-gemini's limits.rs).
+const DAY_IS_OVER: &str = "The Gemini quota for today is used up";
+
 /// What a job is given, and what the one who gave it can see afterwards.
 pub(crate) struct Given<'a> {
     pub goal: &'a str,
@@ -70,8 +73,8 @@ pub(crate) fn quiet(ctx: &ToolCtx, brief: &Brief) -> bool {
 
 /// The model's next step. Models fail for a moment (a full minute's quota, an overload, a reply
 /// that is not JSON), and that must not end a job that is half done. `key`: what it must have.
-pub(crate) fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, key: &str, n: usize) -> Option<Value> {
-    next_answer(ctx, llm, &Ask::steps(prompt), n, |answer| {
+pub(crate) fn next_step(ctx: &ToolCtx, llm: &dyn Llm, ask: &Ask, key: &str, n: usize) -> Option<Value> {
+    next_answer(ctx, llm, ask, n, |answer| {
         let step = match answer {
             Value::Array(all) => all.into_iter().next()?, // a plan of several steps: the first one
             step => step,
@@ -97,6 +100,9 @@ pub(crate) fn next_answer(
             Some(step) => return Some(step),
             // only its keys: it can hold what was read. None: no model answered, or not with JSON
             None => log::warn!("task.no_step n={n} keys={keys:?}"),
+        }
+        if llm.trouble().is_some_and(|why| why.starts_with(DAY_IS_OVER)) {
+            return None; // it comes back in hours, not in seconds
         }
     }
     None
