@@ -748,6 +748,8 @@ impl Store {
     pub fn push_undo(&self, label: &str, f: UndoFn) { /* see the source */ }
     /// Runs the newest entry; "Nothing to undo." when there is none. Never fails.
     pub fn undo(&self) -> String { /* see the source */ }
+    /// Drops the entries whose label begins like this: what they would bring back must stay gone.
+    pub fn drop_undo(&self, prefix: &str) { /* see the source */ }
     pub fn undo_labels(&self) -> Vec<String> {
         self.undo.lock().borrow().iter().map(|(l, _)| l.clone()).collect()
     }
@@ -890,6 +892,8 @@ events! {
     CloseImage,
     ConfirmRequested { key: String, title: String, detail: String, timeout_s: f64 },
     ConfirmClosed { key: String, outcome: Outcome },
+    /// After a Yes: the action has run.
+    ConfirmDone { key: String, ok: bool },
     /// reason: "missing_key" | "invalid_key"
     NeedsSetup { reason: String },
     AudioStatus { input: String, output: String, ok: bool, detail: String },
@@ -936,6 +940,13 @@ events! {
     OpenSettings,
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
+    OpenMemory,
+    /// page: a name in the settings sheet's list of pages.
+    OpenSettingsPage { page: String },
+    /// The first-start guide, from its first step.
+    OpenGuide,
+    /// A fresh conversation; what is remembered stays.
+    NewChat,
     QuitRequested,
     // ---- screen mode and shortcuts ----
     /// A global shortcut other than the talk key.
@@ -1989,7 +2000,7 @@ impl Confirm {
     }
     /// Wrong or stale key: ignored. No: ConfirmClosed(No), announces "Cancelled: <title>.".
     /// Yes: ConfirmClosed(Yes), then runs the action on a worker; its sentence, or
-    /// "That failed: <error>", is announced. Expiry: ConfirmClosed(Expired), nothing announced.
+    /// "That failed: <error>", is announced, and ConfirmDone says which it was. Expiry: ConfirmClosed(Expired), nothing announced.
     pub fn resolve(&self, key: &str, accepted: bool) { /* see the source */ }
     pub fn cancel_all(&self, outcome: Outcome) {
         self.close(|_| true, outcome);
@@ -2359,6 +2370,11 @@ pub trait SessionApi: Send + Sync {
     /// A fresh session; publishes ChatCleared.
     fn clear_chat(&self);
     fn state(&self) -> State;
+    /// No link and none on the way, so say() would only show a Toast. After a long sleep the state is
+    /// Offline too, but then a wake or a prompt connects at once: that is false here.
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline
+    }
     fn is_awake(&self) -> bool;
     /// Model turn, tool running or user speaking.
     fn is_busy(&self) -> bool;
@@ -2418,7 +2434,12 @@ pub trait Memory: Send + Sync {
     /// (category, key, value)
     fn search(&self, query: &str, limit: usize) -> Vec<(String, String, String)>;
     fn prompt_block(&self) -> String;
-    fn add_session_summary(&self, summary: &str, language: &str) -> Res<()>;
+    /// Keeps a finished conversation on disk, without typed text and secrets, until it is learned from.
+    fn keep_talk(&self, lines: &[String]) -> Res<()>;
+    /// Learns from every kept conversation. Blocks for a model call each; call it on a worker.
+    fn learn(&self, llm: &dyn Llm);
+    /// Every fact, promise and conversation, for good. Watches ("monitors") stay.
+    fn forget_everything(&self) -> Res<()>;
     /// A raw top-level key such as "monitors".
     fn section(&self, name: &str, default: Value) -> Value;
     fn set_section(&self, name: &str, value: Value) -> Res<()>;
@@ -2434,7 +2455,7 @@ pub trait PromptBuilder: Send + Sync {
 /// Stored tasks keep the on-disk JSON shape (id, name, trigger_time, recurrence, action_type,
 /// payload, status, warned, acknowledged).
 pub trait Scheduler: Send + Sync {
-    /// recurrence "once" | "daily"; action_type "speak" | "reminder" | "macro"; payload is an
+    /// recurrence "once" | "daily"; action_type "speak" | "reminder" | "macro" | "job"; payload is an
     /// object, or text that becomes {"message": text}. Returns the stored task.
     fn add(
         &self,
@@ -3627,6 +3648,8 @@ pub struct FakeSession {
     pub actions: Mutex<Vec<String>>,
     pub now: Mutex<State>,
     pub awake: Mutex<bool>,
+    /// With State::Offline: only parked.
+    pub parked: Mutex<bool>,
     pub busy: Mutex<bool>,
     pub quiet_s: Mutex<f64>,
 }
@@ -3671,6 +3694,9 @@ impl SessionApi for FakeSession {
     }
     fn state(&self) -> State {
         *self.now.lock()
+    }
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline && !*self.parked.lock()
     }
     fn is_awake(&self) -> bool {
         *self.awake.lock()
@@ -3953,7 +3979,7 @@ pub mod alfred_session {
 pub mod alfred_ui_panels {
     use super::*;
     /// ToastStrip, StatusPills, ContentPanel, ImageView, PermissionNotice, ConfirmBanner, SettingsSheet,
-    /// SetupPanel, PermissionsPanel, in this z-order.
+    /// SetupPanel, PermissionsPanel, MemoryPanel, Guide, in this z-order.
     pub fn overlays(
         _core: &Arc<Core>,
         _services: &Arc<Services>,

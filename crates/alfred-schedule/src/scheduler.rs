@@ -15,6 +15,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime};
 use parking_lot::Mutex;
 
 const GRACE_S: i64 = 3600; // a task missed by more than this is marked missed, not spoken
+const JOB_RETRY_S: f64 = 30.0; // a due job waits for the link; it is asked again this often
 const RECHECK_S: f64 = 300.0; // timers stand still while the Mac sleeps: re-read the wall clock
 
 pub(crate) fn due(task: &Value) -> Option<NaiveDateTime> {
@@ -41,6 +42,10 @@ fn load(core: &Core) -> Res<Vec<Value>> {
     rows.retain(Value::is_object);
     rows.sort_by(|a, b| a.s("trigger_time").cmp(b.s("trigger_time")));
     Ok(rows)
+}
+
+fn is_job(task: &Value) -> bool {
+    task.s("action_type") == "job"
 }
 
 fn pending(rows: &[Value]) -> impl Iterator<Item = &Value> {
@@ -81,10 +86,14 @@ impl TaskScheduler {
             if *running {
                 let now = self.core.clock.now();
                 let next = match &rows {
-                    Ok(rows) => pending(rows).filter_map(due).min().map(|d| {
-                        let us = (d - now).num_microseconds().unwrap_or(i64::MAX);
-                        (us.max(0) as f64 / 1e6).min(RECHECK_S)
-                    }),
+                    Ok(rows) => {
+                        let wait = |t: &Value| {
+                            let us = (due(t)? - now).num_microseconds().unwrap_or(i64::MAX);
+                            let late = if is_job(t) { JOB_RETRY_S } else { 0.0 };
+                            Some(if us > 0 { (us as f64 / 1e6).min(RECHECK_S) } else { late })
+                        };
+                        pending(rows).filter_map(wait).min_by(f64::total_cmp)
+                    }
                     Err(_) => Some(RECHECK_S),
                 };
                 // a ledger that cannot be written stays due: do not spin on it
@@ -139,6 +148,7 @@ impl TaskScheduler {
             return;
         }
         let now = self.core.clock.now();
+        let offline = self.services.session.get().is_some_and(|s| s.is_offline());
         let mut fired: Vec<(Value, NaiveDateTime)> = vec![];
         let written = edit(&self.core, |rows| {
             for t in rows.iter_mut() {
@@ -154,7 +164,10 @@ impl TaskScheduler {
                     continue;
                 }
                 let on_time = now - at <= Duration::seconds(GRACE_S);
-                if on_time {
+                if on_time && offline && is_job(t) {
+                    continue; // it stays due until he is connected
+                }
+                if on_time || is_job(t) {
                     fired.push((t.clone(), at));
                 }
                 if t.s("recurrence") == "daily" {
@@ -183,8 +196,12 @@ impl TaskScheduler {
     }
 
     fn say(&self, text: &str, key: &str) {
+        self.send(Prompt::announce(text).ttl(600.0), key);
+    }
+    fn send(&self, prompt: Prompt, key: &str) {
+        let text = prompt.text.clone();
         match self.services.session.get() {
-            Some(s) => s.say(Prompt::announce(text).key(key).ttl(600.0)),
+            Some(s) => s.say(prompt.key(key)),
             None => self.core.bus.toast(text, Level::Info),
         }
     }
@@ -197,17 +214,32 @@ impl TaskScheduler {
         if text.is_empty() {
             text = task.s("name").to_owned();
         }
-        let said = if now - at > Duration::seconds(120) {
-            format!("Missed reminder from {}: {text}", at.format("%H:%M"))
-        } else {
-            format!("Reminder: {text}")
+        let (job, left) = (is_job(task), GRACE_S - (now - at).num_seconds());
+        let missed = job && now - at > Duration::seconds(GRACE_S);
+        let title = match (missed, job) {
+            (true, _) => "Missed job",
+            (_, true) => "Scheduled job",
+            _ => "Reminder",
         };
-        self.say(&said, task.s("id"));
+        let said = if missed {
+            format!("I missed the {} job: {text}", at.format("%H:%M"))
+        } else if now - at > Duration::seconds(120) {
+            format!("Missed {} from {}: {text}", title.to_lowercase(), at.format("%H:%M"))
+        } else {
+            format!("{title}: {text}")
+        };
+        if job && !missed {
+            // The model does the work with its tools; what is risky still waits for Yes on screen.
+            let prompt = Prompt::tagged("SCHEDULED_JOB", said).tools_allowed();
+            self.send(prompt.ttl(left.max(600) as f64), task.s("id"));
+        } else {
+            self.say(&said, task.s("id"));
+        }
         let platform = self.platform.clone();
         self.core.workers.spawn(
             "notify",
             Box::new(move || {
-                if let Err(e) = platform.notify("Reminder", &text) {
+                if let Err(e) = platform.notify(title, &text) {
                     log::debug!("notify failed: {e}");
                 }
             }),
@@ -230,14 +262,14 @@ impl TaskScheduler {
             (self.core.clone(), self.platform.clone(), id.clone(), head(&text, 300).to_owned());
         let run = move || {
             if target.is_empty() || text.is_empty() {
-                return Ok(fail(&core, &task_id, "The scheduled macro has no target or no text."));
+                bail!("{}", fail(&core, &task_id, "The scheduled macro has no target or no text."));
             }
             if let Err(e) = core.config.may_act() {
                 return Ok(fail(&core, &task_id, &e.say));
             }
             if !platform.focus_window(&target) {
                 let why = format!("I could not bring {target} to the front.");
-                return Ok(fail(&core, &task_id, &why));
+                bail!("{}", fail(&core, &task_id, &why));
             }
             platform.paste_text(&text)?;
             if hit_run {
@@ -288,7 +320,7 @@ impl Scheduler for TaskScheduler {
         if !["once", "daily"].contains(&recurrence) {
             bail!("A task repeats once or daily.");
         }
-        if !["speak", "reminder", "macro"].contains(&action_type) {
+        if !["speak", "reminder", "macro", "job"].contains(&action_type) {
             bail!("Unknown task type '{action_type}'.");
         }
         let payload = match payload {

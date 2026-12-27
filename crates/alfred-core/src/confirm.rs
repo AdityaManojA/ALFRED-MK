@@ -109,19 +109,21 @@ impl Confirm {
     }
     /// Wrong or stale key: ignored. No: ConfirmClosed(No), announces "Cancelled: <title>.".
     /// Yes: ConfirmClosed(Yes), then runs the action on a worker; its sentence, or
-    /// "That failed: <error>", is announced. Expiry: ConfirmClosed(Expired), nothing announced.
+    /// "That failed: <error>", is announced, and ConfirmDone says which it was. Expiry: ConfirmClosed(Expired), nothing announced.
     pub fn resolve(&self, key: &str, accepted: bool) {
         let outcome = if accepted { Outcome::Yes } else { Outcome::No };
         let Some(p) = self.close(|p| p.key == key, outcome) else { return };
-        let announce = self.announce.clone();
+        let (announce, bus) = (self.announce.clone(), self.bus.clone());
         if !accepted {
             return announce(&format!("Cancelled: {}.", p.title));
         }
         self.workers.spawn(
             "confirm",
             Box::new(move || {
-                let run = p.run;
-                announce(&match catch_unwind(AssertUnwindSafe(run)) {
+                let (run, key) = (p.run, p.key);
+                let done = catch_unwind(AssertUnwindSafe(run));
+                bus.publish(Event::ConfirmDone { key, ok: matches!(done, Ok(Ok(_))) });
+                announce(&match done {
                     Ok(Ok(text)) if !text.is_empty() => text,
                     Ok(Ok(_)) => "Done.".into(),
                     Ok(Err(e)) => format!("That failed: {e}"),
@@ -228,6 +230,8 @@ mod tests {
         assert_eq!(said(Box::new(|| crate::bail!("disk is full"))), "That failed: disk is full");
         assert_eq!(said(Box::new(|| panic!("x"))), "That failed: an internal error.");
         assert_eq!(said(Box::new(|| Ok(String::new()))), "Done.");
+        let done = |ok| Event::ConfirmDone { key: "k".into(), ok };
+        assert_eq!(bed.seen(EventKind::ConfirmDone), [done(false), done(false), done(true)]);
     }
 
     #[test]

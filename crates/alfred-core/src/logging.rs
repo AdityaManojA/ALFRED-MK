@@ -125,6 +125,40 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
         None => out,
     }
 }
+/// Text that looks like a password, a code or a card number: not for the memory, the model or a search
+/// result. A phone number with its country code counts too; that is the safe side.
+pub fn looks_private(text: &str) -> bool {
+    const WORD: &str = r"\b(?:pass(?:word|code|phrase)|pin|otp|cvv|(?:one time|security|verification|login) code|(?:api|secret|access|private) ?key|access ?token|(?:seed|recovery) phrase|(?:account|routing) number|iban)\b";
+    /// As settings files write it, also at the end of a longer name: DB_PASSWORD=, "clientSecret":, <password>
+    const SETTING: &str = r#"(?:passwords?|passwd|pwd|secret|token)["'\s]*[=:>]"#;
+    /// What may follow "password" without being one.
+    const PLAIN: &str = " again and or but for field manager reset protected please in on of now today because \
+                         when so that which it i ";
+    static SHAPES: LazyLock<Option<[Regex; 4]>> = LazyLock::new(|| {
+        let after =
+            r#"["'\s]*(?:number\s+)?(?:(?:for|to|of|on)\s+(?:\S+\s+){1,4}?)?(?:\d|(?:is|was)\b|[=:])"#;
+        Some([
+            Regex::new(r"\*\*\*|(?:\d[ -]?){12,19}").ok()?,
+            Regex::new(&format!(
+                r"(?i){WORD}{after}|{WORD}['’]s\s+\S|{SETTING}|\b(?:is|was) (?:my|the|your|his|her) (?:\w+ ){{0,2}}{WORD}"
+            ))
+            .ok()?,
+            Regex::new(&format!("(?i){WORD}")).ok()?,
+            Regex::new(r"(?i)\bpass(?:word|code|phrase)\s+(\S+)").ok()?,
+        ])
+    });
+    let Some([number, said, word, next]) = SHAPES.as_ref() else { return true };
+    let text = &text.replace(['_', '-'], " "); // wifi_password, api-key
+    let bare = |c: regex::Captures| {
+        let after = c[1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        !after.is_empty() && !PLAIN.contains(&format!(" {after} "))
+    };
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    number.is_match(text)
+        || said.is_match(text)
+        || (digits >= 4 && word.is_match(text))
+        || next.captures_iter(text).any(bare)
+}
 const REPORTER: &str = "crash-report";
 /// std::panic hook: appends a redacted backtrace to paths.crash_log(), calls on_crash(summary).
 /// Both happen on a thread of their own, because the panicking thread may hold any lock.
@@ -187,6 +221,53 @@ mod tests {
             ("Type the password.", "Type the password."),
         ] {
             assert_eq!(hide_passwords(said), want);
+        }
+    }
+
+    #[test]
+    fn private_text_is_recognised() {
+        for text in [
+            "the OTP is 48 21 90",
+            "my password for the bank is hunter2",
+            "hunter2 is my wifi password",
+            "PIN: 4471",
+            "4471, that was the pin",
+            "card 4111 1111 1111 1111",
+            "the key is ***",
+            "my security code is seven",
+            "DB_PASSWORD=hunter2",
+            "wifi_password: hunter2",
+            "api_key = abcdef98xyz",
+            "client_secret: abcdef",
+            "access_token: abcdef",
+            r#""clientSecret": "abcdef""#,
+            r#""apiKey": "abcdef""#,
+            "<password>hunter2</password>",
+            "pwd=hunter2",
+            "passwords: hunter2, hunter3",
+            "password hunter2",
+            "my wifi password's sunshine",
+            "my wifi password’s sunshine",
+            "change the password to sunshine",
+            "the password sunshine",
+            "my bank account number is 1234567890",
+            "IBAN DE89 3704 0044",
+            "routing number 021000021",
+        ] {
+            assert!(looks_private(text), "{text}");
+        }
+        for text in [
+            "I forgot my password again",
+            "pin that note to the top",
+            "call me on Friday at 5",
+            "my sister Mira moved to Pune on 2026-03-10",
+            "the lease costs 1,200 a month",
+            "he has a passport",
+            "my password manager is slow",
+            "I opened an account in 2024",
+            "the secret of good tea",
+        ] {
+            assert!(!looks_private(text), "{text}");
         }
     }
 

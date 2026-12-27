@@ -772,7 +772,8 @@
   },
   "recall_memory": {
     "params": {
-      "query": "STRING"
+      "query": "STRING",
+      "action": "STRING"
     },
     "required": [],
     "behavior": null,
@@ -819,7 +820,7 @@
     "required": [],
     "behavior": null,
     "scheduling": null,
-    "description": "Schedule a local reminder or an opt-in local macro. Understands 'in 10 minutes', 'at 23:35', 'every day at 8:00 AM', and 'tomorrow at 9 am'. Any other day needs the reminder tool."
+    "description": "Schedule a local reminder, a job for Alfred to do then (action_type job), or an opt-in local macro. Understands 'in 10 minutes', 'at 23:35', 'every day at 8:00 AM', and 'tomorrow at 9 am'. Any other day needs the reminder tool."
   },
   "screen_find": {
     "params": {
@@ -1230,5 +1231,20 @@
     "behavior_was": null,
     "scheduling": null,
     "description": "Controls YouTube. Use for: playing videos, summarizing a video's content, getting video info, or showing trending videos."
+  },
+  "skills": {
+    "params": {
+      "action": "STRING",
+      "name": "STRING",
+      "description": "STRING",
+      "steps": "STRING",
+      "part": "NUMBER"
+    },
+    "required": [
+      "action"
+    ],
+    "behavior": null,
+    "scheduling": null,
+    "description": "How-to notes in the user's skills folder: list them, load one to follow it, or save how a job was done after a Yes on screen."
   }
 }

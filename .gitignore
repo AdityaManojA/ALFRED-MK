@@ -25,9 +25,17 @@ config/whatsapp_web/
 .env.local
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
-memory/long_term.json
-memory/clipboard_history.json
-memory/*.db
+# The folder at the top only: crates/ has source files called memory.
+/memory/
+long_term*.json
+clipboard_history*.json
+pending_talks*.json
+*.damaged-*
+config/intel_notes*.json
+journal*.json
+chat.log*
+*.log.[0-9]
+.alfred/
 
 # ── Python build noise ────────────────────────────────────────────────────────
 __pycache__/
@@ -59,7 +67,6 @@ logs/
 downloads/
 screenshots/
 
-config/intel_notes.json
 config/hud_overlay_pos.json
 config/bat_globe_pos.json
 config/users/

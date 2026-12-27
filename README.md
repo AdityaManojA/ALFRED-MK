@@ -40,7 +40,7 @@ window; it keeps the tools and the files of the Python versions.
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
   it to the menu bar icon.
-- **Tools.** 85 tools, grouped as in the architecture document:
+- **Tools.** 86 tools, grouped as in the architecture document:
 
 | Group | Tools |
 |---|---|
@@ -57,7 +57,7 @@ window; it keeps the tools and the files of the Python versions.
 | Communication | `gmail_manager`, `send_message`, `meeting_notes` |
 | Files | `file_controller`, `search_documents`, `storage_report`, `desktop_control`, `file_processor` |
 | Computer | `computer_settings`, `computer_control`, `window_manager`, `open_app` |
-| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen` |
+| Agents and developer | `browser_control`, `browser_task`, `app_task`, `ask_claude`, `code_helper`, `dev_agent`, `show_on_screen`, `skills` |
 | System and clipboard | `system_status`, `system_monitor`, `process_manager`, `update_app_icon`, `game_updater`, `clipboard_manager`, `clipboard_history`, `protocol_engine` |
 
 Ask in your own words; the names above are what the model calls. Some tools exist only where
@@ -72,6 +72,13 @@ native-app driver are macOS only.
   A black capsule at the notch (under the menu bar where there is none) shows whether he listens,
   thinks, speaks or works. Point at it for the current job, Stop, the microphone and the window.
   Settings > "Capsule at the notch" turns it off.
+- **Skills.** How-to notes in `~/.alfred/skills/<name>/SKILL.md`. Alfred reads one when it fits a job.
+  Say "learn this" after a job and he writes one, after your Yes. A skill is text: it runs nothing
+  and changes nothing about what needs a Yes.
+- **Scheduled jobs.** "Every day at 8 sum up the news." One Yes puts it on the schedule; anything in
+  it that sends or deletes asks again. Alfred has to be running and online at that time.
+- **First start.** A short guide (name, permissions, a first try, four questions). It goes on after a
+  restart, and Settings > You opens it again. Quiet sound effects are in Settings, off by default.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash) wait for a click on Yes or No. The model cannot answer for you.
 
@@ -122,10 +129,11 @@ otherwise the checkout. It is never the current working directory.
 | What | Where (in the data folder) |
 |---|---|
 | Settings and the Gemini key | `config/api_keys.json` |
-| Long-term memory | `memory/long_term.json` |
+| Long-term memory, and its last good copy | `memory/long_term.json`, `memory/long_term.good.json` |
 | Playlist and routines | `config/music_playlist.json`, `config/protocols.yaml` |
 | Reminders, watchlist, window state | `data/` |
 | Everyday stores (expenses, habits, lists, journal, ...) | `~/.alfred/*.json` |
+| Finished conversations Alfred has not learned from yet (at most 5) | `~/.alfred/pending_talks.json` |
 | Voice profiles | `~/.alfred/voice_profiles/` |
 | Optional service secrets, such as Spotify (read only) | `~/.alfred/secrets.env` |
 | Logs | `~/.alfred/logs/alfred.log` |
@@ -135,9 +143,16 @@ Every write is atomic (a temporary file, then a rename). A file that cannot be r
 instead of being overwritten.
 
 Privacy in short: while Alfred is awake, your speech and any screenshots or camera frames you
-ask him to look at go to Google's Gemini API. The wake word, voice profiles, memory, notes and
+ask him to look at go to Google's Gemini API. When a conversation ends, its text goes there once more
+so that Alfred can note a summary, new facts and open promises; typed messages, and lines that look like a
+password, a code or a card number, are left out. The wake word, voice profiles, memory, notes and
 logs stay on your computer. Settings whose names contain `key`, `secret`, `token` or `password`
 are redacted from logs. There is no telemetry.
+
+**Memory** (in Settings) lists what Alfred remembers; there you can search, change and delete facts, forget
+everything, or start a short first conversation of four questions. Saying "forget that ..." works too. A notes
+folder chosen in Settings is searched first and never written to. To take over the facts of an older Alfred,
+quit Alfred and run `ALFRED_ROOT=<data folder> alfred --import-memory <old>/memory/long_term.json`.
 
 ## Optional programs
 

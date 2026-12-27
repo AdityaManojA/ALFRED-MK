@@ -61,7 +61,8 @@ fn install_registers_every_tool_with_its_legacy_schema() {
             "browser_task",
             "code_helper",
             "dev_agent",
-            "show_on_screen"
+            "show_on_screen",
+            "skills"
         ]
     );
     assert_matches_legacy(&bed.registry, &names);

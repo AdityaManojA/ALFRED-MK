@@ -84,3 +84,60 @@ async fn late_transcript_text_does_not_reopen_the_turn() {
     assert!(has(": Good") && has(": ... morning.") && has("User: hello"), "{log}");
     r.finish();
 }
+
+// ---- the talk after it is over ----
+#[tokio::test(start_paused = true)]
+async fn sleep_keeps_the_talk_marks_typed_text_and_learns() {
+    let r = Rig::new().start().await;
+    r.push([Ev::InputText("tea please".into())]).await;
+    r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
+    r.session.send_user_text("a pasted letter", "ui");
+    r.settle().await;
+    r.reply([Ev::OutputText("I see.".into()), Ev::Audio(pcm())]).await;
+    r.session.sleep("asked");
+    r.settle().await;
+    let want = "User: tea please\nAlfred: Certainly.\nUser (typed): a pasted letter\nAlfred: I see.";
+    assert_eq!(*r.memory.0.lock(), [want]);
+    assert_eq!(*r.llm.asked.lock(), ["learn"]);
+    assert!(r.transcripts().contains(&(Role::User, "a pasted letter".into(), true)));
+    r.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cleared_chat_is_not_kept() {
+    let r = Rig::new().start().await;
+    for _ in 0..2 {
+        r.push([Ev::InputText("tea please".into())]).await;
+        r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
+    }
+    r.session.clear_chat();
+    r.settle().await;
+    r.session.sleep("asked");
+    r.settle().await;
+    assert!(r.memory.0.lock().is_empty() && r.llm.asked.lock().is_empty());
+    r.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_model_after_sleep_does_not_hold_up_quitting() {
+    let r = Rig::new().start().await;
+    for _ in 0..2 {
+        r.push([Ev::InputText("tea please".into())]).await;
+        r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
+    }
+    *r.memory.1.lock() = Some(r.hold.clone());
+    r.session.sleep("asked");
+    let begun = tokio::time::Instant::now();
+    r.core.bus.publish(Event::ShuttingDown);
+    // settle() would wait for the model, and time must not pass: the goodbye has a limit
+    for _ in 0..2000 {
+        if r.ended() && !r.llm.asked.lock().is_empty() {
+            break;
+        }
+        r.yields().await;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(*r.llm.asked.lock(), ["learn"]);
+    assert!(r.ended() && begun.elapsed().is_zero());
+    r.finish();
+}

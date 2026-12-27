@@ -1,4 +1,5 @@
 //! Session rules 1-10 against the fake link, fake audio and tokio's paused clock.
+mod asleep;
 mod fake_link;
 mod jobs;
 mod late;
@@ -337,7 +338,6 @@ async fn rule5_then_sleep_runs_after_the_reply_was_spoken() {
         Ok(ToolResult { text: "Going to sleep.".into(), then: Then::Sleep, ..Default::default() })
     };
     let r = Rig::new().tool("go_to_sleep", |t| t, bye).start().await;
-    r.llm.reply("They said hello.");
     for _ in 0..2 {
         r.push([Ev::InputText("hello".into())]).await;
         r.reply([Ev::OutputText("Hello.".into()), Ev::Audio(pcm())]).await;
@@ -349,8 +349,7 @@ async fn rule5_then_sleep_runs_after_the_reply_was_spoken() {
     r.speaker.drain();
     r.settle().await;
     assert!(!r.session.is_awake() && r.states().last() == Some(&State::Sleeping));
-    assert_eq!(*r.memory.0.lock(), ["They said hello."]);
-    assert!(r.llm.asked.lock()[0].ends_with("User: hello\nAlfred: Hello.\nUser: hello\nAlfred: Hello."));
+    assert_eq!(*r.memory.0.lock(), ["User: hello\nAlfred: Hello.\nUser: hello\nAlfred: Hello."]);
     r.finish();
 }
 
@@ -400,6 +399,21 @@ async fn a_routine_runs_its_steps_through_one_loop_guard() {
     let once = "hi / [ALREADY_DONE] echo already ran for this request. Result: hi / Unknown tool: nope";
     assert_eq!(texts[..2], [once, once]); // a fresh guard per top-level call
     assert!(texts[2].contains("Too many tool calls")); // recursion is capped
+    r.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scheduled_job_may_repeat_the_calls_of_the_last_one() {
+    let r = Rig::new().tool("echo", |t| t, |_, _| Ok("hi".into())).start().await;
+    for id in ["1", "2"] {
+        r.session.say(Prompt::tagged("SCHEDULED_JOB", "Scheduled job: news").tools_allowed());
+        r.settle().await;
+        r.push([calls(&[(id, "echo")])]).await;
+        r.reply([Ev::Audio(pcm())]).await;
+        r.advance(5.0).await;
+    }
+    let texts: Vec<String> = r.replies().into_iter().map(|x| x.1).collect();
+    assert_eq!(texts, ["hi", "hi"]);
     r.finish();
 }
 
@@ -565,7 +579,7 @@ async fn rule7_ten_idle_minutes_send_only_keepalives() {
     for pair in sent.chunks(2) {
         assert_eq!(pair, [ClientMsg::Audio(vec![0; 1600]), ClientMsg::AudioEnd]);
     }
-    assert_eq!((r.handles().len(), r.workers.spawned()), (1, 0));
+    assert_eq!((r.handles().len(), r.workers.spawned()), (1, 1)); // one look at the start for kept talks
     r.finish();
 }
 
@@ -640,9 +654,8 @@ async fn rule8_states_link_status_and_ducking() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_says_goodbye_saves_a_summary_and_ends() {
+async fn shutdown_says_goodbye_keeps_the_talk_and_asks_no_model() {
     let r = Rig::new().start().await;
-    r.llm.reply("They talked about tea.");
     for _ in 0..2 {
         r.push([Ev::InputText("tea please".into())]).await;
         r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
@@ -655,7 +668,9 @@ async fn shutdown_says_goodbye_saves_a_summary_and_ends() {
     r.speaker.drain();
     r.settle().await;
     assert!(r.ended() && !r.mic.is_on());
-    assert_eq!(*r.memory.0.lock(), ["They talked about tea."]);
+    let said = "User: tea please\nAlfred: Certainly.";
+    assert_eq!(*r.memory.0.lock(), [format!("{said}\n{said}")]);
+    assert!(r.llm.asked.lock().is_empty());
     assert_eq!(r.seen(EventKind::QuitRequested), []);
     r.finish();
 }

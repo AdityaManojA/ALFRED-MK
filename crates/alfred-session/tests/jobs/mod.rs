@@ -88,7 +88,6 @@ async fn a_late_result_cannot_act_until_the_user_speaks() {
 #[tokio::test(start_paused = true)]
 async fn the_late_answer_to_a_screen_question_stays_private() {
     let r = setup().tool("save_memory", |t| t, |_, _| Ok("Saved.".into())).start().await;
-    r.llm.reply("They talked about tea.");
     let text = "ask about my hidden plan".to_owned();
     r.publish(Event::UserText { text, source: "screen".into() }).await;
     acknowledged(&r, "1", "hidden").await;
@@ -105,8 +104,8 @@ async fn the_late_answer_to_a_screen_question_stays_private() {
     assert!(r.replies()[1].1.starts_with("Not saved"), "{:?}", r.replies());
     r.reply([Ev::OutputText("A hidden answer.".into()), Ev::Audio(pcm())]).await;
     r.publish(Event::ShuttingDown).await;
-    let asks = r.llm.asked.lock().join("\n");
-    assert!(asks.contains("tea please") && !asks.contains("hidden"), "{asks}");
+    let kept = r.memory.0.lock().join("\n");
+    assert!(kept.contains("tea please") && !kept.contains("hidden"), "{kept}");
     r.finish();
 }
 

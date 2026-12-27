@@ -17,15 +17,19 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "schedule_task",
-            "Sets a spoken reminder from a phrase: 'in 10 minutes', 'at 23:35', 'at 7 pm', 'every \
-             day at 8:00 AM', 'tomorrow at 9 am'. Any other day needs the reminder tool. Put the \
-             whole request in text. With action_type='macro' it instead schedules pasting \
-             paste_text into target_app, which still asks for confirmation on screen when it is due.",
+            "Sets a spoken reminder from a phrase: 'in 10 minutes', 'at 23:35', 'every day at 8:00 AM', \
+             'tomorrow at 9 am'. Any other day needs the reminder tool. Put the whole request in text. \
+             action_type='job': at that time you do the work in text yourself and report, as in 'every \
+             morning at 8 sum up the news'. action_type='macro' pastes paste_text into target_app. Both \
+             ask on screen.",
             schedule_task,
         )
         .param("text", string("What to say, with the time: 'in 20 minutes to call Sam'."))
         .param("schedule", string("The time phrase alone, when it is not part of text."))
-        .param("action_type", string("Use 'macro' for a paste-and-run automation."))
+        .param(
+            "action_type",
+            string("Use 'job' for work to do then, 'macro' for a paste-and-run automation."),
+        )
         .param("target_app", string("Macro: application or window-title keyword."))
         .param("target_tab", string("Macro: optional browser tab-title keyword."))
         .param("paste_text", string("Macro: text pasted once the target has focus."))
@@ -107,6 +111,15 @@ fn schedule_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     if message.is_empty() {
         bail!("What should the reminder say?");
     }
+    if args.str("action_type").to_lowercase() == "job" {
+        // Always confirmed: a job uses tools later, perhaps with nobody there, and may not plant more jobs.
+        let (key, title) = (format!("schedule_job:{when}:{message}"), format!("Let Alfred do this: {said}"));
+        let text = message.clone();
+        return Ok(ctx.confirm(&key, &title, &message, move || {
+            scheduler.add("scheduled job", when, recurrence, "job", text.clone().into())?;
+            Ok(format!("Job scheduled. {said}: {text}."))
+        }));
+    }
     scheduler.add("voice reminder", when, recurrence, "reminder", message.clone().into())?;
     Ok(format!("Reminder set. {said}: {message}."))
 }
@@ -130,6 +143,9 @@ fn describe(task: &Value, now: NaiveDateTime) -> String {
     let mut said = scheduler::message(task);
     if said.is_empty() {
         said = task.s("name").to_owned();
+    }
+    if task.s("action_type") == "job" {
+        said = format!("job: {said}");
     }
     match scheduler::due(task) {
         Some(at) if task.s("recurrence") == "daily" => format!("{said}, every day at {}", clock12(at)),

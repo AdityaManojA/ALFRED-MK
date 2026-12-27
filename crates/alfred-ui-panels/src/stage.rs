@@ -147,6 +147,11 @@ impl Stage {
         }
     }
 
+    /// The user goes to another app, or the window is hidden.
+    pub fn leave(&mut self) {
+        self.focused = false;
+        self.frame(vec![]);
+    }
     /// The user goes to another app and comes back.
     pub fn leave_and_return(&mut self) {
         for focused in [false, true] {
@@ -179,10 +184,31 @@ impl Stage {
     }
     /// The panels on screen, by accessible name.
     pub fn panels(&self) -> Vec<(String, Rect)> {
-        let names =
-            ["Notices", "Status", "Details", "Picture", "Confirmation", "Settings", "Setup", "Permissions"];
-        let ids = ["toasts", "pills", "content", "image", "confirm", "settings", "setup", "permissions"];
-        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8]);
+        let names = [
+            "Notices",
+            "Status",
+            "Details",
+            "Picture",
+            "Confirmation",
+            "Settings",
+            "Setup",
+            "Permissions",
+            "Memory",
+            "Guide",
+        ];
+        let ids = [
+            "toasts",
+            "pills",
+            "content",
+            "image",
+            "confirm",
+            "settings",
+            "setup",
+            "permissions",
+            "memory",
+            "guide",
+        ];
+        let shown = ids.iter().zip(names).zip([0, 1, 2, 3, 5, 6, 7, 8, 9, 10]);
         shown
             .filter(|(_, i)| self.overlays[*i].visible())
             .map(|((id, name), _)| {

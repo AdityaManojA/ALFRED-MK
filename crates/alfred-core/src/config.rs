@@ -84,6 +84,7 @@ pub fn defaults() -> Map<String, Value> {
         "language": "English", "model_live": "", "model_fast": "", "model_smart": "",
         "model_steps": "", "model_search": "",
         "type_shortcut": "", "screen_shortcut": "rcmd+down", "window_shortcut": "",
+        "notes_folder": "", "sound_effects": false,
     });
     match table {
         Value::Object(m) => m,

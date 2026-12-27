@@ -119,6 +119,8 @@ events! {
     CloseImage,
     ConfirmRequested { key: String, title: String, detail: String, timeout_s: f64 },
     ConfirmClosed { key: String, outcome: Outcome },
+    /// After a Yes: the action has run.
+    ConfirmDone { key: String, ok: bool },
     /// reason: "missing_key" | "invalid_key"
     NeedsSetup { reason: String },
     AudioStatus { input: String, output: String, ok: bool, detail: String },
@@ -165,6 +167,13 @@ events! {
     OpenSettings,
     /// row: the permission something just failed for.
     OpenPermissions { row: Option<crate::platform::Perm> },
+    OpenMemory,
+    /// page: a name in the settings sheet's list of pages.
+    OpenSettingsPage { page: String },
+    /// The first-start guide, from its first step.
+    OpenGuide,
+    /// A fresh conversation; what is remembered stays.
+    NewChat,
     QuitRequested,
     // ---- screen mode and shortcuts ----
     /// A global shortcut other than the talk key.

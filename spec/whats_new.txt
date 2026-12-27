@@ -1,0 +1,15 @@
+## 12.0.0, December 2026
+- Settings are split into pages, and the main window has buttons for common requests.
+- A guide for the first start: your name, permissions, a first try and four questions. Open it again in Settings, You.
+- A small orb beside the pointer and a capsule at the notch show what Alfred hears, says and does. Long jobs have a panel with Stop.
+- Diagrams, charts, timelines, checklists and sources as cards on the screen.
+- Right Cmd + Down: draw around something on the screen and ask about it. More shortcuts in Settings, Keys.
+- Thirty voices, a language and a model for each kind of work, in Settings.
+- Look only: Alfred reads but never clicks or types. In Settings, Jobs and focus.
+- Skills: say "learn this" after a job and Alfred keeps the steps. They are listed in Settings, Skills.
+- Scheduled jobs: "every day at 8 sum up the news". Alfred asks once before he puts a job on the schedule.
+- Quiet sound effects, off until you turn them on in Settings, Voice and sound.
+- Memory page: see, change and delete what Alfred remembers.
+- Permissions page: what macOS allows, with a repair button for each.
+- Alfred points at things on your screen and works in tabs that are already open.
+- Alfred is written in Rust now: one program, no Python.

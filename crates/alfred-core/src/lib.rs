@@ -1,5 +1,7 @@
 //! alfred-core: every contract the other crates code against. No third-party type leaks
 //! out of here except serde_json::Value, chrono dates and tokio's mpsc.
+#![recursion_limit = "256"] // the json! table of the defaults is that long
+
 pub mod audio;
 pub mod boot;
 pub mod bus;
@@ -19,6 +21,7 @@ pub mod paths;
 pub mod platform;
 pub mod proc;
 pub mod services;
+pub mod skills;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;

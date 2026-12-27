@@ -331,10 +331,57 @@ fn search_documents_reads_text_only() {
     e.put("Documents/big.txt", format!("deposit march{}", " ".repeat(2_000_001)));
     let search = |args: Value| e.bed.call("search_documents", args);
     let out = search(json!({"words": "deposit MARCH"}));
-    assert!(out.starts_with("1 file mention deposit march") && out.ends_with("lease.txt"), "{out}");
+    assert!(out.starts_with("1 file mention deposit march") && out.contains("lease.txt\n"), "{out}");
+    assert!(out.ends_with("\n  line 1: The Deposit is due in March."), "{out}");
     assert_eq!(e.shown(), "Files containing deposit march");
-    assert!(search(json!({"words": "deposit", "folder": "downloads"})).ends_with("other.md"));
+    assert!(
+        search(json!({"words": "deposit", "folder": "downloads"}))
+            .ends_with("other.md\n  line 1: deposit only")
+    );
     assert_eq!(search(json!({"words": "unicorn"})), "No text file mentions unicorn.");
+}
+
+#[test]
+fn search_documents_quotes_lines_and_hides_what_is_private() {
+    let e = env();
+    let search = |args: Value| e.bed.call("search_documents", args);
+    let long = format!("{} é the lease {}", "a ".repeat(300), "b ".repeat(300));
+    e.put("Documents/long.txt", format!("nothing\nthe rent\n{long}\nlease and rent"));
+    let out = search(json!({"words": "lease rent"}));
+    assert!(out.ends_with("\n  line 4: lease and rent\n  line 2: the rent"), "{out}");
+    let out = search(json!({"words": "é"}));
+    assert!(out.contains("  line 3: …") && out.contains("é the lease") && out.ends_with('…'), "{out}");
+    assert!(out.lines().last().unwrap().chars().count() < 220);
+    e.put("Documents/wifi.txt", "the router password is hunter2");
+    let out = search(json!({"words": "router"}));
+    assert!(out.ends_with("\n  line 1: (hidden)"), "{out}");
+    e.bed.core.config.set("gemini_api_key", "stored-secret-1".into()).unwrap();
+    e.put("Documents/notes.yaml", "gecko_password: hunter2\ngecko: stored-secret-1");
+    let out = search(json!({"words": "gecko"}));
+    assert!(out.ends_with("\n  line 1: (hidden)\n  line 2: (hidden)"), "{out}");
+    e.put("Desktop/old/long_term.json", r#"{"notes": "zebra"}"#);
+    assert_eq!(search(json!({"words": "zebra"})), "No text file mentions zebra.");
+    for i in 0..7 {
+        e.put(&format!("Downloads/n{i}.txt"), "walrus");
+    }
+    let out = search(json!({"words": "walrus"}));
+    assert_eq!((out.matches("  line 1: walrus").count(), out.matches(".txt").count()), (5, 7));
+}
+
+#[test]
+fn search_documents_looks_in_the_notes_first() {
+    let e = env();
+    let search = |args: Value| e.bed.call("search_documents", args);
+    let notes = json!({"words": "plan", "folder": "Notes"});
+    assert_eq!(search(notes.clone()), "No notes folder is chosen. Pick one in Settings.");
+    let note = e.put("Documents/Vault/a.md", "the plan");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    e.put("Documents/newer.md", "another plan");
+    let vault = std::path::Path::new(&note).parent().unwrap().to_string_lossy().into_owned();
+    e.bed.core.config.set("notes_folder", vault.into()).unwrap();
+    let all = search(json!({"words": "plan"}));
+    assert!(all.starts_with("2 files") && all.find("a.md") < all.find("newer.md"), "{all}");
+    assert!(search(notes).starts_with("1 file mention plan"));
 }
 
 #[test]

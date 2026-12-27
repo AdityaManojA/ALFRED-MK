@@ -72,6 +72,20 @@ impl Guard {
         }
         Ok(found)
     }
+    /// The folder in Settings when it exists and may be read; None for "", a file, "/" or the whole home.
+    pub fn notes_folder(&self, saved: &str) -> Option<PathBuf> {
+        let found = self.check_read(Some(saved.trim()).filter(|s| !s.is_empty())?).ok()?;
+        let whole = found.parent().is_none() || same(&found, &real(self.paths.user_home()));
+        (found.is_dir() && !whole).then_some(found)
+    }
+    /// What Alfred keeps about the user, also in the folder of another Alfred: never a search result.
+    pub fn is_own_data(&self, path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let data = self.paths.data_root();
+        ["long_term.", "clipboard_history."].iter().any(|n| name.starts_with(n))
+            || ["memory", "config", "data"].iter().any(|d| inside(path, &data.join(d)))
+            || inside(path, self.paths.home_root())
+    }
     /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
     /// the code root, data root or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
@@ -235,6 +249,24 @@ mod tests {
         assert!(g.check_write(&format!("{alias}/Library/x.plist")).is_err());
         assert!(g.check_read(&format!("{alias}/Documents/r.pdf")).is_ok());
         assert!(g.is_protected_root(Path::new(&alias)));
+    }
+
+    #[test]
+    fn the_notes_folder_and_alfreds_own_data() {
+        let (_bed, g, home) = guard();
+        std::fs::create_dir_all(home.join("Documents/Vault")).unwrap();
+        std::fs::write(home.join("Documents/a.md"), "x").unwrap();
+        let at = |p: &str| home.join(p).to_string_lossy().into_owned();
+        assert_eq!(g.notes_folder(&at("Documents/Vault")), Some(home.join("Documents/Vault")));
+        for bad in ["", "  ", "/", &at(""), &at("Documents/a.md"), &at("Documents/gone"), &at(".ssh")] {
+            assert_eq!(g.notes_folder(bad), None, "{bad}");
+        }
+        for own in
+            ["app/memory/x.json", "app/config/a.txt", ".alfred/lists.json", "Desktop/old/long_term.json"]
+        {
+            assert!(g.is_own_data(&home.join(own)), "{own}");
+        }
+        assert!(!g.is_own_data(&home.join("Documents/a.md")) && !g.is_own_data(&home.join("app/readme.md")));
     }
 
     #[test]

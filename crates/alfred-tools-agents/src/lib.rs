@@ -7,6 +7,7 @@ mod claude;
 mod code;
 mod meaning;
 mod show;
+mod skills;
 
 use alfred_core::{Boot, Registry, Res};
 pub use show::{candidates, ring_in_page};
@@ -19,6 +20,7 @@ pub fn register(reg: &mut Registry) {
     claude::register(reg);
     code::register(reg);
     show::register(reg);
+    skills::register(reg);
 }
 
 pub fn install(boot: &mut Boot) -> Res<()> {

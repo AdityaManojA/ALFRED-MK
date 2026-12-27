@@ -55,7 +55,6 @@ async fn a_closed_screen_mode_sends_no_picture() {
 #[tokio::test(start_paused = true)]
 async fn typed_words_about_the_screen_stay_out_of_the_memory() {
     let r = Rig::new().start().await;
-    r.llm.reply("They talked about tea.");
     r.publish(typed("my hidden plan", "screen")).await;
     r.reply([Ev::OutputText("A hidden answer.".into()), Ev::Audio(pcm())]).await;
     for _ in 0..2 {
@@ -63,8 +62,8 @@ async fn typed_words_about_the_screen_stay_out_of_the_memory() {
         r.reply([Ev::OutputText("Certainly.".into()), Ev::Audio(pcm())]).await;
     }
     r.publish(Event::ShuttingDown).await;
-    let asks = r.llm.asked.lock().join("\n");
-    assert!(asks.contains("tea please") && !asks.contains("hidden"), "{asks}");
+    let kept = r.memory.0.lock().join("\n");
+    assert!(kept.contains("tea please") && !kept.contains("hidden"), "{kept}");
     assert!(r.seen(EventKind::Transcript).len() > 4, "they are still shown");
     r.finish();
 }
@@ -145,7 +144,6 @@ async fn screen_mode_and_the_talk_key_do_not_let_go_for_each_other() {
 #[tokio::test(start_paused = true)]
 async fn a_late_transcript_does_not_make_the_private_reply_public() {
     let r = Rig::new().tool("save_memory", |t| t, |_, _| Ok("Saved.".into())).start().await;
-    r.llm.reply("They talked about tea.");
     r.publish(typed("my hidden plan", "screen")).await;
     r.push([Ev::InputText("hm".into())]).await; // from before the question
     r.push([calls(&[("1", "save_memory")])]).await;
@@ -162,7 +160,7 @@ async fn a_late_transcript_does_not_make_the_private_reply_public() {
     assert_eq!(replies[0], "Not saved: screen questions are not remembered.");
     assert_eq!(replies[1], "Saved.", "{replies:?}");
     r.publish(Event::ShuttingDown).await;
-    let asks = r.llm.asked.lock().join("\n");
-    assert!(asks.contains("tea please") && !asks.contains("hidden"), "{asks}");
+    let kept = r.memory.0.lock().join("\n");
+    assert!(kept.contains("tea please") && !kept.contains("hidden"), "{kept}");
     r.finish();
 }

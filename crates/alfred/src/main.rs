@@ -12,7 +12,7 @@ use alfred_core::{Boot, Core, Res, Services, json};
 use alfred_ui_kit::UiDeps;
 
 const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch-demo | --browser-task GOAL [options] | --point TARGET [options]
-              | --drill [options] | --screen-mode FILE X,Y X,Y ... | --shortcut KEYS]
+              | --drill [options] | --screen-mode FILE X,Y X,Y ... | --shortcut KEYS | --import-memory FILE]
 
   (nothing)  run the app
   --check    build everything without a window, microphone or connection, and print what works
@@ -49,6 +49,9 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch
              picture of the place into FILE (JPEG), ask a question, close (2 s). No connection.
   --shortcut KEYS
              how a shortcut such as rcmd+down is read, what clashes, and whether macOS takes it
+  --import-memory FILE
+             add the facts of an older Alfred's memory/long_term.json that this one lacks, and print
+             their names. Quit Alfred first. ALFRED_ROOT=FOLDER names the data folder to add them to.
 ";
 
 fn main() {
@@ -87,6 +90,22 @@ fn main() {
             }),
             None => usage(),
         },
+        ["--import-memory", file] => {
+            let core = wiring::core(real());
+            match alfred_gemini::import_memory(&core, file.as_ref()) {
+                Ok((added, private)) => {
+                    say(&added.iter().map(|name| format!("{name}\n")).collect::<String>());
+                    let into = core.paths.memory_file();
+                    say(&format!("{} facts added to {}", added.len(), into.display()));
+                    say(&format!(", {private} left out because they look like a password or number.\n"));
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
         ["--drill", ref job @ ..] => match drill_cli::parse(job) {
             Some(job) => match drill_cli::core(real()) {
                 Ok(core) => with_core(core, |boot, _| match drill_cli::run(boot, &job) {

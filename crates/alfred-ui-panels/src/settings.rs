@@ -1,5 +1,7 @@
 //! SettingsSheet: the one settings surface. Read from Config when it opens; every control writes
 //! at once, on a worker. Nothing here calls the backend.
+mod pages;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -9,6 +11,7 @@ use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
 use alfred_core::config::{LANGUAGES, VOICES};
 use alfred_core::keys::Shortcut;
 use alfred_core::platform::Platform;
+use alfred_core::skills::{self, Skill};
 use alfred_core::text::elide;
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, theme};
@@ -23,7 +26,7 @@ use crate::setup::KeyField;
 use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 16] = [
+const TOGGLES: [&str; 17] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -40,6 +43,7 @@ const TOGGLES: [&str; 16] = [
     "text_only",
     "voice_interrupt",
     "duck_while_listening",
+    "sound_effects",
 ];
 /// The jobs a model can be picked for, and the models offered; empty is automatic.
 const LIVE_MODELS: &[&str] =
@@ -64,14 +68,74 @@ const TEXTS: [&str; 3] = ["assistant_name", "user_name", "distracting_sites"];
 /// It shows only while the marks on the screen are on.
 const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
 
+/// Shown while the mouse rests on the control of a setting.
+const HELP: [(&str, &str); 30] = [
+    ("assistant_name", "What he calls himself. The wake word stays Alfred."),
+    ("user_name", "What Alfred calls you."),
+    ("voice_name", "How Alfred sounds. A new voice starts a fresh conversation."),
+    ("thinking_enabled", "Better with hard questions, but each answer takes longer."),
+    ("proactive_audio", "Alfred stays silent when you talk to somebody else."),
+    ("input_device", "What Alfred hears you with."),
+    ("output_device", "Where Alfred's voice comes from."),
+    ("sound_effects", "A short soft note when he wakes, asks for a Yes, is done or has failed."),
+    (
+        "wake_word_enabled",
+        "Alfred sleeps when it is quiet and wakes when you say his name. Off: he stays awake.",
+    ),
+    ("push_to_talk_enabled", "Alfred hears you only while you hold the hotkey, or Ctrl+Space in his window."),
+    ("morning_brief_enabled", "The first time he wakes each day, Alfred sums up your day."),
+    ("proactive_checkins", "After a long silence Alfred may start to talk by himself, while he is awake."),
+    ("system_alerts", "Alfred tells you when the processor or the memory is nearly full."),
+    ("wellbeing_remarks", "Alfred may suggest a break, or sleep when it is late."),
+    ("ui_frosted", "What is behind the window shows through, blurred."),
+    ("screen_marks", "Rings and labels on the screen where Alfred points, clicks or types."),
+    ("start_at_login", "Alfred starts by himself when you log in to this Mac."),
+    ("language", "What Alfred speaks. Automatic follows the language you use."),
+    ("text_only", "Alfred writes his answers and says nothing aloud."),
+    ("voice_interrupt", "Alfred stops when you start to talk. With loud speakers he may hear himself."),
+    ("duck_while_listening", "Music and videos in other apps get quieter while you talk to Alfred."),
+    ("pointer_orb", "A small orb near the mouse shows your words and his answer while something goes on."),
+    (
+        "notch_capsule",
+        "The black shape at the notch shows what Alfred is doing, with Stop and the microphone.",
+    ),
+    ("look_only", "Alfred can read pages and apps, but clicks, typing and keys are refused."),
+    ("distracting_sites", "In a focus session Alfred reminds you when one of these is in front."),
+    ("model_live", "The model you talk with. A change starts a fresh conversation."),
+    ("model_fast", "For short jobs such as a translation."),
+    ("model_smart", "For writing and longer summaries."),
+    ("model_steps", "Decides each step when Alfred works in a page or an app."),
+    ("model_search", "Looks things up on the web."),
+];
+fn help(key: &str) -> &'static str {
+    HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
+}
+
+/// Name and rows of each page, in the order of the list on the left. New pages go at the end.
+const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 12] = [
+    ("You", SettingsSheet::page_you),
+    ("Voice and sound", SettingsSheet::page_voice),
+    ("Keys", SettingsSheet::page_keys),
+    ("Proactive", SettingsSheet::page_proactive),
+    ("Window", SettingsSheet::page_window),
+    ("Data", SettingsSheet::page_data),
+    ("Phone", SettingsSheet::page_phone),
+    ("Gemini key", SettingsSheet::page_key),
+    ("Skills", SettingsSheet::page_skills),
+    ("What's new", SettingsSheet::page_news),
+    ("Jobs and focus", SettingsSheet::page_jobs),
+    ("Models", SettingsSheet::page_models),
+];
+/// Width of the list of pages.
+const SIDE: f32 = 132.0;
+
 type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
-/// Shows a folder dialog starting at a path and hands over the answer later, on any thread.
-pub(crate) type PickFolder = Box<dyn Fn(&Core, PathBuf, Picked)>;
+/// Shows a folder dialog with a title, starting at a path, and hands over the answer later, on any thread.
+pub(crate) type PickFolder = Box<dyn Fn(&Core, &str, PathBuf, Picked)>;
 
 /// The system dialog. It must start on the main thread; only the waiting happens on a worker.
-pub(crate) fn pick_folder(core: &Core, start: PathBuf, done: Picked) {
-    let dialog =
-        rfd::AsyncFileDialog::new().set_title("Choose the data folder").set_directory(start).pick_folder();
+pub(crate) fn pick_folder(core: &Core, title: &str, start: PathBuf, done: Picked) {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title).set_directory(start).pick_folder();
     let wait = move || done(block_on(dialog).map(|f| f.path().to_owned()));
     core.workers.spawn("pick-folder", Box::new(wait));
 }
@@ -101,6 +165,9 @@ enum Done {
     /// What to say about the chosen folder; None when the dialog was cancelled.
     /// None: cancelled. Err: what to say.
     Folder(Option<Result<PathBuf, &'static str>>),
+    /// The same for the notes folder.
+    Notes(Option<Result<PathBuf, &'static str>>),
+    Skills(Vec<Skill>),
 }
 
 /// Changes waiting to be written, and whether a worker is writing. One writer at a time, so two
@@ -138,6 +205,10 @@ pub struct SettingsSheet {
     linked: bool,
     pairing: Option<(String, String)>,
     qr: Option<TextureHandle>,
+    /// The number of the page on show.
+    page: usize,
+    /// None until the worker has read them.
+    skills: Option<Vec<Skill>>,
 }
 
 impl SettingsSheet {
@@ -149,6 +220,7 @@ impl SettingsSheet {
     ) -> Self {
         let (rx, _sub) = core.bus.channel(&[
             EventKind::OpenSettings,
+            EventKind::OpenSettingsPage,
             EventKind::WakeStatus,
             EventKind::EnrolVoiceProgress,
             EventKind::PhonePairing,
@@ -182,6 +254,8 @@ impl SettingsSheet {
             linked: false,
             pairing: None,
             qr: None,
+            page: 0,
+            skills: None,
         }
     }
 
@@ -191,7 +265,8 @@ impl SettingsSheet {
         self.texts = TEXTS.map(|k| (k, config.str(k))).into();
         self.texts.insert("voice_name", config.voice_name());
         let models = MODELS.iter().map(|m| m.1);
-        for key in ["input_device", "output_device", "language", "pointer_orb"].into_iter().chain(models) {
+        let picked = ["input_device", "output_device", "language", "pointer_orb", "notes_folder"];
+        for key in picked.into_iter().chain(models) {
             self.texts.insert(key, config.str(key));
         }
         self.saved = self.texts.clone();
@@ -210,6 +285,8 @@ impl SettingsSheet {
                 names.inspect_err(|e| log::warn!("settings.devices kind={kind:?} {e}")).unwrap_or_default()
             }))
         });
+        let paths = self.core.paths.clone();
+        self.work("list-skills", move || Done::Skills(skills::list(&paths)));
     }
 
     /// Runs `job` on a worker; its result comes back in logic().
@@ -262,18 +339,29 @@ impl SettingsSheet {
         }
     }
 
-    fn close(&mut self) {
+    /// What was typed on the page that goes away is kept; a key is not.
+    fn turn_to(&mut self, page: usize) {
         for key in TEXTS {
             self.commit(key);
         }
         self.key.wipe();
         self.shortcuts.stop();
+        self.page = page;
+    }
+    fn close(&mut self) {
+        self.turn_to(0);
         self.open = false;
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
             Event::OpenSettings if !self.open => self.load(),
+            Event::OpenSettingsPage { page } => {
+                if !self.open {
+                    self.load();
+                }
+                self.turn_to(PAGES.iter().position(|p| p.0 == page).unwrap_or(0));
+            }
             Event::WakeStatus { status } => {
                 self.wake = match status {
                     WakeState::Ready => "Listening for the wake word.",
@@ -315,9 +403,18 @@ impl SettingsSheet {
                 }
             }
             Done::Devices(names) => self.devices = Some(names),
+            Done::Skills(all) => self.skills = Some(all),
             Done::Qr(picture) => {
                 let look = TextureOptions::NEAREST;
                 self.qr = picture.map(|p| self.ctx.load_texture("pairing", p, look));
+            }
+            Done::Notes(answer) => {
+                self.picking = false;
+                match answer {
+                    Some(Ok(folder)) => self.set_notes(folder.to_string_lossy().into_owned()),
+                    Some(Err(note)) => self.note = note,
+                    None => {}
+                }
             }
             Done::Folder(answer) => {
                 self.picking = false;
@@ -373,7 +470,7 @@ impl SettingsSheet {
                 .hint_text(hint)
                 .desired_width(width)
                 .align(egui::Align2::LEFT_CENTER);
-            let response = ui.add(field);
+            let response = ui.add(field).on_hover_text(help(key));
             left = response.lost_focus();
             response
         });
@@ -383,7 +480,7 @@ impl SettingsSheet {
     }
     fn toggle(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
         let on = self.flags.entry(key).or_default();
-        if ui.checkbox(on, label).changed() {
+        if ui.checkbox(on, label).on_hover_text(help(key)).changed() {
             let on = *on;
             self.save(key, on.into());
         }
@@ -404,6 +501,7 @@ impl SettingsSheet {
                     }
                 })
                 .response
+                .on_hover_text(help(key))
         });
         if let Some(value) = picked.filter(|v| *v != now) {
             self.texts.insert(key, value.clone());
@@ -447,15 +545,41 @@ impl SettingsSheet {
             let _ = tx.send(Done::Folder(answer));
             ctx.request_repaint();
         };
-        (self.pick)(&self.core, self.core.paths.data_root(), Box::new(picked));
+        (self.pick)(&self.core, "Choose the data folder", self.core.paths.data_root(), Box::new(picked));
+    }
+    fn change_notes(&mut self) {
+        self.picking = true;
+        let (guard, tx, ctx) = (self.core.guard.clone(), self.done.0.clone(), self.ctx.clone());
+        let picked = move |folder: Option<PathBuf>| {
+            let answer = folder.map(|f| {
+                guard.notes_folder(&f.to_string_lossy()).ok_or("Alfred cannot use that folder for notes.")
+            });
+            let _ = tx.send(Done::Notes(answer));
+            ctx.request_repaint();
+        };
+        let start = self.core.paths.user_home().join("Documents");
+        (self.pick)(&self.core, "Choose your notes folder", start, Box::new(picked));
+    }
+    fn set_notes(&mut self, folder: String) {
+        self.texts.insert("notes_folder", folder.clone());
+        self.save("notes_folder", folder.into());
     }
 
     // ---- the sheet ----
     fn body(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
+        PAGES[self.page].1(self, ui);
+    }
+    fn page_you(&mut self, ui: &mut Ui) {
         Self::section(ui, "Identity");
         self.text(ui, "Assistant name", "assistant_name", "");
         self.text(ui, "Your name", "user_name", "How to address you");
+        if Self::button(ui, "The guide from the first start", "Open guide", true) {
+            self.close();
+            self.core.bus.publish(Event::OpenGuide);
+        }
+    }
+    fn page_voice(&mut self, ui: &mut Ui) {
         Self::section(ui, "Voice");
         self.choice(ui, "Voice", "voice_name", &VOICES.map(|(v, how)| (format!("{v}, {how}"), v.to_owned())));
         if Self::button(ui, "Hear this voice", "Play sample", true) {
@@ -474,6 +598,7 @@ impl SettingsSheet {
         self.device(ui, "Microphone", "input_device", 0);
         self.device(ui, "Speaker", "output_device", 1);
         self.toggle(ui, "Lower other sound while I talk", "duck_while_listening");
+        self.toggle(ui, "Quiet sound effects", "sound_effects");
         Self::section(ui, "Wake word");
         self.toggle(ui, "Wake word", "wake_word_enabled");
         Self::info(ui, self.wake);
@@ -486,17 +611,23 @@ impl SettingsSheet {
             }
         }
         Self::info(ui, &self.enrol);
+    }
+    fn page_keys(&mut self, ui: &mut Ui) {
         Self::section(ui, "Keys");
         self.toggle(ui, "Push to talk", "push_to_talk_enabled");
         for which in Shortcut::ALL.into_iter().filter(|s| s.available()) {
             Self::row(ui, which.label(), |ui, width| self.shortcuts.show(ui, which, width));
         }
         Self::info(ui, &self.shortcuts.note());
+    }
+    fn page_proactive(&mut self, ui: &mut Ui) {
         Self::section(ui, "Proactive");
         self.toggle(ui, "Morning brief", "morning_brief_enabled");
         self.toggle(ui, "Check-ins", "proactive_checkins");
         self.toggle(ui, "System alerts", "system_alerts");
         self.toggle(ui, "Wellbeing remarks", "wellbeing_remarks");
+    }
+    fn page_window(&mut self, ui: &mut Ui) {
         Self::section(ui, "Window");
         self.toggle(ui, "Frosted background", "ui_frosted");
         self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
@@ -506,20 +637,42 @@ impl SettingsSheet {
         if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
             self.core.bus.publish(Event::OpenPermissions { row: None });
         }
-        Self::section(ui, "Jobs and focus");
-        self.toggle(ui, "Look only: never click or type", "look_only");
-        self.text(ui, "Distracting sites", "distracting_sites", "for example youtube, reddit");
+    }
+    fn page_data(&mut self, ui: &mut Ui) {
         Self::section(ui, "Data");
         Self::info(ui, &self.data_root);
         if Self::button(ui, "Data folder", "Change folder", !self.picking) {
             self.change_folder();
         }
+        let notes = self.texts.get("notes_folder").cloned().unwrap_or_default();
+        Self::info(
+            ui,
+            if notes.is_empty() { "No notes folder. Alfred only reads what is in it." } else { &notes },
+        );
+        if Self::button(ui, "Your own notes", "Choose notes folder", !self.picking) {
+            self.change_notes();
+        }
+        if !notes.is_empty() && Self::button(ui, "Stop using that folder", "Clear notes folder", true) {
+            self.set_notes(String::new());
+        }
+        if Self::button(ui, "What Alfred remembers", "Memory", true) {
+            self.core.bus.publish(Event::OpenMemory);
+        }
+    }
+    fn page_jobs(&mut self, ui: &mut Ui) {
+        Self::section(ui, "Jobs and focus");
+        self.toggle(ui, "Look only: never click or type", "look_only");
+        self.text(ui, "Distracting sites", "distracting_sites", "for example youtube, reddit");
+    }
+    fn page_models(&mut self, ui: &mut Ui) {
         Self::section(ui, "Models");
         for (label, key, models) in MODELS {
             let automatic = ("Automatic".to_owned(), String::new());
             let models = models.iter().map(|m| (m.to_string(), m.to_string()));
             self.choice(ui, label, key, &[automatic].into_iter().chain(models).collect::<Vec<_>>());
         }
+    }
+    fn page_phone(&mut self, ui: &mut Ui) {
         Self::section(ui, "Phone");
         if Self::button(ui, "Phone remote", "Pair phone", true) {
             let missing = "The phone remote is not available right now.";
@@ -536,6 +689,8 @@ impl SettingsSheet {
                 ui.vertical_centered(|ui| ui.add(picture.alt_text("Pairing code to scan with the phone")));
             }
         }
+    }
+    fn page_key(&mut self, ui: &mut Ui) {
         Self::section(ui, "API key");
         let entered = self.key.show(ui);
         if Self::button(ui, "Replace the Gemini key", "Save key", true) || entered {
@@ -567,7 +722,7 @@ impl Overlay for SettingsSheet {
     }
     fn show(&mut self, ui: &mut Ui, within: Rect) {
         self.popup_open = Popup::is_any_open(ui.ctx());
-        let width = (within.width() - 40.0).min(560.0);
+        let width = (within.width() - 40.0).min(680.0);
         let height = (within.height() - 40.0).min(680.0);
         let frosted = self.flags.get("ui_frosted").copied().unwrap_or(true);
         area(self.layer, "Settings", within)
@@ -587,7 +742,13 @@ impl Overlay for SettingsSheet {
                     });
                     // Always there, so that the rows do not jump when it changes.
                     ui.add(Label::new(RichText::new(self.note).color(theme::TEXT)).truncate());
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.body(ui));
+                    ui.horizontal_top(|ui| {
+                        self.side(ui);
+                        ui.vertical(|ui| {
+                            let page = ScrollArea::vertical().id_salt(self.page).auto_shrink(false);
+                            page.show(ui, |ui| self.body(ui));
+                        });
+                    });
                 });
             });
     }

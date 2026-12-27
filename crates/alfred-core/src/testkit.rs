@@ -420,6 +420,8 @@ pub struct FakeSession {
     pub actions: Mutex<Vec<String>>,
     pub now: Mutex<State>,
     pub awake: Mutex<bool>,
+    /// With State::Offline: only parked.
+    pub parked: Mutex<bool>,
     pub busy: Mutex<bool>,
     pub quiet_s: Mutex<f64>,
 }
@@ -430,6 +432,7 @@ impl Default for FakeSession {
             actions: Mutex::default(),
             now: Mutex::new(State::Idle),
             awake: Mutex::new(true),
+            parked: Mutex::default(),
             busy: Mutex::new(false),
             quiet_s: Mutex::new(1e6),
         }
@@ -473,6 +476,9 @@ impl SessionApi for FakeSession {
     }
     fn state(&self) -> State {
         *self.now.lock()
+    }
+    fn is_offline(&self) -> bool {
+        self.state() == State::Offline && !*self.parked.lock()
     }
     fn is_awake(&self) -> bool {
         *self.awake.lock()

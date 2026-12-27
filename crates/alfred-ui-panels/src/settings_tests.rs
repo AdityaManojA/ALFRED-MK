@@ -21,7 +21,7 @@ impl AudioDevices for Devices {
 /// The sheet alone; `folders` are the answers of the folder dialog.
 fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> Stage {
     let folders = Mutex::new(VecDeque::from(folders));
-    let pick: PickFolder = Box::new(move |_, _, done| {
+    let pick: PickFolder = Box::new(move |_, _, _, done| {
         let next = folders.lock().pop_front().unwrap();
         done(next)
     });
@@ -46,6 +46,25 @@ fn publish(s: &mut Stage, event: Event) {
     s.bed.core.bus.publish(event);
     s.settle();
 }
+/// Opens the page that has this control.
+fn turn(s: &mut Stage, label: &str) {
+    for (page, _) in PAGES {
+        if !s.nodes.iter().any(|n| n.label == label && n.focusable) {
+            s.press(page);
+            s.settle();
+        }
+    }
+}
+/// Turns the wheel until the middle of the sheet shows this control of the open page.
+fn scroll_to(s: &mut Stage, label: &str) {
+    let middle = s.rect("Close").center() + vec2(-100.0, 200.0);
+    s.frame(vec![Input::PointerMoved(middle)]);
+    let delta = vec2(0.0, middle.y - s.rect(label).center().y);
+    let (unit, modifiers) = (egui::MouseWheelUnit::Point, egui::Modifiers::NONE);
+    let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
+    s.frame(vec![Input::MouseWheel { unit, delta, phase, source, modifiers }]);
+    s.settle();
+}
 /// Opens a list and picks one of its lines.
 fn choose(s: &mut Stage, label: &str, option: &str) {
     s.press(label);
@@ -61,14 +80,42 @@ fn opens_with_every_control_and_closes() {
     assert!(!s.overlays[0].visible());
     open(&mut s);
     assert!(s.overlays[0].wants_escape());
-    let count = |s: &Stage, role| s.nodes.iter().filter(|n| n.role == role).count();
-    assert_eq!(count(&s, Role::CheckBox), TOGGLES.len());
-    assert_eq!(count(&s, Role::TextInput), TEXTS.len());
-    assert_eq!(count(&s, Role::ComboBox), 5 + MODELS.len());
-    assert_eq!(count(&s, Role::PasswordInput), 1);
-    assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
     let root = s.bed.core.paths.data_root().to_string_lossy().into_owned();
-    assert!(s.sees(&root));
+    let (mut found, mut root_seen) = ([0; 4], false);
+    let (mut helped, mut hovered) = (std::collections::HashSet::new(), 0);
+    for (page, _) in PAGES {
+        s.press(page);
+        s.settle();
+        for (n, role) in
+            found.iter_mut().zip([Role::CheckBox, Role::TextInput, Role::ComboBox, Role::PasswordInput])
+        {
+            *n += s.nodes.iter().filter(|node| node.role == role).count();
+        }
+        assert!(s.nodes.iter().filter(|n| n.focusable).all(|n| !n.label.is_empty()), "a nameless control");
+        root_seen |= s.sees(&root);
+        let settings =
+            |n: &&crate::stage::Node| matches!(n.role, Role::CheckBox | Role::TextInput | Role::ComboBox);
+        let labels: Vec<_> = s.nodes.iter().filter(settings).map(|n| n.label.clone()).collect();
+        for label in labels {
+            scroll_to(&mut s, &label);
+            let at = s.rect(&label).center();
+            s.frame(vec![Input::PointerMoved(at)]);
+            (0..10).for_each(|_| s.frame(vec![])); // it comes after a moment
+            helped.extend(HELP.iter().filter(|h| s.drawn.iter().any(|t| t == h.1)).map(|h| h.0));
+            assert_eq!(
+                helped.len(),
+                {
+                    hovered += 1;
+                    hovered
+                },
+                "no help on '{label}'"
+            );
+            s.frame(vec![Input::PointerGone]);
+            s.settle();
+        }
+    }
+    assert_eq!((found, root_seen), ([TOGGLES.len(), TEXTS.len(), 5 + MODELS.len(), 1], true));
+    assert_eq!(helped.len(), HELP.len());
     s.escape();
     assert!(!s.overlays[0].visible());
     open(&mut s);
@@ -96,6 +143,7 @@ fn each_toggle_round_trips() {
         ("Answer in text only, without sound", "text_only"),
         ("Let me talk over Alfred (best with headphones)", "voice_interrupt"),
         ("Lower other sound while I talk", "duck_while_listening"),
+        ("Quiet sound effects", "sound_effects"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -107,6 +155,7 @@ fn each_toggle_round_trips() {
     open(&mut s);
     let config = s.bed.core.config.clone();
     for (label, key) in labels {
+        turn(&mut s, label);
         let on = |s: &Stage| s.nodes.iter().find(|n| n.label == label && n.on.is_some()).unwrap().on;
         assert_eq!(on(&s), Some(!usual(key)), "{key} is loaded from the file");
         s.press(label);
@@ -123,6 +172,7 @@ fn text_fields_save_when_left() {
         let mut s = sheet(|bed| bed.core.config.set(key, "before".into()).unwrap());
         open(&mut s);
         let config = s.bed.core.config.clone();
+        turn(&mut s, label);
         assert_eq!(s.value(label), "before");
         s.press_focus(label);
         s.erase();
@@ -160,6 +210,7 @@ fn voice_and_device_choices_round_trip() {
     });
     open(&mut s);
     let config = s.bed.core.config.clone();
+    turn(&mut s, "Voice");
     assert_eq!(s.value("Voice"), "Kore, firm");
     assert_eq!(s.value("Microphone"), "System default");
     assert_eq!(s.value("Speaker"), "Old headset (not connected)");
@@ -185,6 +236,7 @@ fn voice_and_device_choices_round_trip() {
     assert_eq!(config.get("input_device"), "");
     s.escape();
     open(&mut s);
+    turn(&mut s, "Speaker");
     assert_eq!(s.value("Speaker"), "output one");
 }
 
@@ -193,15 +245,9 @@ fn the_orb_has_three_sizes_and_an_off_switch() {
     let label = "Orb beside the pointer";
     let mut s = sheet(|_| {});
     open(&mut s);
+    turn(&mut s, label);
     assert_eq!(s.value(label), "Medium");
-    // A list opens only for a row that can be seen.
-    let middle = s.rect("Close").center() + vec2(-100.0, 200.0);
-    s.frame(vec![Input::PointerMoved(middle)]);
-    let delta = vec2(0.0, middle.y - s.rect(label).center().y);
-    let (unit, modifiers) = (egui::MouseWheelUnit::Point, egui::Modifiers::NONE);
-    let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
-    s.frame(vec![Input::MouseWheel { unit, delta, phase, source, modifiers }]);
-    s.settle();
+    scroll_to(&mut s, label); // a list opens only for a row that can be seen
     for (option, value) in [("Large", "large"), ("Small", "small"), ("Medium", "medium"), ("Off", "off")] {
         choose(&mut s, label, option);
         assert_eq!((s.bed.core.config.str("pointer_orb").as_str(), s.value(label).as_str()), (value, option));
@@ -214,6 +260,7 @@ fn the_orb_has_three_sizes_and_an_off_switch() {
 fn a_sample_is_asked_for_only_by_its_button() {
     let mut s = sheet(|bed| bed.core.config.set("voice_name", "Kore".into()).unwrap());
     open(&mut s);
+    turn(&mut s, "Voice");
     choose(&mut s, "Voice", "Puck, upbeat");
     assert!(s.bed.seen(EventKind::VoiceSampleRequested).is_empty());
     s.press("Play sample");
@@ -228,8 +275,11 @@ fn a_language_and_a_model_are_picked() {
     let mut s = sheet(|_| {});
     open(&mut s);
     let config = s.bed.core.config.clone();
-    assert_eq!((s.value("Language"), s.value("Web search")), ("English".into(), "Automatic".into()));
+    turn(&mut s, "Language");
+    assert_eq!(s.value("Language"), "English");
     choose(&mut s, "Language", "Hindi");
+    turn(&mut s, "Web search");
+    assert_eq!(s.value("Web search"), "Automatic");
     choose(&mut s, "Web search", "gemini-3.5-flash");
     assert_eq!(
         (config.language(), config.model("search")),
@@ -244,7 +294,9 @@ fn a_broken_audio_stack_leaves_the_sheet_usable() {
         bed.core.config.set("input_device", "USB mic".into()).unwrap();
     });
     open(&mut s);
+    turn(&mut s, "Microphone");
     assert_eq!(s.value("Microphone"), "USB mic (not connected)");
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     assert_eq!(s.bed.core.config.get("system_alerts"), true);
 }
@@ -253,6 +305,8 @@ fn a_broken_audio_stack_leaves_the_sheet_usable() {
 fn scrolling_changes_no_value() {
     let mut s = sheet(|_| {});
     open(&mut s);
+    s.size.y = 260.0; // the page is longer than that
+    turn(&mut s, "Voice");
     let (from, voice) = (s.rect("Voice"), s.value("Voice"));
     let turn = Input::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -274,6 +328,7 @@ fn scrolling_changes_no_value() {
 fn a_setting_that_cannot_be_written_is_reported() {
     let mut s = sheet(|bed| std::fs::create_dir_all(bed.core.config.path()).unwrap());
     open(&mut s);
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     s.settle();
     assert!(s.sees("I could not save that setting."));
@@ -299,13 +354,16 @@ fn a_finished_save_leaves_a_newer_note_alone() {
     let core = core_with(&bed, bed.core.bus.clone(), later.clone());
     let mut s = sheet_on(bed, &core, vec![]);
     open(&mut s);
+    turn(&mut s, "System alerts");
     s.press("System alerts");
+    turn(&mut s, "Save key");
     s.press("Save key"); // empty: refused at once
     let jobs = std::mem::take(&mut *later.0.lock());
     jobs.into_iter().for_each(|job| job());
     s.settle();
     assert_eq!(core.config.get("system_alerts"), true);
     assert!(s.sees("That does not look like an API key."));
+    turn(&mut s, "System alerts");
     s.press("System alerts");
     assert!(!s.sees("That does not look like an API key."), "the next change clears it");
 }
@@ -328,6 +386,7 @@ fn quick_changes_reach_the_file_in_order() {
     open(&mut s);
     later.0.lock().clear(); // the device list
     for _ in 0..3 {
+        turn(&mut s, "System alerts");
         s.press("System alerts");
     }
     let jobs = std::mem::take(&mut *later.0.lock());
@@ -364,10 +423,12 @@ fn wake_status_and_voice_enrolment() {
     let mut s = sheet(|_| {});
     publish(&mut s, Event::WakeStatus { status: WakeState::Ready }); // before it is open
     open(&mut s);
+    turn(&mut s, "Enrol voice");
     assert!(s.sees("Listening for the wake word."));
     publish(&mut s, Event::WakeStatus { status: WakeState::Unavailable });
     assert!(s.sees("Not available on this computer."));
 
+    turn(&mut s, "Enrol voice");
     s.press("Enrol voice");
     s.settle();
     assert_eq!(s.bed.seen(EventKind::EnrolVoiceRequested).len(), 1);
@@ -394,9 +455,11 @@ fn a_request_nobody_hears_says_so() {
     let mut s = sheet_on(bed, &core, vec![]);
     core.bus.publish(Event::OpenSettings);
     s.settle();
+    turn(&mut s, "Enrol voice");
     s.press("Enrol voice");
     s.settle();
     assert!(s.sees("Voice enrolment is not available right now.") && !s.disabled("Enrol voice"));
+    turn(&mut s, "Pair phone");
     s.press("Pair phone");
     s.settle();
     assert!(s.sees("The phone remote is not available right now."));
@@ -406,6 +469,7 @@ fn a_request_nobody_hears_says_so() {
 fn phone_pairing_shows_the_code_and_the_picture() {
     let mut s = sheet(|_| {});
     open(&mut s);
+    turn(&mut s, "Pair phone");
     s.press("Pair phone");
     s.settle();
     assert_eq!(s.bed.seen(EventKind::PairPhoneRequested).len(), 1);
@@ -436,6 +500,7 @@ fn a_new_data_folder_is_remembered() {
     open(&mut s);
     let before = core.paths.data_root();
     let mut change = || {
+        turn(&mut s, "Change folder");
         s.press("Change folder");
         s.settle();
         (s.sees("That folder does not exist."), s.sees("Restart to use the new data folder."))
@@ -450,9 +515,37 @@ fn a_new_data_folder_is_remembered() {
 }
 
 #[test]
+fn the_notes_folder_is_picked_and_cleared() {
+    let bed = TestBed::new();
+    let (core, vault) = (bed.core.clone(), bed.dir.join("Vault"));
+    std::fs::create_dir(&vault).unwrap();
+    let home = core.paths.user_home().to_owned();
+    let mut s = sheet_on(bed, &core, vec![None, Some(home), Some(vault.clone())]);
+    open(&mut s);
+    let mut choose = || {
+        turn(&mut s, "Choose notes folder");
+        s.press("Choose notes folder");
+        s.settle();
+        (core.config.str("notes_folder"), s.sees("Alfred cannot use that folder for notes."))
+    };
+    let path = vault.to_string_lossy().into_owned();
+    assert_eq!(
+        [choose(), choose(), choose()],
+        [("".into(), false), ("".into(), true), (path.clone(), false)]
+    );
+    assert!(s.sees(&path));
+    s.press("Clear notes folder");
+    s.settle();
+    assert!(core.config.str("notes_folder").is_empty() && !s.sees(&path));
+    s.press("Memory");
+    assert_eq!(s.bed.seen(EventKind::OpenMemory).len(), 1);
+}
+
+#[test]
 fn replacing_the_key_never_shows_one() {
     let mut s = sheet(|bed| bed.core.config.set("gemini_api_key", OLD_KEY.into()).unwrap());
     open(&mut s);
+    turn(&mut s, "Save key");
     assert_eq!(s.value("Gemini API key"), "");
     s.press("Save key");
     s.settle();
@@ -464,6 +557,29 @@ fn replacing_the_key_never_shows_one() {
     assert_eq!(s.bed.seen(EventKind::ApiKeySaved).len(), 1);
     assert!(s.sees("Key saved.") && s.value("Gemini API key").is_empty());
     assert!(!s.ever_saw(OLD_KEY) && !s.ever_saw(NEW_KEY));
+}
+
+#[test]
+fn a_page_keeps_what_was_typed_when_it_goes() {
+    let mut s = sheet(|_| {});
+    open(&mut s);
+    s.press_focus("Your name");
+    s.frame(vec![Input::Text("Bruce".into())]);
+    s.press("Keys");
+    assert_eq!(s.bed.core.config.user_name(), "Bruce");
+    publish(&mut s, Event::OpenSettingsPage { page: "What's new".into() });
+    assert!(s.sees(&format!("This is version {}.", env!("CARGO_PKG_VERSION"))));
+}
+
+#[test]
+fn skills_are_listed_and_shown() {
+    let mut s = sheet(|bed| skills::save(&bed.core.paths, "Tea", "Making tea", "1. Boil.").unwrap());
+    publish(&mut s, Event::OpenSettingsPage { page: "Skills".into() });
+    assert!(s.sees("Making tea"));
+    s.press("View: Tea");
+    let shown = Event::ShowContent { title: "Tea".into(), text: "Making tea\n\n1. Boil.".into() };
+    assert_eq!(s.bed.seen(EventKind::ShowContent), [shown]);
+    assert!(!s.overlays[0].visible());
 }
 
 #[test]
@@ -497,6 +613,7 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     let recording = |s: &Stage| s.bed.seen(EventKind::RecordingShortcut).len();
     let talk = Shortcut::Talk.label();
 
+    turn(&mut s, talk);
     s.press(talk);
     assert_eq!(s.bed.seen(EventKind::RecordingShortcut), [Event::RecordingShortcut { on: true }]);
     press(&mut s, Key::A, egui::Modifiers::NONE);
@@ -532,7 +649,7 @@ fn a_right_command_shortcut_says_when_the_permission_is_missing() {
             *bed.platform.grants.lock() = vec![(Perm::Accessibility, grant)];
         });
         open(&mut s);
-        s.settle();
+        turn(&mut s, "Push to talk");
         assert_eq!(s.sees(off), told, "{combo} {grant:?}");
     }
 }

@@ -249,3 +249,51 @@ fn without_start_nothing_is_armed_and_stop_disarms() {
     bed.time.advance(600.0);
     assert!(bed.session.texts().is_empty());
 }
+
+#[test]
+fn a_job_is_given_to_the_model_with_its_tools() {
+    let (bed, s) = started();
+    add(&s, "scheduled job", 1, "daily", "job", "sum up the news".into());
+    bed.time.advance(60.0);
+    let said = bed.session.said.lock();
+    let [prompt] = said.as_slice() else { panic!("{} prompts", said.len()) };
+    assert_eq!((&*prompt.tag, &*prompt.text), ("SCHEDULED_JOB", "Scheduled job: sum up the news"));
+    assert!(prompt.tools_allowed);
+    assert_eq!(s.tasks(true).len(), 1, "again tomorrow");
+}
+
+#[test]
+fn a_due_job_waits_for_the_link() {
+    let (bed, s) = started();
+    *bed.session.now.lock() = alfred_core::State::Offline;
+    add(&s, "scheduled job", 1, "daily", "job", "sum up the news".into());
+    remind(&s, 2, "tea");
+    bed.time.advance(60.0);
+    assert!(bed.session.texts().is_empty() && bed.platform.called().is_empty());
+    bed.time.advance(60.0);
+    assert_eq!(bed.session.texts(), ["Reminder: tea"], "it holds up nothing else");
+    assert_eq!(bed.time.armed(), 1);
+    *bed.session.parked.lock() = true; // asleep: a prompt wakes the link
+    bed.time.advance(JOB_RETRY_S);
+    assert_eq!(bed.session.texts()[1..], ["Scheduled job: sum up the news"]);
+    assert_eq!(s.tasks(true)[0].s("trigger_time"), iso(mins(1 + 1440)));
+}
+
+#[test]
+fn a_job_missed_by_more_than_an_hour_is_told_once_and_not_done() {
+    let (bed, s) = started();
+    *bed.session.now.lock() = alfred_core::State::Offline;
+    add(&s, "scheduled job", 1, "daily", "job", "sum up the news".into());
+    add(&s, "scheduled job", 1, "once", "job", "tidy up".into());
+    bed.time.set_now(mins(90));
+    bed.time.advance(60.0);
+    let said = bed.session.said.lock().clone();
+    let told: Vec<_> = said.iter().map(|p| (&*p.tag, &*p.text)).collect();
+    let want = ["I missed the 09:01 job: sum up the news", "I missed the 09:01 job: tidy up"];
+    assert_eq!(told, want.map(|text| ("ANNOUNCE", text)));
+    assert_eq!(bed.platform.called()[0], "notify Missed job: sum up the news");
+    bed.time.advance(7200.0);
+    assert_eq!(bed.session.texts().len(), 2);
+    let status: Vec<_> = s.tasks(false).iter().map(|t| t.s("status").to_owned()).collect();
+    assert!(status.contains(&"missed".into()) && status.contains(&"pending".into()));
+}

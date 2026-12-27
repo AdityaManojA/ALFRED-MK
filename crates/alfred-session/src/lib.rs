@@ -54,6 +54,7 @@ pub(crate) enum Cmd {
     Config(Vec<String>),
     ClearChat,
     Play(Vec<i16>),
+    NewChat,
     Hold(f64),
     /// `own`: the session itself decided, so it asks the app to quit when it is done.
     Shutdown {
@@ -77,6 +78,8 @@ pub(crate) enum Cmd {
 pub(crate) struct Snapshot {
     pub state: State,
     pub awake: bool,
+    /// The link was closed on purpose after a long sleep.
+    pub parked: bool,
     pub busy: bool,
     pub last_user: Option<f64>,
 }
@@ -117,6 +120,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
         EventKind::QuitRequested,
         EventKind::ScreenCrop,
         EventKind::ScreenTyping,
+        EventKind::NewChat,
     ];
     bus.subscribe(
         &kinds,
@@ -139,6 +143,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
                 Event::ConfigChanged { keys } => Cmd::Config(keys.clone()),
                 Event::ShuttingDown => Cmd::Shutdown { own: false },
                 Event::QuitRequested => Cmd::QuitSeen,
+                Event::NewChat => Cmd::NewChat,
                 _ => return,
             };
             let _ = tx.send(cmd); // fails only after the session ended
@@ -191,6 +196,10 @@ impl SessionApi for Session {
     }
     fn state(&self) -> State {
         self.snapshot.lock().state
+    }
+    fn is_offline(&self) -> bool {
+        let now = self.snapshot.lock();
+        now.state == State::Offline && !now.parked
     }
     fn is_awake(&self) -> bool {
         self.snapshot.lock().awake

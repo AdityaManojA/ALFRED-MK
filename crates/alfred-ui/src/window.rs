@@ -135,6 +135,8 @@ pub(crate) struct Areas {
     pub caption: Rect,
     pub you: Rect,
     pub input: Rect,
+    /// The row of buttons under it.
+    pub quick: Rect,
     pub file: Rect,
 }
 impl Areas {
@@ -149,13 +151,13 @@ impl Areas {
             Rect::from_min_size(pos2(middle.center().x - width / 2.0, top), vec2(width, height))
         };
         let wide = middle.width() - 48.0;
-        let (file, input) = (row(wide, 16.0), row(600.0, 42.0));
+        let (file, quick, input) = (row(wide, 16.0), row(600.0, 28.0), row(600.0, 42.0));
         let (you, caption) = (row(wide, 18.0), row(640.0, 88.0)); // four lines of 22
         let orb = Rect::from_min_max(
             pos2(middle.min.x + 24.0, middle.min.y),
             pos2(middle.max.x - 24.0, (caption.min.y - 6.0).max(middle.min.y)),
         );
-        Self { header, footer, middle, orb, caption, you, input, file }
+        Self { header, footer, middle, orb, caption, you, input, quick, file }
     }
     /// For the video: one can go on typing while it plays.
     pub fn above_you(&self) -> Rect {
@@ -290,7 +292,7 @@ mod tests {
             let a = Areas::new(window);
             assert_eq!((a.header.height(), a.footer.height()), (44.0, 26.0));
             assert_eq!((a.input.width(), a.input.height()), (600.0, 42.0));
-            let rows = [a.header, a.orb, a.caption, a.you, a.input, a.file, a.footer];
+            let rows = [a.header, a.orb, a.caption, a.you, a.input, a.quick, a.file, a.footer];
             assert!(rows.windows(2).all(|r| r[0].max.y <= r[1].min.y));
             assert!(rows.iter().all(|r| window.contains_rect(*r)));
             assert!(crate::orb::globe_radius(a.orb.width(), a.orb.height()) * 2.5 < a.orb.height());
