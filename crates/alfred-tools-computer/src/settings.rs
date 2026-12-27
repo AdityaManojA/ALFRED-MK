@@ -9,14 +9,11 @@ use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
 use crate::actions::{Act, MIC, STEP, TABLE, detect, suggest};
 use crate::{no_question_open, windows};
 
-const DESCRIPTION: &str = "One computer control command: volume, brightness, window and tab \
-    shortcuts, zoom, scrolling, copy and paste, typing, screenshots, lock screen, dark mode, WiFi, \
-    restart, shutdown. 'Mute', 'mute me' = mute_mic; 'mute the sound' = mute. restart, shutdown and \
-    toggle_wifi only put a confirmation on screen. Volume, brightness and dark mode can be reversed \
-    with undo.";
-const ACTION: &str = "The exact action. Prefer this over description. One of: volume_up | \
-    volume_down | volume_set | mute | unmute | mute_mic | unmute_mic | toggle_mic | brightness_up | \
-    brightness_down | sleep_display | pause_video | close_app | close_window | full_screen | \
+const DESCRIPTION: &str = "One computer control command. 'Mute', 'mute me' = mute_mic; 'mute the sound' = \
+    mute. restart, shutdown and toggle_wifi only put a confirmation on screen. Volume, brightness and dark \
+    mode can be reversed with undo.";
+const ACTION: &str = "volume_up | volume_down | volume_set | mute | unmute | mute_mic | unmute_mic | toggle_mic | \
+    brightness_up | brightness_down | sleep_display | pause_video | close_app | close_window | full_screen | \
     minimize | maximize | snap_left | snap_right | switch_window | show_desktop | task_manager | \
     focus_search | refresh_page | close_tab | new_tab | next_tab | prev_tab | go_back | go_forward \
     | zoom_in | zoom_out | zoom_reset | find_on_page | scroll_up | scroll_down | scroll_top | \
@@ -32,8 +29,8 @@ pub(crate) fn register(reg: &mut Registry) {
             run(args, ctx, matches!(ctx.platform.name(), "mac" | "fake"))
         })
         .param("action", string(ACTION))
-        .param("description", string("Fallback only, when no action name above fits. Resolved locally."))
-        .param("value", string("Optional value: volume level 0-100, text to type, key name, scroll steps."))
+        .param("description", string("Only when no action name above fits."))
+        .param("value", string("Volume level 0-100, text to type, key name or scroll steps."))
         .repeat(5),
     );
 }
@@ -296,7 +293,7 @@ mod tests {
 
     #[test]
     fn every_declared_action_reaches_the_platform_in_both_columns() {
-        for action in ACTION.split_once("One of: ").unwrap().1.split('|').map(str::trim) {
+        for action in ACTION.split('|').map(str::trim) {
             if action.starts_with("lite_mode") {
                 continue; // a setting, with a test of its own
             }

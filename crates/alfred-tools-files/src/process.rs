@@ -48,13 +48,12 @@ pub(crate) fn register(reg: &mut Registry) {
         Tool::new(
             "file_processor",
             "Acts on a file the user dropped on the window or named: summarise, explain or fix \
-             documents (PDF, Word, slides, sheets, text, code), describe or read pictures, \
-             resize, compress or convert them, transcribe audio, trim or convert audio and \
-             video. Call it whenever a file was just uploaded and the user asks something about \
-             it. It never runs code.",
+             documents (PDF, Word, slides, sheets, text, code), pictures, audio and video. \
+             Call it whenever a file was just uploaded and the user asks something about it. It \
+             never runs code.",
             run,
         )
-        .param("file_path", string("Full path. Leave empty for the file just dropped on the window."))
+        .param("file_path", string("Full path. Empty for the file just dropped."))
         .param(
             "action",
             string(
@@ -65,13 +64,13 @@ pub(crate) fn register(reg: &mut Registry) {
             ),
         )
         .param("instruction", string("What the user asked for, in their words."))
-        .param("format", string("Target format for convert: mp3, png, jpg, webp, mp4."))
-        .param("width", integer("Picture width in pixels for resize."))
-        .param("height", integer("Picture height in pixels for resize."))
+        .param("format", string("convert: mp3, png, jpg, webp, mp4."))
+        .param("width", integer("Pixels, for resize."))
+        .param("height", integer("Pixels, for resize."))
         .param("scale", number("Resize factor, e.g. 0.5."))
-        .param("quality", integer("Picture quality 1-100 for compress."))
-        .param("start", string("Trim start: seconds or HH:MM:SS."))
-        .param("end", string("Trim end: seconds or HH:MM:SS."))
+        .param("quality", integer("1-100, for compress."))
+        .param("start", string("Trim: seconds or HH:MM:SS."))
+        .param("end", string("Trim: seconds or HH:MM:SS."))
         .param("timestamp", string("Unused."))
         .param("column", string("Unused."))
         .param("value", string("Unused."))

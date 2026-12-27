@@ -718,9 +718,9 @@ pub(crate) fn register(reg: &mut Registry) {
         browser_task,
     )
     .param("goal", string("The part of the request that is for the browser, in the user's words, with every step, name, number and 'do not' kept. Leave out what another tool does (screen marks, volume, reminders)"))
-    .param("tab", string("Which open tab to work in. 'current' = the one the user is looking at or you just worked in: this page, in this, now go to, fill this form. Otherwise ONE word from the title or site of an open tab (bank, YouTube), never a whole title. A menu, section or 'tab' inside a site is not a browser tab: use 'current' and name it in goal. Omit only for a new job, which gets a new tab"))
-    .param("start_url", string("The page to begin on when it is obvious: a site (news.ycombinator.com) or a search URL (https://www.google.com/search?q=...). Omit if unsure"))
-    .param("browser", string("safari | chrome | brave | edge. Only when the user names one; omit to use their default browser"))
+    .param("tab", string("'current' = the one the user is looking at or you just worked in. Otherwise ONE word from the title or site of an open tab (bank, YouTube). A menu, section or 'tab' inside a site is not a browser tab: use 'current' and name it in goal. Omit only for a new job, which gets a new tab"))
+    .param("start_url", string("Where to begin when it is obvious: a site or a search URL (https://www.google.com/search?q=...)"))
+    .param("browser", string("safari | chrome | brave | edge. Only when the user names one"))
     .required(&["goal"])
     .non_blocking()
     .platforms(&["macos"])

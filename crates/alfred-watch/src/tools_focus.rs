@@ -78,9 +78,7 @@ pub(crate) fn register(reg: &mut Registry) {
         Tool::new(
             "sentry_focus",
             "Focus sessions that nudge the user when they leave the app or tab they locked on: \
-             'focus for 25', 'thirty minutes on this', 'lock on this tab', 'keep me in this tab', \
-             'this is the tab', 'stay on this tab', 'pause focus', 'resume focus', 'give me ten \
-             more', 'snooze', 'excuse', 'be harsh today', 'stop focus'.",
+             'focus for 25', 'lock on this tab', 'this is the tab', 'give me ten more', 'be harsh today'.",
             sentry_focus,
         )
         .param(
@@ -90,13 +88,13 @@ pub(crate) fn register(reg: &mut Registry) {
                  drill_sergeant | gentle | status",
             ),
         )
-        .param("duration_minutes", integer("Session length in minutes. Default 25."))
-        .param("intent", string("What the session is for, if the user said."))
-        .param("minutes", integer("Minutes to add for extend. Default 10."))
-        .param("seconds", integer("Seconds for snooze (default 300) or for cadence, the gap between nudges."))
-        .param("reason", string("Why this excursion is excused, e.g. 'research'."))
-        .param("lock_app", boolean("True to lock on the frontmost application."))
-        .param("lock_tab", boolean("True to lock on the current browser tab."))
+        .param("duration_minutes", integer("Default 25."))
+        .param("intent", string("What the session is for, if said."))
+        .param("minutes", integer("extend: default 10."))
+        .param("seconds", integer("snooze (default 300), or cadence: the gap between nudges."))
+        .param("reason", string("excuse: why, e.g. 'research'."))
+        .param("lock_app", boolean("Lock on the frontmost application."))
+        .param("lock_tab", boolean("Lock on the current browser tab."))
         .required(&["action"]),
     );
     reg.add(

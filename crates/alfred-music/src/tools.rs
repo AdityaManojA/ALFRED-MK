@@ -15,25 +15,23 @@ pub fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "spotify_control",
-            "Controls Spotify through its Web API: play songs, albums, artists or playlists, pause, resume, \
-             skip, queue, volume, shuffle, repeat, search, list devices, say what is playing. Requests to play \
-             a song or music go here by default. Needs a Spotify device; when none is active it may open the \
-             Spotify app on this computer.",
+            "Controls Spotify. Requests to play a song or music go here by default. When no Spotify device is \
+             active it may open the Spotify app on this computer.",
             spotify_control,
         )
         .param(
             "action",
             string(
-                "play | pause | resume | next | prev | queue | set_volume | get_devices | shuffle | repeat | \
-                 search | current_track | close | restore_tron (default: play)",
+                "play (default) | pause | resume | next | prev | queue | set_volume | get_devices | shuffle | repeat | \
+                 search | current_track | close | restore_tron",
             ),
         )
-        .param("query", string("Title and artist as you know them, corrected for mishearing. For music from a film, series or game: its title and 'main theme' or 'soundtrack' ('Titanic main theme'), never 'theme song'"))
-        .param("search_type", string("track | album | artist | playlist (default: track)"))
-        .param("uri", string("Spotify URI (e.g. spotify:track:..., spotify:album:..., spotify:playlist:...)"))
-        .param("device_id", string("Optional target Spotify device ID"))
-        .param("volume_percent", integer("Volume percentage 0 to 100"))
-        .param("state", string("For shuffle: 'true'/'false'. For repeat: 'track'|'context'|'off'"))
+        .param("query", string("Title and artist, corrected for mishearing. For music from a film, series or game: its title and 'main theme' or 'soundtrack', never 'theme song'"))
+        .param("search_type", string("track (default) | album | artist | playlist"))
+        .param("uri", string("Spotify URI, e.g. spotify:track:..."))
+        .param("device_id", string("Target device"))
+        .param("volume_percent", integer("0 to 100"))
+        .param("state", string("shuffle: 'true' | 'false'. repeat: 'track' | 'context' | 'off'"))
         .scheduling(Scheduling::WhenIdle)
         .repeat(5),
     );

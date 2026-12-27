@@ -34,34 +34,32 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "file_controller",
-            "Works with the user's files and folders by name: open, show in the file manager, \
-             list, create, move, copy, rename, read or write text, find by name, largest files, \
-             free space. write replaces the whole file; to add to a file use append. Delete moves \
-             to the Trash. To search inside documents use search_documents.",
+            "Works with the user's files and folders by name. write replaces the whole file; append \
+             adds lines at its end. Delete moves to the Trash. To search inside documents use \
+             search_documents.",
             run,
         )
         .param(
             "action",
             string(
-                "open | explore | list | create_file | create_folder | delete | move | copy | \
-                 rename | read | write (replaces the whole file) | append (adds content as new \
-                 lines at the end) | find | largest | disk_usage | organize_desktop | info",
+                "open | explore (file manager) | list | create_file | create_folder | delete | move | copy | \
+                 rename | read | write | append | find | largest | disk_usage | organize_desktop | info",
             ),
         )
         .param(
             "path",
             string(
-                "File or folder path, or a shortcut: desktop, downloads, documents, pictures, \
+                "A path, or a shortcut: desktop (default), downloads, documents, pictures, \
                  music, videos, home, also 'documents/sub/file.txt', or notes for the user's own notes, \
-                 also 'notes/projects/<name>'. Default desktop.",
+                 also 'notes/projects/<name>'.",
             ),
         )
         .param("destination", string("Target folder or path for move and copy."))
-        .param("new_name", string("New name for rename."))
+        .param("new_name", string("For rename."))
         .param("content", string("Text for create_file, write and append."))
-        .param("name", string("File name inside path; for find, the part of the name to look for."))
+        .param("name", string("File name inside path; for find, a part of it."))
         .param("extension", string("For find, e.g. .pdf"))
-        .param("count", integer("How many results for find and largest."))
+        .param("count", integer("For find and largest."))
         .required(&["action"]),
     );
 }

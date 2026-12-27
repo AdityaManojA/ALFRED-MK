@@ -24,16 +24,13 @@ pub(crate) fn register(reg: &mut Registry) {
              ask on screen.",
             schedule_task,
         )
-        .param("text", string("What to say, with the time: 'in 20 minutes to call Sam'."))
-        .param("schedule", string("The time phrase alone, when it is not part of text."))
-        .param(
-            "action_type",
-            string("Use 'job' for work to do then, 'macro' for a paste-and-run automation."),
-        )
-        .param("target_app", string("Macro: application or window-title keyword."))
-        .param("target_tab", string("Macro: optional browser tab-title keyword."))
-        .param("paste_text", string("Macro: text pasted once the target has focus."))
-        .param("hit_run", boolean("Macro: press Enter after the paste. Default true.")),
+        .param("text", string("What to say or do, with the time: 'in 20 minutes to call Sam'."))
+        .param("schedule", string("The time phrase, when it is not in text."))
+        .param("action_type", string("'job' or 'macro'; omit for a reminder."))
+        .param("target_app", string("Macro: app or window-title keyword."))
+        .param("target_tab", string("Macro: browser tab-title keyword."))
+        .param("paste_text", string("Macro: the text."))
+        .param("hit_run", boolean("Macro: press Enter after it. Default true.")),
     );
     reg.add(
         Tool::new(

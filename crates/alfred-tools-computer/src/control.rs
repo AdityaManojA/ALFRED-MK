@@ -15,9 +15,8 @@ const MAX_WAIT_S: f64 = 5.0;
 /// OCR text similarity that counts as "found".
 const MATCH_MIN: f64 = 0.80;
 
-const DESCRIPTION: &str = "Direct keyboard and mouse control of the focused app: type text, click at \
-    coordinates, press keys or hotkeys, scroll, read the clipboard, save a screenshot, focus a window, \
-    and find or click something on screen by its description.";
+const DESCRIPTION: &str = "Direct keyboard and mouse control of the focused app, and finding or \
+    clicking something on screen by its description.";
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.add(
@@ -27,19 +26,19 @@ pub(crate) fn register(reg: &mut Registry) {
                 string("type | smart_type | click | double_click | right_click | hotkey | press | scroll | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click"),
             )
             .param("text", string("Text to type or paste"))
-            .param("x", integer("X coordinate in screen points"))
-            .param("y", integer("Y coordinate in screen points"))
-            .param("keys", string("Key combination, e.g. 'mod+c'. mod is Cmd on macOS and Ctrl elsewhere."))
-            .param("key", string("Single key, e.g. 'enter'"))
+            .param("x", integer("Screen points"))
+            .param("y", integer("Screen points"))
+            .param("keys", string("hotkey, e.g. 'mod+c'. mod is Cmd on macOS and Ctrl elsewhere."))
+            .param("key", string("press, e.g. 'enter'"))
             .param("direction", string("up | down | left | right"))
-            .param("amount", integer("Scroll amount (default: 3)"))
-            .param("seconds", number("Seconds to wait, at most 5"))
-            .param("title", string("Window title for focus_window"))
-            .param("description", string("Element description for screen_find and screen_click"))
-            .param("type", string("No longer used"))
-            .param("field", string("No longer used"))
-            .param("clear_first", boolean("smart_type: clear the field before typing (default: true)"))
-            .param("path", string("Save path for screenshot. Default: the Desktop"))
+            .param("amount", integer("Scroll amount (default 3)"))
+            .param("seconds", number("wait: at most 5"))
+            .param("title", string("focus_window: its title"))
+            .param("description", string("The element, for screen_find and screen_click"))
+            .param("type", string("Unused"))
+            .param("field", string("Unused"))
+            .param("clear_first", boolean("smart_type: clear the field first (default true)"))
+            .param("path", string("screenshot: default the Desktop"))
             .required(&["action"])
             .repeat(10),
     );
