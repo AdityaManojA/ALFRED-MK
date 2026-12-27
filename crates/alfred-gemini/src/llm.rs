@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
-use crate::limits::{Why, key_check, refusal, rest_for, sentence};
+use crate::limits::{Why, key_check, refusal, rest_for, sentence, until_reset};
 use crate::wire::usage;
 
 /// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
@@ -30,9 +30,11 @@ const WAITED_FOR_S: f64 = 60.0;
 /// With every model resting, the one that is free this soon is tried anyway.
 const NEARLY_S: f64 = 5.0;
 /// Grounding has its own small quota: after a refusal nobody asks for 15 minutes, twice as long after each
-/// one in a row. Kept in the store SEARCH_PAUSE, so that every process knows.
+/// one in a row, but not past the hour at which the day's quota is fresh. Kept in the store SEARCH_PAUSE, so that every process knows.
 const SEARCH_BREAKER_S: f64 = 900.0;
 const SEARCH_BREAKER_CAP_S: f64 = 6.0 * 3600.0;
+/// So long a search waits for another one, which may find out that the quota is gone.
+const SEARCH_WAIT: Duration = Duration::from_secs(3);
 const SEARCH_PAUSE: &str = "search_pause";
 /// The API rejects shorter deadlines.
 const MIN_TIMEOUT_S: f64 = 10.0;
@@ -58,7 +60,7 @@ pub struct Gemini {
     clock: Arc<dyn Clock>,
     store: Arc<Store>,
     limits: Mutex<Limits>,
-    /// Held during a grounded search: two at once would both be refused.
+    /// Held during a grounded search: two that start together would both be refused.
     searching: Mutex<()>,
 }
 
@@ -121,6 +123,7 @@ impl Gemini {
         let pause = self.store.change(SEARCH_PAUSE, json!({}), "", |d| {
             let before = if d.s("key") == key { d["refusals"].as_u64().unwrap_or(0) } else { 0 };
             let pause = (SEARCH_BREAKER_S * 2f64.powi(before.min(10) as i32)).min(SEARCH_BREAKER_CAP_S);
+            let pause = pause.min(until_reset(now) + 60.0);
             *d = json!({"key": key, "until": now + pause, "refusals": before.min(10) + 1});
             pause
         });
@@ -135,8 +138,16 @@ impl Gemini {
     /// The model for the job first, then the backups; without those that rest. The flag: there is none, and
     /// quotas are why.
     fn usable(&self, job: &str, search: bool) -> (Vec<String>, bool) {
+        let (models, quota, trouble) = self.rested(job, search);
+        if trouble.is_some() {
+            self.limits.lock().trouble = trouble;
+        }
+        (models, quota)
+    }
+    /// usable(), and what to tell the user when all of them rest.
+    fn rested(&self, job: &str, search: bool) -> (Vec<String>, bool, Option<String>) {
         let all = self.config.models(job);
-        let (now, mut limits) = (self.clock.mono(), self.limits.lock());
+        let (now, limits) = (self.clock.mono(), self.limits.lock());
         let rest = |m: &String| {
             let one = |s| limits.resting.get(&(m.clone(), s)).copied().filter(|r| r.0 > now);
             let both = [one(false), if search { one(true) } else { None }];
@@ -144,7 +155,7 @@ impl Gemini {
         };
         let warm: Vec<_> = all.iter().filter(|m| rest(m).is_none()).cloned().collect();
         if !warm.is_empty() {
-            return (warm, false);
+            return (warm, false, None);
         }
         let rests: Vec<_> = all.iter().filter_map(|m| Some((rest(m)?, m.clone()))).collect();
         let is = |r: &((f64, Why), String), of: &[Why]| of.contains(&r.0.1);
@@ -154,15 +165,15 @@ impl Gemini {
         let hung = rests.iter().any(|r| is(r, &[Why::Hung]));
         let rests = rests.into_iter().filter(|r| !hung || is(r, &[Why::Hung]));
         let first = rests.min_by(|a, b| a.0.0.total_cmp(&b.0.0));
-        let Some(((until, why), model)) = first else { return (vec![], false) };
+        let Some(((until, why), model)) = first else { return (vec![], false, None) };
         if until - now <= NEARLY_S {
-            return (vec![model], false);
+            return (vec![model], false, None);
         }
-        limits.trouble = Some(self.trouble_text(why, until));
+        let trouble = Some(self.trouble_text(why, until));
         if hung {
-            return (vec![model], false);
+            return (vec![model], false, trouble);
         }
-        (vec![], quota)
+        (vec![], quota, trouble)
     }
     fn trouble_text(&self, why: Why, until: f64) -> String {
         let left = until - self.clock.mono();
@@ -280,9 +291,9 @@ impl Gemini {
             let grounding = search && matches!(why, Why::Quota | Why::Day);
             limits.resting.insert((model, grounding), (self.clock.mono() + secs, why));
             drop(limits);
-            // a full minute is the model's own limit: the next one may still search
-            let minute = !quotas.is_empty() && quotas.iter().all(|q| q.contains("PerMinute"));
-            if grounding && !minute {
+            // a full minute, or a day of this model, is its own limit: the next one may still search
+            let own = |q: &String| q.contains("PerMinute") || q.contains("PerModel");
+            if grounding && (quotas.is_empty() || !quotas.iter().all(own)) {
                 return closed(self.close_search(&key));
             }
         }
@@ -348,8 +359,8 @@ impl Llm for Gemini {
         self.search_pages(query, timeout_s).map(|r| r.0)
     }
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> {
-        // whoever waited learns below what the other search ran into
-        let _one = self.searching.try_lock_for(Duration::from_secs_f64(timeout_s.max(MIN_TIMEOUT_S)))?;
+        // a refusal that the other one ran into meanwhile is seen in run(); a slow one is not waited for
+        let _one = self.searching.try_lock_for(SEARCH_WAIT);
         let tools = json!([{"google_search": {}}]);
         let (found, _) = self.run(query, &[], "search", timeout_s, Some(("tools", tools)));
         if found.is_some()
@@ -360,7 +371,7 @@ impl Llm for Gemini {
         found
     }
     fn search_closed(&self) -> bool {
-        self.search_pause().is_some()
+        self.search_pause().is_some() || self.rested("search", true).1
     }
 }
 

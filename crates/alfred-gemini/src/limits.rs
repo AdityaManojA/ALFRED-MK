@@ -2,7 +2,7 @@
 use std::sync::LazyLock;
 
 use alfred_core::Value;
-use alfred_core::services::KeyCheck;
+use alfred_core::services::{DAY_IS_OVER, KeyCheck};
 use regex::Regex;
 
 /// A 429 that names no delay, and a model that is gone.
@@ -33,12 +33,16 @@ pub enum Why {
     Hung,
     Gone,
 }
+/// Seconds until the quotas of the day are fresh.
+pub fn until_reset(unix: f64) -> f64 {
+    DAY_S - (unix - RESET_UTC_S).rem_euclid(DAY_S)
+}
 /// Why the model must rest and for how long; None: this error says nothing about the next call.
 /// `strikes`: how often in a row it was overloaded before.
 pub fn rest_for(status: u16, body: &str, strikes: i32, unix: f64) -> Option<(Why, f64)> {
     if status == 429 || body.contains("RESOURCE_EXHAUSTED") {
         if DAILY.is_match(body) {
-            return Some((Why::Day, DAY_S - (unix - RESET_UTC_S).rem_euclid(DAY_S)));
+            return Some((Why::Day, until_reset(unix)));
         }
         let delay = DELAY.captures(body).and_then(|c| c[1].parse::<f64>().ok());
         return Some((Why::Quota, delay.map_or(COOLDOWN_S, |s| (s + 1.0).clamp(DELAY_S.0, DELAY_S.1))));
@@ -78,7 +82,7 @@ pub fn sentence(why: Why, left_s: f64, clock: &str) -> String {
         m => format!("in about {m} minutes"),
     };
     match why {
-        Why::Day => format!("The Gemini quota for today is used up. It comes back around {clock}."),
+        Why::Day => format!("{DAY_IS_OVER}. It comes back around {clock}."),
         Why::Busy => format!("Gemini is overloaded right now. Try again {wait}."),
         Why::Hung => format!("Gemini is not answering right now. Try again {wait}."),
         Why::Quota | Why::Gone => format!("The Gemini quota is used up for the moment. Try again {wait}."),

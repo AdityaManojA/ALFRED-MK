@@ -363,6 +363,7 @@ fn the_search_pause_doubles_and_every_process_knows() {
     let (bed, g) = bed();
     fails(&bed, SEARCH, 429, "{}");
     for minutes in [15.0, 30.0, 60.0, 120.0, 240.0, 360.0, 360.0] {
+        let minutes = f64::min(minutes, until_reset(bed.core.clock.unix()) / 60.0 + 1.0);
         assert!(!g.search_closed());
         assert_eq!((g.search("x", 20.0), asked(&bed).len()), (None, 1));
         let other = Gemini::new(&bed.core); // a restart
@@ -395,6 +396,47 @@ fn a_full_minute_of_one_model_does_not_close_the_search() {
     says(&bed, SEARCH[1], "ok");
     assert_eq!((g.search("x", 20.0).as_deref(), g.search_closed()), (Some("ok"), false));
     assert_eq!(asked(&bed), SEARCH[..2]);
+}
+
+#[test]
+fn a_used_up_day_of_one_model_leaves_the_search_to_the_next() {
+    let (bed, g) = bed();
+    let day =
+        |id: &str| format!(r#"{{"error": {{"details": [{{"violations": [{{"quotaId": "{id}"}}]}}]}}}}"#);
+    let own = day("GenerateRequestsPerDayPerProjectPerModel-FreeTier");
+    fails(&bed, &SEARCH[..1], 429, &own);
+    says(&bed, SEARCH[1], "ok");
+    assert_eq!((g.search("x", 20.0).as_deref(), g.search_closed()), (Some("ok"), false));
+    fails(&bed, SEARCH, 429, &own);
+    assert_eq!((g.search("x", 20.0), g.search_pause()), (None, None));
+    assert!(g.search_closed(), "no model is left to search with");
+    g.limits.lock().trouble = None;
+    assert!(g.search_closed() && g.trouble().is_none(), "it only looks");
+    bed.time.advance(until_reset(bed.core.clock.unix()) + 1.0);
+    assert!(!g.search_closed());
+    // one for all of them closes it at once
+    asked(&bed);
+    fails(&bed, SEARCH, 429, &day("GroundingRequestsPerDayPerProject"));
+    g.search("x", 20.0);
+    assert_eq!((asked(&bed).len(), g.search_pause().is_some()), (1, true));
+}
+
+#[test]
+fn the_search_pause_ends_when_the_day_does() {
+    let (bed, g) = bed();
+    fails(&bed, SEARCH, 429, "{}");
+    let left = until_reset(bed.core.clock.unix());
+    bed.time.advance(left - 300.0);
+    g.search("x", 20.0);
+    assert!(g.search_pause().is_some_and(|s| (s - 360.0).abs() < 1.0));
+}
+
+#[test]
+fn a_slow_search_does_not_take_the_next_ones_answer() {
+    let (bed, g) = bed();
+    says(&bed, SEARCH[0], "ok");
+    let _slow = g.searching.lock();
+    assert_eq!(g.search("x", 20.0).as_deref(), Some("ok"));
 }
 
 #[test]
