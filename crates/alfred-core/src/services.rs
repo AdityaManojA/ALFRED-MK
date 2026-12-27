@@ -137,12 +137,18 @@ impl Ask {
         self
     }
 }
+/// Web pages that a search came from: (title, address).
+pub type Pages = Vec<(String, String)>;
 /// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
 pub trait Llm: Send + Sync {
     fn text(&self, ask: &Ask) -> Option<String>;
     fn json(&self, ask: &Ask) -> Option<Value>;
     /// Google-grounded answer; None on failure or while the quota breaker is open.
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
+    /// search(), and the pages it drew on.
+    fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> {
+        self.search(query, timeout_s).map(|t| (t, vec![]))
+    }
     /// After a None: what the user should hear when it was the quota or an overload.
     fn trouble(&self) -> Option<String> {
         None
@@ -211,6 +217,10 @@ pub struct NewsItem {
 pub trait Search: Send + Sync {
     /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
     fn web(&self, query: &str, mode: &str) -> Res<String>;
+    /// web(), and the pages it came from. None for news.
+    fn found(&self, query: &str, mode: &str) -> Res<(String, Pages)> {
+        self.web(query, mode).map(|t| (t, vec![]))
+    }
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
     /// The words of a public web page.
     fn page(&self, url: &str) -> Res<String> {

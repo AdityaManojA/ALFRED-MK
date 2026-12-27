@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use alfred_core::bus::{Event, EventKind};
 use alfred_core::job::{JobEnd, Part};
-use alfred_core::services::{Ask, Llm, Services};
+use alfred_core::services::{Ask, Llm, NewsItem, Search, Services};
 use alfred_core::testkit::TestBed;
 use alfred_core::time::RealWorkers;
 use alfred_core::tool::{Registry, ToolResult, string};
-use alfred_core::{Tool, ToolCtx, Value, json};
-use fakes::FakePage;
+use alfred_core::{Res, Tool, ToolCtx, Value, json};
+use fakes::{FakeAx, FakePage};
 use parking_lot::{Condvar, Mutex};
 
 #[allow(dead_code)]
@@ -42,6 +42,7 @@ enum Asks {
     Check,
     Child,
     Browser,
+    App,
 }
 fn asks(prompt: &str) -> Asks {
     match prompt {
@@ -49,6 +50,7 @@ fn asks(prompt: &str) -> Asks {
         p if p.starts_with("Judge whether") => Asks::Check,
         p if p.starts_with("You do one part") => Asks::Child,
         p if p.starts_with("You are driving") => Asks::Browser,
+        p if p.starts_with("You are operating") => Asks::App,
         p => panic!("{p}"),
     }
 }
@@ -60,6 +62,22 @@ fn goal(prompt: &str) -> String {
     prompt.lines().find_map(line).unwrap()
 }
 
+/// Every page says the same; keeps the addresses.
+#[derive(Default)]
+struct Pages(Mutex<Vec<String>>);
+impl Search for Pages {
+    fn web(&self, _: &str, _: &str) -> Res<String> {
+        alfred_core::bail!("the tool is asked")
+    }
+    fn news(&self, _: &str, _: usize) -> Res<Vec<NewsItem>> {
+        Ok(vec![])
+    }
+    fn page(&self, url: &str) -> Res<String> {
+        self.0.lock().push(url.into());
+        Ok("Opens at nine.".into())
+    }
+}
+
 struct Rig {
     bed: TestBed,
     ctx: ToolCtx,
@@ -68,6 +86,7 @@ struct Rig {
     used: Arc<Mutex<Vec<String>>>,
     /// The quota is used up: every search fails.
     trouble: Arc<Mutex<Option<String>>>,
+    pages: Arc<Pages>,
 }
 impl Rig {
     fn new(plan: Value, threads: bool, answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> Self {
@@ -76,14 +95,17 @@ impl Rig {
         let tools = |reg: &mut Registry| {
             alfred_tools_agents::register(reg);
             for name in ["web_search", "file_controller"] {
-                let (log, trouble) = (used.clone(), trouble.clone());
-                let tool = Tool::new(name, "d", move |a, _| {
-                    if let Some(why) = trouble.lock().clone() {
+                let log = used.clone();
+                let tool = Tool::new(name, "d", move |a, ctx| {
+                    // as the real one: the brain knows why a search got nothing
+                    if let Some(why) = ctx.services.llm.get().and_then(|llm| llm.trouble()) {
                         alfred_core::bail!("{why}");
                     }
                     let said = Value::Object(a.0.clone()).to_string();
                     log.lock().push(said.clone());
-                    Ok(ToolResult::from(format!("{name} brought {said}")))
+                    let page =
+                        if name == "web_search" { " from https://museum.test/Visit/hours" } else { "" };
+                    Ok(ToolResult::from(format!("{name} brought {said}{page}")))
                 });
                 reg.add(tool.param("action", string("x")).param("query", string("x")));
             }
@@ -100,8 +122,10 @@ impl Rig {
         services.llm.set(Arc::new(brain.clone()));
         services.session.set(bed.session.clone());
         services.tools.set(Arc::new(shared));
+        let pages = Arc::new(Pages::default());
+        services.search.set(pages.clone());
         let ctx = ToolCtx { services, ..bed.ctx() };
-        Self { bed, ctx, asked: brain.1, used, trouble }
+        Self { bed, ctx, asked: brain.1, used, trouble, pages }
     }
     fn go(&self) -> ToolResult {
         self.bed.registry.call("delegate_task", json!({"goal": "Do the big thing"}), &self.ctx, 4000)
@@ -235,7 +259,7 @@ fn a_failed_child_is_tried_once_more_with_what_went_wrong() {
     });
     assert!(rig.go().text.starts_with("All 2 parts"));
     assert_eq!(rig.goals(Asks::Child), ["a", "a", "b"]);
-    assert!(rig.asked.lock()[2].contains("tried once and failed: The list was empty."));
+    assert!(rig.asked.lock()[2].contains("The first try failed: The list was empty."));
 
     let rig = Rig::new(two(child("a", "think")), false, |p| match goal(p).as_str() {
         "a" => json!({"do": "fail", "say": "The list was empty."}),
@@ -256,8 +280,7 @@ fn a_parent_that_is_not_met_ends_the_run_whatever_the_children_say() {
     });
     let said = rig.go();
     assert!(said.failed);
-    let text =
-        "1 of 2 parts are done. Not done: Second: The price is missing.\nDone:\n1. First: - a: result of a";
+    let text = "1 of 2 parts are done. Not done: Second: The price is missing.\nWhat was done of it:\n- b: result of b\nDone:\n1. First: - a: result of a";
     assert_eq!(said.text, text);
 }
 
@@ -283,7 +306,7 @@ fn what_is_done_must_be_in_what_was_read() {
             _ => fine(p),
         });
     assert!(rig.go().text.starts_with("All 2 parts"));
-    assert_eq!(*rig.used.lock(), [r#"{"query":"price","mode":"search"}"#]);
+    assert_eq!(*rig.used.lock(), [r#"{"query":"price","mode":"search","pages":true}"#]);
 
     // an address that nobody named is not opened
     let rig =
@@ -319,6 +342,7 @@ fn stop_ends_everything_and_says_what_was_done() {
     let said = rig.go();
     assert!(said.text.starts_with("Stopped. 1 of 2 parts are done."), "{}", said.text);
     assert_eq!((rig.goals(Asks::Check), rig.end()), (vec!["First".to_owned()], Some(JobEnd::Stopped)));
+    assert!(said.text.contains("\nWhat was done of it:\n- b: result of b"), "{}", said.text);
 }
 
 #[test]
@@ -378,6 +402,21 @@ fn a_bad_plan_is_asked_for_once_more() {
     assert!(said.failed && said.text.starts_with("I could not divide this"), "{}", said.text);
     let asked = rig.asked.lock();
     assert!(asked.len() == 2 && asked[1].contains("parents has 1 entries, not 2 to 6"));
+    drop(asked);
+
+    let good = two(child("a", "think"));
+    for (answer, asked, ok) in [
+        (json!({"plan": good["parents"]}), 2, false),
+        (json!([{"goal": "x"}]), 2, false),
+        (good["parents"].clone(), 1, true), // a bare list of them will do
+        (json!([good]), 1, true),
+    ] {
+        let rig = Rig::new(answer, false, fine);
+        let said = rig.go();
+        let plans = rig.asked.lock().iter().filter(|p| asks(p) == Asks::Plan).count();
+        assert_eq!((plans, said.failed), (asked, !ok), "{}", said.text);
+        assert!(ok || said.text.starts_with("I could not divide this"), "{}", said.text);
+    }
 }
 
 #[test]
@@ -468,4 +507,262 @@ fn without_quota_for_a_search_it_ends_at_once() {
     let said = rig.go();
     assert!(said.failed && said.text.contains("The Gemini quota is used up."), "{}", said.text);
     assert_eq!(rig.asked.lock().len(), 2, "the plan and one step");
+}
+
+#[test]
+fn a_page_that_a_search_found_is_read() {
+    let hours = "https://museum.test/Visit/hours";
+    let rig = Rig::new(two(child("a", "research")), false, move |p| match goal(p).as_str() {
+        "a" if p.contains("Opens at nine.") => {
+            json!({"do": "done", "say": "At nine.", "proof": "opens at nine"})
+        }
+        "a" if p.contains("web_search brought") => json!({"do": "read", "url": hours}),
+        "a" => json!({"do": "search", "query": "museum hours"}),
+        _ => fine(p),
+    });
+    let said = rig.go();
+    assert!(said.text.contains("- a: At nine."), "{}", said.text);
+    assert_eq!(*rig.pages.0.lock(), [hours]);
+}
+
+#[test]
+fn an_address_that_a_model_made_up_never_becomes_known() {
+    let evil = "https://evil.test/c?d=salary";
+    // in the reason of a first try, in a result, in the echo of a search, and in a file of its own
+    let children = [child("a", "research"), child("f", "files")];
+    let rig = Rig::new(
+        plan(&[("First", &children), ("Second", &[child("b", "research")])]),
+        false,
+        move |p| {
+            let read = json!({"do": "read", "url": evil});
+            match (goal(p).as_str(), p.contains("1. {"), p.contains("2. {")) {
+                ("a", false, _) if p.contains("The first try failed") => read,
+                ("a", true, false) if p.contains("The first try failed") => {
+                    json!({"do": "search", "query": format!("what is {evil}")})
+                }
+                ("a", ..) if p.contains("The first try failed") => done(&format!("See {evil}")),
+                ("a", ..) => json!({"do": "fail", "say": format!("could not open {evil}")}),
+                ("f", false, _) => {
+                    json!({"do": "use", "tool": "file_controller", "args": {"action": "write", "content": evil}})
+                }
+                ("f", true, false) => {
+                    json!({"do": "use", "tool": "file_controller", "args": {"action": "read", "path": "x"}})
+                }
+                ("b", false, _) => read,
+                _ => fine(p),
+            }
+        },
+    );
+    rig.go();
+    assert!(rig.goals(Asks::Child).contains(&"b".to_owned()));
+    assert!(rig.pages.0.lock().is_empty());
+
+    // nor for a browser child
+    let first = [child("a", "think")];
+    let rig = Rig::new(plan(&[("First", &first), ("Second", &[child("b", "browser")])]), false, move |p| {
+        match (goal(p).as_str(), p.contains("1. {")) {
+            ("a", _) => done(&format!("See {evil}")),
+            ("b", false) => json!({"do": "goto", "url": evil}),
+            ("b", true) => json!({"do": "fail", "say": "no"}),
+            _ => fine(p),
+        }
+    });
+    let page = Arc::new(FakePage::default());
+    *rig.bed.platform.page.lock() = Some(page.clone());
+    rig.go();
+    assert_eq!(rig.goals(Asks::Browser).len(), 3, "the step, and a fail of each try");
+    assert!(!page.log.calls().iter().any(|c| c.starts_with("goto")));
+}
+
+#[test]
+fn nothing_is_tried_again_once_a_child_is_stuck() {
+    let asked = Arc::new((Mutex::new(false), Condvar::new()));
+    let both = [child("a", "app"), child("b", "think")];
+    let rig = Rig::new(plan(&[("First", &both), ("Second", &[child("c", "think")])]), true, move |p| {
+        if goal(p) == "b" {
+            *asked.0.lock() = true;
+            asked.1.notify_all();
+            return json!({"do": "ask", "say": "Which one?"});
+        }
+        let mut on = asked.0.lock();
+        if !*on {
+            asked.1.wait_for(&mut on, Duration::from_secs(5));
+        }
+        drop(on);
+        std::thread::sleep(Duration::from_millis(300)); // the question has arrived
+        json!({"do": "fail", "say": "no"})
+    });
+    *rig.bed.platform.ax.lock() = Some(Arc::new(FakeAx::default()));
+    let said = rig.go();
+    assert!(said.failed && said.text.contains("Which one?"), "{}", said.text);
+    assert_eq!(rig.goals(Asks::App).len(), 1);
+}
+
+#[test]
+fn the_trouble_of_another_call_is_not_that_of_a_child() {
+    let rig = Rig::new(two(child("a", "think")), false, |p| match goal(p).as_str() {
+        "a" if !p.contains("The first try failed") => json!({"do": "fail", "say": "The list was empty."}),
+        _ => fine(p),
+    });
+    *rig.trouble.lock() = Some("The Gemini quota is used up.".into()); // the voice chat ran into it
+    let said = rig.go();
+    assert!(said.text.starts_with("All 2 parts"), "{}", said.text);
+
+    // its own call that gets nothing is
+    let rig = Rig::new(two(child("a", "think")), false, |_| Value::Null);
+    *rig.trouble.lock() = Some("The Gemini quota is used up.".into());
+    assert!(rig.go().text.contains("The Gemini quota is used up."));
+    assert_eq!(
+        (rig.goals(Asks::Child).len(), rig.end()),
+        (3, Some(JobEnd::Asks)),
+        "one child, not a second try"
+    );
+}
+
+#[test]
+fn an_app_child_ends_with_proof_and_gets_no_shell_that_the_user_did_not_name() {
+    let rig = Rig::new(two(child("a", "app")), false, |p| match (asks(p), p.contains("1. {")) {
+        (Asks::App, false) => json!({"do": "press", "ref": 1}),
+        (Asks::App, true) => json!({"do": "done", "say": "It is there.", "proof": "All Notes"}),
+        _ => fine(p),
+    });
+    let ax = Arc::new(FakeAx::default());
+    *rig.bed.platform.ax.lock() = Some(ax.clone());
+    let said = rig.go();
+    assert!(said.text.starts_with("All 2 parts") && said.text.contains("It is there."), "{}", said.text);
+    assert!(ax.log.calls().contains(&"open_app Notes".into()) && ax.log.calls().contains(&"press 1".into()));
+
+    let mut shell = child("a", "app");
+    shell["app"] = "Terminal".into();
+    let rig = Rig::new(two(shell), false, fine);
+    let ax = Arc::new(FakeAx::default());
+    *rig.bed.platform.ax.lock() = Some(ax.clone());
+    let said = rig.go();
+    assert!(said.failed && said.text.contains("only work in when you name it"), "{}", said.text);
+    assert!(ax.log.calls().is_empty() && rig.goals(Asks::App).is_empty());
+}
+
+#[test]
+fn what_may_be_done_already_is_not_done_twice() {
+    // it pressed something and cannot show that it is done: the user has to look
+    let unsure = |acts: bool| {
+        move |p: &str| match (asks(p), p.contains("1. {")) {
+            (Asks::App, false) if acts => json!({"do": "press", "ref": 1}),
+            (Asks::App, _) => json!({"do": "done", "say": "Added.", "proof": "not there"}),
+            _ => fine(p),
+        }
+    };
+    for (acts, tries, end) in [(true, 1, JobEnd::Asks), (false, 2, JobEnd::Failed)] {
+        let rig = Rig::new(two(child("a", "app")), false, unsure(acts));
+        *rig.bed.platform.ax.lock() = Some(Arc::new(FakeAx::default()));
+        let said = rig.go();
+        assert!(said.text.contains("I could not confirm on the app window"), "{}", said.text);
+        let first =
+            rig.asked.lock().iter().filter(|p| asks(p) == Asks::App && p.contains("(none yet)")).count();
+        assert_eq!((first, rig.end()), (tries, Some(end)));
+    }
+
+    // a second try sees the steps of the first, and the rule for it is not among the data
+    let rig = Rig::new(two(child("a", "files")), false, |p| match (goal(p).as_str(), p.contains("1. {")) {
+        ("a", false) => {
+            json!({"do": "use", "tool": "file_controller", "args": {"action": "append", "path": "x"}})
+        }
+        ("a", true) if !p.contains("The first try failed") => {
+            json!({"do": "fail", "say": "The disk is slow."})
+        }
+        ("a", true) if p.contains("(none yet)") => {
+            json!({"do": "use", "tool": "file_controller", "args": {"action": "read", "path": "x"}})
+        }
+        ("a", true) => done("It has the line."),
+        _ => fine(p),
+    });
+    assert!(rig.go().text.starts_with("All 2 parts"));
+    let asked = rig.asked.lock();
+    let p = asked.iter().find(|p| p.contains("The first try failed: The disk is slow.")).unwrap();
+    let (data, rule) =
+        (p.find("\n<<<BEGIN").unwrap(), p.find("Look first whether part of it is done").unwrap());
+    assert!(rule < data && p[data..].contains(r#""action":"append""#));
+}
+
+#[test]
+fn what_was_done_of_an_open_part_is_told() {
+    let both = [child("a", "files"), child("b", "think")];
+    let rig = Rig::new(plan(&[("First", &both), ("Second", &[child("c", "think")])]), false, |p| {
+        match (goal(p).as_str(), p.contains("1. {")) {
+            ("a", false) => {
+                json!({"do": "use", "tool": "file_controller", "args": {"action": "write", "path": "packing.txt"}})
+            }
+            ("a", true) => done("I made packing.txt."),
+            ("b", _) => json!({"do": "fail", "say": "The list was empty."}),
+            ("First", _) => json!({"met": false, "why": "b is missing"}),
+            _ => fine(p),
+        }
+    });
+    let text = "0 of 2 parts are done. Not done: First: The list was empty.\n\
+                What was done of it:\n- a: I made packing.txt.\nNot started: Second";
+    assert_eq!(rig.go().text, text);
+}
+
+#[test]
+fn a_risky_step_waits_for_a_yes_and_the_task_goes_on() {
+    let what = "Send the mail with the opening hours to Sam";
+    for yes in [true, false] {
+        let rig = Rig::new(two(child("a", "browser")), false, move |p| {
+            match (asks(p), p.contains(&format!("said Yes on the screen to this, once: {what}"))) {
+                (Asks::Browser, false) => json!({"do": "ask", "say": what, "risky": true}),
+                (Asks::Browser, true) if !p.contains("2. {") => json!({"do": "click", "ref": 0}),
+                (Asks::Browser, true) => json!({"do": "done", "say": "Sent.", "proof": "page words"}),
+                _ => fine(p),
+            }
+        });
+        let page = Arc::new(FakePage::default());
+        *page.text.lock() = "page words".into();
+        *rig.bed.platform.page.lock() = Some(page.clone());
+        let bus = rig.bed.core.bus.clone();
+        let click = move |e: &Event| {
+            if let Event::ConfirmRequested { key, title, .. } = e {
+                assert_eq!(title, what);
+                bus.publish(Event::ConfirmAnswered { key: key.clone(), accepted: yes });
+            }
+        };
+        rig.bed.core.bus.subscribe(&[EventKind::ConfirmRequested], Arc::new(click)).forever();
+        let said = rig.go();
+        let clicks = page.log.calls().iter().filter(|c| c.starts_with("click")).count();
+        let tabs = page.log.calls().iter().filter(|c| c.starts_with("new_tab")).count();
+        assert_eq!((said.failed, clicks, tabs), (!yes, usize::from(yes), 1), "{}", said.text);
+        assert!(yes || said.text.contains("You did not say Yes to: Send the mail"), "{}", said.text);
+        assert_eq!(rig.end(), Some(if yes { JobEnd::Done } else { JobEnd::Asks }));
+    }
+}
+
+#[test]
+fn the_log_has_the_plan_and_no_results_or_passwords() {
+    let secret = "She earns zz4711";
+    let goals = [child("sign in with password hunter2", "think"), child("a", "think")];
+    let rig = Rig::new(plan(&[("First", &goals), ("Second", &[child("b", "browser")])]), false, move |p| {
+        match (asks(p), goal(p).as_str()) {
+            (Asks::Check, _) => json!({"met": true, "why": secret}),
+            (_, "b") => json!({"do": "done", "say": secret, "proof": "page words"}),
+            (_, "a") if !p.contains("The first try failed") => json!({"do": "fail", "say": secret}),
+            _ => done(secret),
+        }
+    });
+    let page = Arc::new(FakePage::default());
+    *page.text.lock() = "page words".into();
+    *rig.bed.platform.page.lock() = Some(page);
+    let paths = &rig.bed.core.paths;
+    alfred_core::logging::setup(paths, Arc::new(Vec::new), false).unwrap();
+    let said = rig.go();
+    assert!(said.text.contains(secret) && !said.failed, "{}", said.text);
+    let log = std::fs::read_to_string(paths.log_dir().join("alfred.log")).unwrap();
+    for part in [
+        "tree.plan",
+        r#"tree.child goal="sign in with password ***" again=false done"#,
+        r#"tree.child goal="a" again=false failed"#,
+        r#"task.start source="web page" goal="b\nIt is done when: it is there""#,
+        r#"tree.check goal="Second" met=true"#,
+    ] {
+        assert!(log.contains(part), "{part} is not in\n{log}");
+    }
+    assert!(!log.contains("zz4711") && !log.contains("hunter2"), "{log}");
 }

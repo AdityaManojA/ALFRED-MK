@@ -6,7 +6,8 @@ use alfred_core::text::elide;
 use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail};
 
-use crate::browser_task::{Brief, Job, Look, NO_CHANGE, TIMEOUT_S, needed, run_loop, text_of};
+use crate::browser_task::{Job, Look, NO_CHANGE, TIMEOUT_S, needed, run_loop, text_of};
+use crate::given::{Brief, Given};
 use crate::show::{key_words, no_question, ring_on};
 
 const SHELLS: [&str; 11] = [
@@ -252,7 +253,7 @@ fn app_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let goal = args.str("goal");
     // From here on it shows: opening an app can be slow, or fail.
     let point = Pointing::job(ctx, "app_task", &goal);
-    let said = in_app(args, ctx, ax.as_ref(), &goal, &point);
+    let said = in_app(args, ctx, ax.as_ref(), &Given::new(&goal, &goal), &point);
     point.told(&said);
     said
 }
@@ -260,7 +261,7 @@ pub(crate) fn in_app(
     args: &Args,
     ctx: &ToolCtx,
     ax: &dyn AxDriver,
-    goal: &str,
+    given: &Given,
     point: &Pointing,
 ) -> Res<String> {
     if !ax.trusted() {
@@ -268,7 +269,7 @@ pub(crate) fn in_app(
     }
     let app = ax.open_app(&args.str("app"))?; // reuses and brings forward a running app
     let brief = Brief {
-        goal,
+        given,
         intro: "You are operating a Mac app for the user to reach a goal.",
         source: "app window",
         steps: APP_STEPS,

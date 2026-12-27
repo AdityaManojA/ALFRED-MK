@@ -130,6 +130,11 @@ impl FakeNet {
     pub fn on_bytes(&self, url_part: &str, status: u16, body: &[u8]) {
         self.plans.lock().push((url_part.into(), Ok(Resp { status, body: body.into(), headers: vec![] })));
     }
+    /// A redirect.
+    pub fn on_moved(&self, url_part: &str, to: &str) {
+        let headers = vec![("location".into(), to.into())];
+        self.plans.lock().push((url_part.into(), Ok(Resp { status: 302, body: vec![], headers })));
+    }
     pub fn on_error(&self, url_part: &str, say: &str) {
         self.plans.lock().push((url_part.into(), Err(AlfredError::user(say))));
     }

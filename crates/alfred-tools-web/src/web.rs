@@ -74,7 +74,13 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         _ => false,
     };
     let news = mode == "news" && !words.iter().enumerate().any(asks);
-    let text = search.web(&asked, if news { "news" } else { "search" })?;
+    let mode = if news { "news" } else { "search" };
+    // not declared: only a sub-agent of delegate_task asks for it, the voice would read addresses out
+    let (text, pages) = if args.bool("pages", false) {
+        search.found(&asked, mode)?
+    } else {
+        (search.web(&asked, mode)?, vec![])
+    };
     if text.is_empty() {
         if let Some(why) = ctx.services.llm.get().and_then(|llm| llm.trouble()) {
             bail!("I could not search the web for {query}. {why}");
@@ -82,7 +88,9 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok(format!("I found nothing on the web for {query}."));
     }
     ctx.show(&format!("Search: {query}"), &text);
-    Ok(spoken(&text, 1200))
+    let pages: String = pages.iter().map(|(title, url)| format!("\n- {title}: {url}")).collect();
+    let pages = if pages.is_empty() { pages } else { format!("\nPages it came from:{pages}") };
+    Ok(spoken(&text, 1200) + &pages)
 }
 
 fn news_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -138,6 +146,9 @@ pub(crate) mod tests {
             self.asked.lock().push((query.into(), mode.into()));
             Ok(self.answer.lock().clone())
         }
+        fn found(&self, query: &str, mode: &str) -> Res<(String, Vec<(String, String)>)> {
+            Ok((self.web(query, mode)?, vec![("Paris".into(), "https://a.test/Paris".into())]))
+        }
         fn news(&self, query: &str, max: usize) -> Res<Vec<NewsItem>> {
             self.asked.lock().push((query.into(), format!("news:{max}")));
             Ok((1..=*self.headlines.lock())
@@ -179,6 +190,8 @@ pub(crate) mod tests {
         assert_eq!(said, "Paris is the capital of France.");
         assert_eq!(*search.asked.lock(), [("capital of France".into(), "search".into())]);
         assert_eq!(shown(&bed), [("Search: capital of France".into(), said)]);
+        let said = bed.call("web_search", json!({"query": "capital of France", "pages": true}));
+        assert!(said.ends_with("France.\nPages it came from:\n- Paris: https://a.test/Paris"), "{said}");
     }
 
     #[test]

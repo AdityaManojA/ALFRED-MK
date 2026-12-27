@@ -83,7 +83,8 @@ show the intended results; port the cases that still mean something.
     log prompt text, message bodies, addresses or secrets. Two exceptions, both owner-only files:
     the conversation goes to chat.log through `logging::chat`, and browser_task, app_task and delegate_task
     trace their goal, steps and page addresses in alfred.log (with ALFRED_DEBUG=1 or --browser-task also
-    the text the model saw). Neither may hold a password field's text.
+    the text the model saw). Neither may hold a password field's text. Of a private turn, and of a job that
+    works with what others found (`Given::found`), only the kind of each step is traced.
 16. OS code sits behind `#[cfg(target_os = "...")]`; the other branch compiles and answers
     `AlfredError::unsupported()`. Never `compile_error!`. alfred-platform-mac and alfred-mac-drivers
     are empty crates elsewhere (`#![cfg(target_os = "macos")]`, also in each file under `tests/`).
@@ -1040,7 +1041,10 @@ impl Meter {
 `Pointing::job`. A tick means that the tool gave no error, not that its answer is a good one.
 `delegate_task` has the one panel for all its sub-agents and tells their state with `Working::parts`; a
 sub-agent gets its tools from `services.tools`, a brain that counts (`Services::with_llm`) and a cancel
-flag of the tree, and never `delegate_task`.
+flag of the tree, and never `delegate_task`. A sub-agent opens an address only when it is in the user's
+words or came from a tool (`Links`), never because a model wrote it. In a browser or app child an "ask"
+marked `risky` goes to the on-screen Yes/No (`Given::approve`) and the job goes on after a Yes; any other
+question ends the tree. What such a child, or one that changes files, did without proof is not tried again.
 Stop is `Cancel::stop`: unlike a call the server takes back, a job that ends after its timeout is still
 reported.
 
@@ -1636,6 +1640,7 @@ pub struct Req {
     pub body: Body,
     pub timeout_s: f64,   // default 8
     pub max_bytes: usize, // default 20_000_000
+    pub follow: bool,     // redirects, at most 10; default true
 }
 impl Req {
     pub fn new(method: &str, url: impl Into<String>) -> Self { /* see the source */ }
@@ -1670,6 +1675,11 @@ impl Req {
         self.max_bytes = n;
         self
     }
+    /// A redirect is the answer, for a caller that must look at where it leads.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow = false;
+        self
+    }
     /// Host for error texts: "open.er-api.com".
     pub fn host(&self) -> String { /* see the source */ }
 }
@@ -1692,7 +1702,7 @@ impl Resp {
 pub trait Net: Send + Sync {
     /// Ok for every status. Err only when the host cannot be reached
     /// ("I could not reach <host>.") or the body is too large
-    /// ("The file from <host> is too large."). Follows at most 10 redirects.
+    /// ("The file from <host> is too large."). Follows at most 10 redirects, none after no_redirects().
     fn send(&self, req: &Req) -> Res<Resp>;
 }
 impl dyn Net {
@@ -1715,16 +1725,17 @@ pub fn init_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// One reqwest::blocking::Client, built on first use.
+/// Two reqwest::blocking::Clients, built on first use: how redirects are taken belongs to the client.
 #[derive(Default)]
 pub struct RealNet {
     client: OnceLock<Client>,
+    still: OnceLock<Client>,
 }
 impl RealNet {
     pub fn new() -> Self {
         Self::default()
     }
-    fn client(&self) -> reqwest::Result<&Client> { /* see the source */ }
+    fn client(&self, follow: bool) -> reqwest::Result<&Client> { /* see the source */ }
     fn exchange(&self, req: &Req, url: Url) -> Result<Resp, Box<dyn std::error::Error>> { /* see the source */ }
 }
 impl Net for RealNet {
@@ -2427,12 +2438,16 @@ impl Ask {
         self
     }
 }
+/// Web pages that a search came from: (title, address).
+pub type Pages = Vec<(String, String)>;
 /// One-shot Gemini calls. They block, never fail loudly, and give None on any failure.
 pub trait Llm: Send + Sync {
     fn text(&self, ask: &Ask) -> Option<String>;
     fn json(&self, ask: &Ask) -> Option<Value>;
     /// Google-grounded answer; None on failure or while the quota breaker is open.
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
+    /// search(), and the pages it drew on.
+    fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> { /* see the source */ }
 }
 pub trait Memory: Send + Sync {
     fn get(&self, category: &str, key: &str) -> Option<String>;
@@ -2489,6 +2504,8 @@ pub struct NewsItem {
 pub trait Search: Send + Sync {
     /// A spoken-length answer. mode: "search" | "news" | "research" | "price" | "compare".
     fn web(&self, query: &str, mode: &str) -> Res<String>;
+    /// web(), and the pages it came from. None for news.
+    fn found(&self, query: &str, mode: &str) -> Res<(String, Pages)> { /* see the source */ }
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>>;
     /// The words of a public web page.
     fn page(&self, url: &str) -> Res<String> { /* see the source */ }
@@ -4529,7 +4546,7 @@ ignored; an array without `items` in the spec file must be `strings(..)`.
 | Need | Do |
 |---|---|
 | Call a tool | `bed.call("name", json!({..}))` for the text, `bed.run(..)` for the whole `ToolResult` |
-| HTTP | `bed.net.on_json("part/of/url", json!(..))`, `on_text`, `on_bytes(part, status, body)`, `on_error(part, sentence)`; requests are in `bed.net.sent.lock()` |
+| HTTP | `bed.net.on_json("part/of/url", json!(..))`, `on_text`, `on_bytes(part, status, body)`, `on_moved(part, to)`, `on_error(part, sentence)`; requests are in `bed.net.sent.lock()` |
 | A process | `bed.proc.on(&["yt-dlp", "-J"], "stdout")`, `on_result(prefix, code, out, err)`; see `bed.proc.argvs()`, `ran` (with stdin), `spawned`; `missing.lock().push("ffmpeg".into())` |
 | Time | `bed.time.advance(secs)` runs due timers in order, on your thread; `set_now(..)`; `armed()` counts timers, which is how a test shows that an idle service has none |
 | Settings | `bed.core.config.set("city", "Pune".into())` |

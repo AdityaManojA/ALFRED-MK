@@ -2,10 +2,10 @@
 //! Failures are "" or an empty list, never an error dump.
 use std::sync::{Arc, Weak};
 
-use alfred_core::net::Req;
-use alfred_core::services::{Ask, Llm, NewsItem, Search};
+use alfred_core::net::{Req, Resp};
+use alfred_core::services::{Ask, Llm, NewsItem, Pages, Search};
 use alfred_core::text::squeeze;
-use alfred_core::{Core, Res, Services, Value, bail, json};
+use alfred_core::{Core, Res, Services, bail, json};
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
@@ -16,6 +16,12 @@ const DDG_BOUND_S: f64 = 6.0;
 const GROUND_BOUND_S: f64 = 20.0;
 const PAGE_MAX: usize = 2_000_000;
 const PAGE_BOUND_S: f64 = 10.0;
+const REDIRECTS: usize = 5;
+/// The addresses in a grounded answer are Google's own, which lead to the page.
+const GOOGLES: &str = "vertexaisearch.cloud.google.com";
+const LINK_BOUND_S: f64 = 3.0;
+/// So many pages of one search are named.
+const PAGES: usize = 5;
 // DuckDuckGo serves its plain page only to something that looks like a browser.
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -24,6 +30,8 @@ pub struct WebSearch {
     pub(crate) core: Arc<Core>,
     services: Weak<Services>, // the bag holds this service
 }
+
+type Found = (String, Pages);
 
 #[derive(Debug, PartialEq)]
 struct Hit {
@@ -46,7 +54,43 @@ impl WebSearch {
         found.map(|t| t.trim().to_owned()).unwrap_or_default()
     }
 
-    fn duckduckgo(&self, query: &str) -> String {
+    /// The answer, and the pages it came from as the search names them.
+    fn look(&self, query: &str, mode: &str) -> Res<Found> {
+        let query = squeeze(query);
+        if query.is_empty() {
+            return Ok(Found::default());
+        }
+        let key = format!("web:mode={mode}|q={}", query.to_lowercase());
+        if let Some(hit) = self.core.cache.get(&key).and_then(|v| serde_json::from_value(v).ok()) {
+            return Ok(hit);
+        }
+        let found: Found = if mode == "news" {
+            let line = |n: &NewsItem| match n.source.as_str() {
+                "" => n.title.clone(),
+                s => format!("{} ({s})", n.title),
+            };
+            // the feed's own links open only in a browser
+            (self.news(&query, 5)?.iter().map(line).collect::<Vec<_>>().join("\n"), vec![])
+        } else {
+            let grounded = self.llm().and_then(|l| l.search_pages(&query, GROUND_BOUND_S));
+            let grounded = grounded.map(|(text, pages)| (text.trim().to_owned(), pages));
+            grounded.filter(|f| !f.0.is_empty()).unwrap_or_else(|| self.duckduckgo(&query))
+        };
+        if !found.0.is_empty() {
+            self.core.cache.put(&key, json!(found), CACHE_S);
+        }
+        Ok(found)
+    }
+    /// Where an address leads, without going there.
+    fn leads_to(&self, url: String) -> String {
+        if host(&url) != GOOGLES {
+            return url;
+        }
+        let reply = self.core.net.send(&Req::get(&url).timeout(LINK_BOUND_S).no_redirects());
+        reply.ok().as_ref().and_then(location).map(str::to_owned).unwrap_or(url)
+    }
+
+    fn duckduckgo(&self, query: &str) -> Found {
         let req = Req::get("https://html.duckduckgo.com/html/")
             .query("q", query)
             .header("user-agent", BROWSER_UA)
@@ -56,15 +100,14 @@ impl WebSearch {
             Ok(page) => page,
             Err(e) => {
                 log::warn!("search backend failed: {e}");
-                return String::new();
+                return Found::default();
             }
         };
-        let lines: Vec<String> = parse_results(&page)
-            .iter()
-            .map(|h| format!("{}: {} ({})", h.title, h.body, host(&h.href)))
-            .collect();
+        let hits = parse_results(&page);
+        let lines: Vec<String> =
+            hits.iter().map(|h| format!("{}: {} ({})", h.title, h.body, host(&h.href))).collect();
         if lines.is_empty() {
-            return String::new();
+            return Found::default();
         }
         let lines = lines.join("\n");
         let ask = Ask::fast(format!(
@@ -73,33 +116,18 @@ impl WebSearch {
              Question: {query}\n\nResults:\n{lines}"
         ));
         let short = self.llm().and_then(|l| l.text(&ask)).map(|t| t.trim().to_owned());
-        short.filter(|t| !t.is_empty()).unwrap_or(lines)
+        let pages = hits.into_iter().map(|h| (h.title, h.href)).collect();
+        (short.filter(|t| !t.is_empty()).unwrap_or(lines), pages)
     }
 }
 
 impl Search for WebSearch {
     fn web(&self, query: &str, mode: &str) -> Res<String> {
-        let query = squeeze(query);
-        if query.is_empty() {
-            return Ok(String::new());
-        }
-        let key = format!("web:mode={mode}|q={}", query.to_lowercase());
-        if let Some(Value::String(hit)) = self.core.cache.get(&key) {
-            return Ok(hit);
-        }
-        let text = if mode == "news" {
-            let line = |n: &NewsItem| match n.source.as_str() {
-                "" => n.title.clone(),
-                s => format!("{} ({s})", n.title),
-            };
-            self.news(&query, 5)?.iter().map(line).collect::<Vec<_>>().join("\n")
-        } else {
-            Some(self.grounded(&query)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.duckduckgo(&query))
-        };
-        if !text.is_empty() {
-            self.core.cache.put(&key, json!(text), CACHE_S);
-        }
-        Ok(text)
+        Ok(self.look(query, mode)?.0)
+    }
+    fn found(&self, query: &str, mode: &str) -> Res<Found> {
+        let (text, pages) = self.look(query, mode)?;
+        Ok((text, pages.into_iter().take(PAGES).map(|(title, url)| (title, self.leads_to(url))).collect()))
     }
 
     fn news(&self, query: &str, max_results: usize) -> Res<Vec<NewsItem>> {
@@ -107,24 +135,37 @@ impl Search for WebSearch {
     }
 
     fn page(&self, url: &str) -> Res<String> {
-        // shortcut: a public name that leads to a private address gets through, resolve it first if pages
-        // from there ever matter
-        let public =
-            Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https")).is_some_and(|u| {
-                let local = [".local", ".localhost", ".internal", ".lan", ".arpa"];
-                let name = u.domain().map(|d| d.trim_end_matches('.').to_lowercase());
-                name.is_some_and(|d| d.contains('.') && !local.iter().any(|l| d.ends_with(l)))
-            });
-        if !public {
-            bail!("I only read public web pages.");
+        let mut at = Url::parse(url).ok();
+        for _ in 0..=REDIRECTS {
+            let Some(here) = at.filter(public) else { bail!("I only read public web pages.") };
+            let req = Req::get(here.as_str()).header("user-agent", BROWSER_UA).timeout(PAGE_BOUND_S);
+            let reply = self.core.net.ok(&req.max_bytes(PAGE_MAX).no_redirects())?;
+            if let Some(to) = location(&reply) {
+                at = here.join(to).ok(); // looked at like the first one
+                continue;
+            }
+            let text = page_text(&reply.text());
+            if text.is_empty() {
+                bail!("That page has no text without a browser.");
+            }
+            return Ok(text);
         }
-        let req = Req::get(url).header("user-agent", BROWSER_UA).timeout(PAGE_BOUND_S).max_bytes(PAGE_MAX);
-        let text = page_text(&self.core.net.text(&req)?);
-        if text.is_empty() {
-            bail!("That page has no text without a browser.");
-        }
-        Ok(text)
+        bail!("That page only leads from one address to the next.")
     }
+}
+
+// shortcut: a public name that leads to a private address gets through, resolve it first if pages from there
+// ever matter
+fn public(url: &Url) -> bool {
+    let local = [".local", ".localhost", ".internal", ".lan", ".arpa"];
+    let name = url.domain().map(|d| d.trim_end_matches('.').to_lowercase());
+    matches!(url.scheme(), "http" | "https")
+        && name.is_some_and(|d| d.contains('.') && !local.iter().any(|l| d.ends_with(l)))
+}
+/// Of a redirect: where it leads.
+fn location(r: &Resp) -> Option<&str> {
+    let to = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"));
+    to.filter(|_| (300..400).contains(&r.status)).map(|(_, v)| v.as_str())
 }
 
 /// What a page says, without its scripts.
@@ -181,6 +222,7 @@ fn parse_results(page: &str) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alfred_core::Value;
     use alfred_core::testkit::TestBed;
 
     const PAGE: &str = r#"<html><body>
@@ -250,6 +292,54 @@ mod tests {
         {
             assert_eq!(s.page(own).unwrap_err().say, "I only read public web pages.", "{own}");
         }
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_to_a_public_page() {
+        let (bed, s) = bed();
+        bed.net.on_moved("site.test/a", "/b");
+        bed.net.on_text("site.test/b", "<p>Here</p>");
+        assert_eq!(s.page("https://site.test/a").unwrap(), "Here");
+        for own in ["http://192.168.1.1/", "http://127.0.0.1:8080/x", "http://router.local/"] {
+            bed.net.on_moved("site.test/b", own);
+            assert_eq!(s.page("https://site.test/a").unwrap_err().say, "I only read public web pages.");
+            assert!(bed.net.sent.lock().iter().all(|r| r.url != own), "{own}");
+        }
+        bed.net.on_moved("site.test/b", "/a");
+        assert!(s.page("https://site.test/a").unwrap_err().say.contains("only leads from one"));
+    }
+
+    #[test]
+    fn a_search_can_name_the_pages_it_came_from() {
+        struct Grounds;
+        impl Llm for Grounds {
+            fn text(&self, _: &Ask) -> Option<String> {
+                None
+            }
+            fn json(&self, _: &Ask) -> Option<Value> {
+                None
+            }
+            fn search(&self, _: &str, _: f64) -> Option<String> {
+                None
+            }
+            fn search_pages(&self, query: &str, _: f64) -> Option<Found> {
+                let link = format!("https://{GOOGLES}/grounding-api-redirect/x1");
+                (query == "hours").then(|| ("At 9.".into(), vec![("museum.test".into(), link)]))
+            }
+        }
+        let bed = TestBed::new();
+        let services = Arc::new(Services::default());
+        services.llm.set(Arc::new(Grounds));
+        bed.net.on_text("html.duckduckgo.com", PAGE);
+        bed.net.on_moved(GOOGLES, "https://museum.test/Visit/hours");
+        let s = WebSearch::new(bed.core.clone(), &services);
+        assert_eq!(s.web("hours", "search").unwrap(), "At 9.");
+        assert!(bed.net.sent.lock().is_empty(), "a spoken answer needs no addresses");
+        let page = |title: &str, url: &str| vec![(title.to_owned(), url.to_owned())];
+        let found = ("At 9.".to_owned(), page("museum.test", "https://museum.test/Visit/hours"));
+        assert_eq!(s.found("hours", "search").unwrap(), found);
+        let mars = s.found("mars", "search").unwrap(); // the fallback
+        assert_eq!(mars.1, page("Mars", "https://www.example.org/mars"));
     }
 
     #[test]

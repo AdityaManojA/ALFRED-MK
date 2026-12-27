@@ -730,6 +730,10 @@ fn the_log_traces_every_step_without_passwords() {
     page.log.fail.lock().insert("type_text", AlfredError::needs_user("That is a password field."));
     replies(&bed, &[json!({"do": "type", "ref": 1, "text": "hunter3"})]);
     task(&bed, "log in");
+    bed.llm.replies.lock().clear();
+    replies(&bed, &[json!({"do": "click", "ref": 77}), json!({"do": "done", "say": "A private answer."})]);
+    let private = alfred_core::ToolCtx { private: true, ..bed.ctx() };
+    bed.registry.call("browser_task", json!({"goal": "look"}), &private, 4000);
     let log = std::fs::read_to_string(paths.log_dir().join("alfred.log")).unwrap();
     for part in [
         r#"task.start source="web page" goal="trace it with password ***""#,
@@ -737,10 +741,12 @@ fn the_log_traces_every_step_without_passwords() {
         r#"step={"do":"click","ref":41} result="click ok""#,
         r#"result="the model ended the job with done""#,
         r#"task.end say="Traced.""#,
-        "task.no_step n=1 answer=None",
+        "task.no_step n=1 keys=None",
         r#"step=(hidden) result="That is a password field.""#,
     ] {
         assert!(log.contains(part), "{part} is not in\n{log}");
     }
     assert!(!log.contains("hunter"));
+    assert!(log.contains(r#"task.step n=1 do="click""#) && log.contains("task.end ok=true"));
+    assert!(!log.contains(r#""ref":77"#) && !log.contains("A private answer"));
 }

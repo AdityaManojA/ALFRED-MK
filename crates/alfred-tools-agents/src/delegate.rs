@@ -12,11 +12,13 @@ use alfred_core::logging::hide_passwords;
 use alfred_core::services::Llm;
 use alfred_core::text::elide;
 use alfred_core::tool::{Cancel, string};
-use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
+use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, json};
+use parking_lot::Mutex;
 
-use crate::browser_task::{fenced, next_step, text_of};
+use crate::browser_task::{fenced, text_of};
+use crate::given::{next_answer, next_step};
 use plan::Parent;
-use worker::{Counted, End, Task};
+use worker::{Counted, End, Links, Task};
 
 /// Sub-agents at work at the same time: the quota bears no more.
 const TOGETHER: usize = 2;
@@ -39,10 +41,11 @@ enum Halt {
 
 struct Tree<'a> {
     ctx: &'a ToolCtx,
-    /// The context of the sub-agents: a counted brain, and a cancel flag that limits set too.
+    /// The context of the sub-agents: a cancel flag that limits set too.
     own: ToolCtx,
     llm: Arc<Counted>,
     goal: &'a str,
+    links: Arc<Mutex<Links>>,
     job: Option<&'a Working<'a>>,
     ends: f64,
 }
@@ -56,15 +59,15 @@ impl<'a> Tree<'a> {
     fn new(ctx: &'a ToolCtx, goal: &'a str, job: Option<&'a Working<'a>>) -> Res<Self> {
         let cancel = Cancel::default();
         let llm = Arc::new(Counted::new(ctx.services.llm.need()?, CALLS, cancel.clone()));
-        let services = Arc::new(ctx.services.with_llm(llm.clone()));
-        let own = ToolCtx { services, cancel, call_tool: None, ..ctx.clone() };
-        Ok(Self { ctx, own, llm, goal, job, ends: ctx.core.clock.mono() + RUN_S })
+        let own = ToolCtx { cancel, call_tool: None, ..ctx.clone() };
+        let links = Arc::new(Mutex::new(Links::new(goal)));
+        Ok(Self { ctx, own, llm, goal, links, job, ends: ctx.core.clock.mono() + RUN_S })
     }
     /// The user's Stop, or a limit. It also reaches the sub-agents.
     fn go_on(&self) -> Result<(), Halt> {
         let halt = if self.ctx.cancel.is_set() {
             Halt::Stopped
-        } else if self.llm.over.load(Ordering::Relaxed) {
+        } else if self.llm.is_over() {
             Halt::Limit(format!("it needed more than the {CALLS} model calls I allow for one task"))
         } else if self.ctx.core.clock.mono() > self.ends {
             Halt::Limit(format!("it took longer than {:.0} minutes", RUN_S / 60.0))
@@ -102,15 +105,23 @@ impl<'a> Tree<'a> {
         let first = plan::prompt(self.goal, &today, self.ctx.may_act().is_err());
         let mut prompt = first.clone();
         for n in 1..=2 {
-            let answer = self.aside(move |ctx, llm| next_step(ctx, llm, &prompt, "parents", n))?.flatten();
+            // any shape goes to plan::read, which can tell the model what is wrong with it
+            let shaped = |answer| match answer {
+                Value::Array(all) if !all.iter().any(|p| p.get("parents").is_some()) => {
+                    Some(json!({"parents": all}))
+                }
+                Value::Array(all) => all.into_iter().find(|p| p.get("parents").is_some()),
+                answer => Some(answer),
+            };
+            let answer = self.aside(move |ctx, llm| next_answer(ctx, llm, &prompt, n, shaped))?.flatten();
             let answer = answer.ok_or_else(|| self.trouble("I got no plan for this task."))?;
             match plan::read(&answer) {
                 Ok(plan) => {
-                    log::info!("tree.plan {:?}", plan::text(&plan));
+                    log::info!("tree.plan {:?}", hide_passwords(&plan::text(&plan)));
                     return Ok(plan);
                 }
                 Err(why) => {
-                    log::warn!("tree.bad_plan n={n} {why}");
+                    log::warn!("tree.bad_plan n={n} {:?}", hide_passwords(&why));
                     prompt = format!(
                         "{first}\n\nYour last plan could not be used: {why}. Reply with a better one."
                     );
@@ -120,21 +131,24 @@ impl<'a> Tree<'a> {
         Err(Halt::NotMet("I could not divide this into clear parts. Ask me for one part at a time.".into()))
     }
 
-    /// Runs the children of one parent; how each ended, in their order.
-    fn children(&self, parent: &Parent, met: &[Met]) -> Result<Vec<End>, Halt> {
+    /// Runs the children of one parent; `ends`: how each ended, in their order, also of a run that halts.
+    fn children(&self, parent: &Parent, met: &[Met], ends: &mut Vec<End>) -> Result<(), Halt> {
         let all = &parent.children;
         let before = before(met);
         let (tx, rx) = mpsc::channel::<(usize, End)>();
         let mut parts: Vec<_> = all.iter().map(|c| (c.goal.clone(), Part::Waits)).collect();
-        let mut ends = vec![End::Failed("not started".into()); all.len()];
+        *ends = vec![End::Failed("not started".into(), String::new()); all.len()];
         // with what went wrong at the first try
-        let mut waiting: Vec<(usize, Option<String>)> = (0..all.len()).map(|i| (i, None)).collect();
+        let mut waiting: Vec<(usize, Option<(String, String)>)> = (0..all.len()).map(|i| (i, None)).collect();
         let mut running: Vec<(usize, bool)> = vec![];
         loop {
             let halt = self.go_on();
             let over = halt.is_err();
             // one that has the screen is in the middle of a step: it ends that first
             if !running.iter().any(|r| all[r.0].alone()) {
+                if over {
+                    rx.try_iter().for_each(|(i, end)| ends[i] = end); // what is done is still told
+                }
                 halt?;
             }
             while !over && running.len() < TOGETHER {
@@ -152,14 +166,20 @@ impl<'a> Tree<'a> {
             let Ok((i, end)) = rx.recv_timeout(LOOK) else { continue };
             let at = running.iter().position(|r| r.0 == i);
             let again = at.is_some_and(|at| running.swap_remove(at).1);
-            log::info!("tree.child goal={:?} again={again} {}", all[i].goal, elide(&format!("{end:?}"), 300));
+            let how = match &end {
+                End::Done(_) => "done",
+                End::Failed(..) => "failed",
+                End::Stuck(_) => "stuck",
+            };
+            log::info!("tree.child goal={:?} again={again} {how}", hide_passwords(&all[i].goal));
             parts[i].1 = match &end {
                 End::Done(_) => Part::Ended(JobEnd::Done),
-                End::Failed(why) if !again => {
-                    waiting.push((i, Some(why.clone())));
+                // once one is stuck the run is over: a second try would act for nothing
+                End::Failed(why, did) if !again && !ends.iter().any(|e| matches!(e, End::Stuck(_))) => {
+                    waiting.push((i, Some((why.clone(), did.clone()))));
                     Part::Waits
                 }
-                End::Failed(_) => Part::Ended(JobEnd::Failed),
+                End::Failed(..) => Part::Ended(JobEnd::Failed),
                 End::Stuck(_) => {
                     waiting.clear();
                     Part::Ended(JobEnd::Asks)
@@ -168,26 +188,20 @@ impl<'a> Tree<'a> {
             ends[i] = end;
             self.show(&parts);
         }
-        self.go_on()?;
-        Ok(ends)
+        self.go_on()
     }
     fn start(
         &self,
         i: usize,
         parent: &Parent,
         before: &str,
-        wrong: Option<String>,
+        again: Option<(String, String)>,
         tx: mpsc::Sender<(usize, End)>,
     ) {
-        let wrong = wrong.map(|w| {
-            format!(
-                "\nThis was tried once and failed: {w}\nLook first whether part of it is done already, then try another way."
-            )
-        });
-        let found = before.to_owned() + &wrong.unwrap_or_default();
-        let task = Task { child: parent.children[i].clone(), whole: self.goal.into(), found };
-        let (ctx, llm) = (self.own.clone(), self.llm.clone());
-        let told = Told(i, tx, End::Failed("an internal error".into()));
+        let (child, whole, found) = (parent.children[i].clone(), self.goal.into(), before.into());
+        let task = Task { child, whole, found, again, links: self.links.clone() };
+        let (ctx, llm) = (self.own.clone(), Arc::new(self.llm.another()));
+        let told = Told(i, tx, End::Failed("an internal error".into(), String::new()));
         let job = move || {
             let mut told = told;
             told.2 = worker::run(&ctx, &llm, &task);
@@ -202,15 +216,15 @@ impl<'a> Tree<'a> {
     fn check(&self, parent: &Parent, ends: &[End]) -> Result<String, Halt> {
         let line = |(c, e): (&plan::Child, &End)| match e {
             End::Done(said) => format!("- {}: {said}", c.goal),
-            End::Failed(why) | End::Stuck(why) => format!("- {}: NOT DONE: {why}", c.goal),
+            End::Failed(why, _) | End::Stuck(why) => format!("- {}: NOT DONE: {why}", c.goal),
         };
         let found = parent.children.iter().zip(ends).map(line).collect::<Vec<_>>().join("\n");
         if let Some(End::Stuck(why)) = ends.iter().find(|e| matches!(e, End::Stuck(_))) {
             return Err(Halt::Stuck(why.clone()));
         }
         let failed =
-            ends.iter().find_map(|e| if let End::Failed(why) = e { Some(why.clone()) } else { None });
-        if let Some(why) = failed.clone().filter(|_| ends.iter().all(|e| matches!(e, End::Failed(_)))) {
+            ends.iter().find_map(|e| if let End::Failed(why, _) = e { Some(why.clone()) } else { None });
+        if let Some(why) = failed.clone().filter(|_| ends.iter().all(|e| matches!(e, End::Failed(..)))) {
             return Err(Halt::NotMet(why)); // no model is needed for that
         }
         let prompt = format!(
@@ -233,21 +247,30 @@ Be strict: met only when these results show it. What is missing, empty, NOT DONE
         let answer = answer.ok_or_else(|| self.trouble("I could not check the result."))?;
         let why = text_of(&answer, "why", "");
         let met = answer["met"] == true || answer["met"] == "true";
-        log::info!("tree.check goal={:?} met={met} why={why:?}", parent.goal);
+        log::info!("tree.check goal={:?} met={met}", hide_passwords(&parent.goal)); // `why` tells of results
         if met { Ok(found) } else { Err(Halt::NotMet(failed.unwrap_or(why))) }
     }
 
-    fn run(&self, plan: &[Parent], met: &mut Vec<Met>) -> Result<(), Halt> {
+    /// `open`: what was done of the parent at which it halts, each with its goal.
+    fn run(&self, plan: &[Parent], met: &mut Vec<Met>, open: &mut Vec<String>) -> Result<(), Halt> {
         for (i, parent) in plan.iter().enumerate() {
             let at = format!("{} of {}", i + 1, plan.len());
-            log::info!("tree.parent {at} goal={:?}", parent.goal);
-            self.job.iter().for_each(|j| j.step(&format!("{at}: {}", parent.goal)));
-            let ends = self.children(parent, met)?;
-            let found = self.check(parent, &ends)?;
+            let title = hide_passwords(&parent.goal);
+            log::info!("tree.parent {at} goal={title:?}");
+            self.job.iter().for_each(|j| j.step(&format!("{at}: {title}")));
+            let mut ends = vec![];
+            let ran = self.children(parent, met, &mut ends);
+            let done = |(c, e): (&plan::Child, &End)| match e {
+                End::Done(said) => Some(format!("- {}: {}", c.goal, elide(said, 400))),
+                _ => None,
+            };
+            *open = parent.children.iter().zip(&ends).filter_map(done).collect();
+            let found = ran.and_then(|()| self.check(parent, &ends))?;
+            open.clear();
             met.push(Met { goal: parent.goal.clone(), found });
             if i + 1 < plan.len() {
                 // the last one is told with the result
-                self.ctx.say(&format!("Part {at} is done: {}", parent.goal), "delegate");
+                self.ctx.say(&format!("Part {at} is done: {title}"), "delegate");
             }
         }
         Ok(())
@@ -271,7 +294,7 @@ fn before(met: &[Met]) -> String {
 }
 
 /// What the user is told: what was finished, what was not, and why.
-fn report(plan: &[Parent], met: &[Met], halt: Option<Halt>) -> Res<String> {
+fn report(plan: &[Parent], met: &[Met], part: &[String], halt: Option<Halt>) -> Res<String> {
     let found: Vec<String> = (met.iter().zip(1..))
         .map(|(m, n)| {
             format!("{n}. {}: {}", m.goal, elide(&m.found, if n == plan.len() { 2500 } else { 400 }))
@@ -296,7 +319,12 @@ fn report(plan: &[Parent], met: &[Met], halt: Option<Halt>) -> Res<String> {
     let told = |why: &str| {
         let dot = if why.ends_with(['.', '!', '?']) { "" } else { "." };
         let found = if found.is_empty() { String::new() } else { format!("\nDone:\n{found}") };
-        format!("{done} Not done: {}: {}{dot}{later}{found}", open.goal, elide(why, 600))
+        let part = if part.is_empty() {
+            String::new()
+        } else {
+            format!("\nWhat was done of it:\n{}", part.join("\n"))
+        };
+        format!("{done} Not done: {}: {}{dot}{part}{later}{found}", open.goal, elide(why, 600))
     };
     match halt {
         Halt::Stopped => Ok(format!("Stopped. {}", told("You stopped it"))),
@@ -320,20 +348,20 @@ fn delegate_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
 }
 fn divided(ctx: &ToolCtx, goal: &str, job: &Working) -> Res<String> {
     let tree = Tree::new(ctx, goal, Some(job))?;
-    let mut met = vec![];
+    let (mut met, mut open) = (vec![], vec![]);
     let plan = match tree.plan() {
         Ok(plan) => plan,
-        Err(halt) => return report(&[], &met, Some(halt)),
+        Err(halt) => return report(&[], &met, &open, Some(halt)),
     };
-    let halt = tree.run(&plan, &mut met).err();
-    report(&plan, &met, halt)
+    let halt = tree.run(&plan, &mut met, &mut open).err();
+    report(&plan, &met, &open, halt)
 }
 
 /// Only the plan, as text; for the shell.
 pub fn plan_text(ctx: &ToolCtx, goal: &str) -> Res<String> {
     match Tree::new(ctx, goal, None)?.plan() {
         Ok(plan) => Ok(plan::text(&plan)),
-        Err(halt) => report(&[], &[], Some(halt)),
+        Err(halt) => report(&[], &[], &[], Some(halt)),
     }
 }
 

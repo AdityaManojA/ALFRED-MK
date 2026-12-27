@@ -28,6 +28,7 @@ pub struct Req {
     pub body: Body,
     pub timeout_s: f64,   // default 8
     pub max_bytes: usize, // default 20_000_000
+    pub follow: bool,     // redirects, at most 10; default true
 }
 impl Req {
     pub fn new(method: &str, url: impl Into<String>) -> Self {
@@ -39,6 +40,7 @@ impl Req {
             body: Body::None,
             timeout_s: 8.0,
             max_bytes: 20_000_000,
+            follow: true,
         }
     }
     pub fn get(url: impl Into<String>) -> Self {
@@ -79,6 +81,11 @@ impl Req {
         self.max_bytes = n;
         self
     }
+    /// A redirect is the answer, for a caller that must look at where it leads.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow = false;
+        self
+    }
     /// Host for error texts: "open.er-api.com".
     pub fn host(&self) -> String {
         url::Url::parse(&self.url)
@@ -106,7 +113,7 @@ impl Resp {
 pub trait Net: Send + Sync {
     /// Ok for every status. Err only when the host cannot be reached
     /// ("I could not reach <host>.") or the body is too large
-    /// ("The file from <host> is too large."). Follows at most 10 redirects.
+    /// ("The file from <host> is too large."). Follows at most 10 redirects, none after no_redirects().
     fn send(&self, req: &Req) -> Res<Resp>;
 }
 impl dyn Net {
@@ -141,27 +148,30 @@ pub fn init_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// One reqwest::blocking::Client, built on first use.
+/// Two reqwest::blocking::Clients, built on first use: how redirects are taken belongs to the client.
 #[derive(Default)]
 pub struct RealNet {
     client: OnceLock<Client>,
+    still: OnceLock<Client>,
 }
 impl RealNet {
     pub fn new() -> Self {
         Self::default()
     }
-    fn client(&self) -> reqwest::Result<&Client> {
-        if let Some(c) = self.client.get() {
+    fn client(&self, follow: bool) -> reqwest::Result<&Client> {
+        use reqwest::redirect::Policy;
+        let (slot, redirects) =
+            if follow { (&self.client, Policy::limited(10)) } else { (&self.still, Policy::none()) };
+        if let Some(c) = slot.get() {
             return Ok(c);
         }
         init_tls();
-        let redirects = reqwest::redirect::Policy::limited(10);
         let made = Client::builder().user_agent(UA).redirect(redirects).build()?;
-        Ok(self.client.get_or_init(|| made))
+        Ok(slot.get_or_init(|| made))
     }
     fn exchange(&self, req: &Req, url: Url) -> Result<Resp, Box<dyn std::error::Error>> {
         let timeout = Duration::try_from_secs_f64(req.timeout_s).unwrap_or(Duration::from_secs(8));
-        let mut out = self.client()?.request(req.method.parse()?, url).timeout(timeout);
+        let mut out = self.client(req.follow)?.request(req.method.parse()?, url).timeout(timeout);
         let has_type = req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
         let body = match &req.body {
             Body::None => None,
@@ -265,6 +275,7 @@ mod tests {
             moved.into(),
             answer("200 OK", "end"),
             answer("200 OK", "123456"),
+            moved.into(),
         ]);
         let real = RealNet::new();
         let net: &dyn Net = &real;
@@ -277,6 +288,8 @@ mod tests {
         assert_eq!(net.text(&Req::get(format!("{base}/start"))).unwrap(), "end");
         let e = net.bytes(&Req::get(&base).max_bytes(5)).unwrap_err();
         assert_eq!(e.say, "The file from 127.0.0.1 is too large.");
+        let r = net.send(&Req::get(&base).no_redirects()).unwrap();
+        assert!(r.status == 302 && r.headers.contains(&("location".into(), "/end".into())));
         let seen = requests.join().unwrap();
         assert!(seen[0].starts_with("GET /p?a=1&q=x+y%26z HTTP/1.1\r\n") && seen[0].contains("x-k: 7"));
         assert!(seen[0].contains(&format!("user-agent: {UA}")));

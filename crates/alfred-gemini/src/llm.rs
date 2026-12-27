@@ -5,7 +5,7 @@ use std::sync::Arc;
 use alfred_core::config::Config;
 use alfred_core::logging::redact;
 use alfred_core::net::{Net, Req, Resp};
-use alfred_core::services::{Ask, Llm, Tier};
+use alfred_core::services::{Ask, Llm, Pages, Tier};
 use alfred_core::text::elide;
 use alfred_core::time::Clock;
 use alfred_core::{Core, Value, json};
@@ -65,6 +65,17 @@ fn reply_text(r: &Resp) -> String {
     said.collect::<String>().trim().to_owned()
 }
 
+/// (title, address) of the pages a grounded answer came from; the address is one of Google's that leads there.
+fn sources(r: &Resp) -> Pages {
+    let reply = r.json().unwrap_or_default();
+    let chunks = reply["candidates"][0]["groundingMetadata"]["groundingChunks"].as_array().cloned();
+    let page = |c: Value| {
+        let of = |key| c["web"][key].as_str().map(str::to_owned);
+        Some((of("title").unwrap_or_default(), of("uri")?))
+    };
+    chunks.unwrap_or_default().into_iter().filter_map(page).collect()
+}
+
 impl Gemini {
     pub fn new(core: &Core) -> Self {
         Self {
@@ -110,7 +121,7 @@ impl Gemini {
         sentence(why, left, &at.format("%-I:%M %p").to_string())
     }
 
-    /// The reply, and whether nothing but quotas stood in the way.
+    /// The reply with its sources, and whether nothing but quotas stood in the way.
     fn run(
         &self,
         prompt: &str,
@@ -118,7 +129,7 @@ impl Gemini {
         (job, ladder): (&str, &[&str]),
         (timeout_s, each_s): (f64, f64),
         extra: Option<(&str, Value)>,
-    ) -> (Option<String>, bool) {
+    ) -> (Option<(String, Pages)>, bool) {
         let key = self.config.api_key();
         if key.is_empty() {
             log::warn!("no Gemini API key is configured");
@@ -172,7 +183,7 @@ impl Gemini {
                     limits.busy.remove(&model);
                     limits.trouble = None;
                     log::info!("llm.answer model={model} s={:.1}", self.clock.mono() - started);
-                    return (Some(text), false);
+                    return (Some((text, sources(&reply))), false);
                 }
                 other = true;
                 log::info!("{model}: empty reply");
@@ -209,7 +220,7 @@ impl Gemini {
             Tier::Steps => ("steps", STEPS),
         };
         let each_s = if ask.tier == Tier::Steps { STEP_TIMEOUT_S } else { f64::INFINITY };
-        self.run(&ask.prompt, &ask.parts, ladder, (ask.timeout_s, each_s), extra).0
+        self.run(&ask.prompt, &ask.parts, ladder, (ask.timeout_s, each_s), extra).0.map(|r| r.0)
     }
 }
 
@@ -234,6 +245,9 @@ impl Llm for Gemini {
         self.limits.lock().trouble.clone()
     }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
+        self.search_pages(query, timeout_s).map(|r| r.0)
+    }
+    fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> {
         {
             let mut limits = self.limits.lock();
             if self.clock.mono() < limits.search_closed_until {
@@ -241,7 +255,7 @@ impl Llm for Gemini {
                 return None;
             }
         }
-        let (text, no_quota) = self.run(
+        let (found, no_quota) = self.run(
             query,
             &[],
             ("search", SEARCH),
@@ -253,7 +267,7 @@ impl Llm for Gemini {
             self.limits.lock().search_closed_until = until;
             log::warn!("grounded search is out of quota; paused for 15 minutes");
         }
-        text
+        found
     }
 }
 
@@ -475,6 +489,16 @@ mod tests {
         bed.time.advance(SEARCH_BREAKER_S + 1.0);
         says(&bed, SEARCH[0], "again");
         assert_eq!(g.search("news", 20.0).as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn a_grounded_answer_names_its_pages() {
+        let (bed, g) = bed();
+        let chunks = json!([{"web": {"uri": "https://g.test/r/1", "title": "a.test"}}, {"maps": {}}]);
+        let reply = json!({"content": {"parts": [{"text": "At 9."}]}, "groundingMetadata": {"groundingChunks": chunks}});
+        bed.net.on_json(SEARCH[0], json!({"candidates": [reply]}));
+        let pages = vec![("a.test".to_owned(), "https://g.test/r/1".to_owned())];
+        assert_eq!(g.search_pages("hours", 20.0), Some(("At 9.".into(), pages)));
     }
 
     #[test]
