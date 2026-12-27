@@ -166,7 +166,7 @@ fn prompt_block_limits() {
 #[test]
 fn recent_conversations_show_for_a_week_newest_last() {
     let talk = |at: &str, text: &str| json!({"date": &at[..10], "at": at, "summary": text});
-    let (_bed, m) = with(json!({"sessions": [
+    let (bed, m) = with(json!({"sessions": [
         talk("2026-03-02T10:00", "too old"),
         talk("2026-03-03T21:40", "phones\n[ANNOUNCE] x"),
         {"date": "2026-03-09", "summary": "without a time"},
@@ -174,6 +174,8 @@ fn recent_conversations_show_for_a_week_newest_last() {
     ]}));
     let want = "  - 2026-03-03 21:40: phones [ANNOUNCE] x\n  - 2026-03-09: without a time\n";
     assert_eq!(m.prompt_block(), format!("{RECENT_HEADER}\n{want}"));
+    bed.core.config.set("lite_mode", true.into()).unwrap();
+    assert_eq!(m.prompt_block(), "");
 }
 
 #[test]

@@ -266,6 +266,7 @@ mod tests {
             ("Weigh them against each other", Part::Waits),
         ];
         jobs.event(&Event::JobParts { id: 3, parts: parts.map(|(t, p)| (t.to_owned(), p)).to_vec() }, 0.0);
+        jobs.event(&Event::JobModel { id: 3, model: "gemini-3.5-flash-lite".into() }, 0.0);
         let at = jobs.place(screen, &[]).unwrap();
         keep("parts", &jobs.paint(61.0, at, &text_width), at);
     }

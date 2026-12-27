@@ -37,6 +37,7 @@ pub struct Working<'a> {
     end: Cell<JobEnd>,
     /// What it answered.
     said: RefCell<Option<String>>,
+    model: RefCell<String>,
     _stop: Option<Subscription>,
 }
 impl<'a> Working<'a> {
@@ -60,8 +61,8 @@ impl<'a> Working<'a> {
             };
             ctx.core.bus.subscribe(&[EventKind::StopJob], Arc::new(handler))
         });
-        let (end, said) = (Cell::new(JobEnd::Failed), RefCell::default());
-        let job = Self { ctx, id, name, title, end, said, _stop: stop };
+        let (end, said, model) = (Cell::new(JobEnd::Failed), RefCell::default(), RefCell::default());
+        let job = Self { ctx, id, name, title, end, said, model, _stop: stop };
         job.tell(step, None);
         job
     }
@@ -73,6 +74,12 @@ impl<'a> Working<'a> {
         let short = |(title, part): &(String, Part)| (plain_line(&hide_passwords(title), TITLE), *part);
         let parts = parts.iter().map(short).collect();
         self.ctx.core.bus.publish(Event::JobParts { id: self.id, parts });
+    }
+    /// Who answered last.
+    pub fn model(&self, model: &str) {
+        if self.model.replace(model.into()) != model {
+            self.ctx.core.bus.publish(Event::JobModel { id: self.id, model: model.into() });
+        }
     }
     /// How it will have ended. Without this it failed, or was stopped.
     pub fn ends(&self, end: JobEnd) {

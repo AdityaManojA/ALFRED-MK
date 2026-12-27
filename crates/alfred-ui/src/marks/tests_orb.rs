@@ -366,6 +366,12 @@ fn a_divided_job_shows_its_parts_and_they_make_room_for_themselves() {
     let shown = texts(&jobs.paint(2.0, at, &measure));
     let all = "2 working|0:02|Task|2 of 4: Compare them|Stop|Find prices|Read reviews|Pick|0:02|App job|Starting|Stop";
     assert_eq!(shown, all);
+    let model = "gemini-3.5-flash-lite";
+    jobs.event(&Event::JobModel { id: 7, model: model.into() }, 1.0);
+    let taller = jobs.place(SCREEN, &[]).unwrap();
+    assert_eq!(taller.height(), at.height() + 18.0);
+    let told = format!("Stop|Model: {model}|Find prices");
+    assert_eq!(texts(&jobs.paint(2.0, taller, &measure)), all.replace("Stop|Find prices", &told));
     let button = jobs.button(at, 2.0).unwrap();
     assert_eq!(
         (jobs.press(at, button, 2.0), jobs.press(at, button, 3.0)),

@@ -178,6 +178,9 @@ impl Job for App<'_> {
     fn ends(&self, end: JobEnd) {
         self.point.ends(end);
     }
+    fn model(&self, model: &str) {
+        self.point.model(model);
+    }
 
     fn observe(&mut self) -> Res<Look> {
         let s = match self.seen.take().filter(|_| self.fresh) {

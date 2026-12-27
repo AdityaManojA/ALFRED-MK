@@ -149,6 +149,18 @@ fn the_sixth_talk_pushes_out_the_first_and_a_failure_ends_the_pass() {
 }
 
 #[test]
+fn lite_mode_learns_later() {
+    let (bed, m, llm) = bed();
+    talk(&m, &["User: I like tea"]);
+    bed.core.config.set("lite_mode", true.into()).unwrap();
+    m.learn(&llm);
+    assert_eq!((llm.asked.lock().len(), m.pending().len()), (0, 1));
+    bed.core.config.set("lite_mode", false.into()).unwrap();
+    m.learn(&llm);
+    assert_eq!(llm.asked.lock().len(), 1);
+}
+
+#[test]
 fn an_unusable_answer_does_not_hold_up_the_later_talks() {
     let (_bed, m, llm) = bed();
     talk(&m, &["User: the odd one"]);

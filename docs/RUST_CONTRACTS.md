@@ -925,6 +925,8 @@ events! {
     Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     /// The parts of what a job does now, all of them each time one of them changes.
     JobParts { id: u64, parts: Vec<(String, crate::job::Part)> },
+    JobModel { id: u64, model: String },
+    QuotaUsedUp,
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)
@@ -2410,6 +2412,8 @@ pub enum Tier {
     /// One step of a browser or app job: the best model that answers within seconds, and it thinks
     /// first.
     Steps,
+    /// As Steps: divides a task into parts.
+    Plan,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -2448,6 +2452,8 @@ pub trait Llm: Send + Sync {
     fn search(&self, query: &str, timeout_s: f64) -> Option<String>;
     /// search(), and the pages it drew on.
     fn search_pages(&self, query: &str, timeout_s: f64) -> Option<(String, Pages)> { /* see the source */ }
+    /// The model that gave the last answer this thread got.
+    fn answered(&self) -> Option<String> { None }
 }
 pub trait Memory: Send + Sync {
     fn get(&self, category: &str, key: &str) -> Option<String>;
@@ -4136,17 +4142,27 @@ TLS, timeouts and resets give `code: None`.
 POST `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` through
 `core.net` with `x-goog-api-key`. Body: `contents[{role:"user", parts}]`, parts as `inlineData` then
 text; JSON answers with `generationConfig.responseMimeType = "application/json"` and the tolerant
-parser of `llm.py`; search with `tools:[{"google_search":{}}]`. Ladders:
+parser of `llm.py`; search with `tools:[{"google_search":{}}]`. The models:
 
-| Use | Models in order |
+| Use | First model |
 |---|---|
-| fast | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest |
-| smart | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-latest |
-| search | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-latest, gemini-flash-lite-latest |
+| steps of a job, plan of a divided task | gemini-3-flash-preview |
+| fast, smart, search | gemini-3.5-flash-lite |
+
+Then the backups of Settings, Models (`backup_model_1` to `_4`; `Config::models(job)` gives the whole list, each
+once): gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest, gemini-flash-latest. A model
+that hangs gets half of a deadline up to 60 s (12 s for a step), then the next is asked; of a longer
+deadline each of two gets all. `Llm::answered()` is the model that gave this thread its last answer; the
+job panel shows it (`Event::JobModel`).
+
+Lite mode (`lite_mode`): `LIGHTEST_MODEL` first for every job and little thinking, no learning pass and no
+recent conversations in the prompt, one sub-agent at a time, 12 steps for a browser or app job, 5 for a
+helper, 40 calls and 15 minutes for a divided task. `Event::QuotaUsedUp` (every model for a one-shot call,
+search not counted) makes Alfred offer it once a day; `computer_settings` `lite_mode` turns it on or off.
 
 A refusal rests that model as long as the server asks, or by its kind (`limits.rs`; search counts
 separately). With every model resting no request is sent, and `Llm::trouble()` is the sentence for the
-user. The model chosen in Settings (`Config::model(job)`) goes first. Minimum HTTP timeout 10 s.
+user. The model chosen in Settings (`Config::model(job)`) takes the place of the first. Minimum HTTP timeout 10 s.
 Never an Err: `None`.
 
 ### 6.4 Audio, wake word, voice profile

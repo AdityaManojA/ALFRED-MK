@@ -148,6 +148,10 @@ events! {
     Job { id: u64, name: String, title: String, step: Option<String>, end: Option<crate::job::JobEnd> },
     /// The parts of what a job does now, all of them each time one of them changes.
     JobParts { id: u64, parts: Vec<(String, crate::job::Part)> },
+    /// The model that decides for a job now.
+    JobModel { id: u64, model: String },
+    /// Every model for a one-shot call is out of quota.
+    QuotaUsedUp,
     EnrolVoiceProgress { step: u32, total: u32, message: String, done: bool, ok: bool },
     // ---- UI (or phone) -> backend ----
     /// source: "ui" | "phone" | "screen" (screen mode: about its picture, and never remembered)

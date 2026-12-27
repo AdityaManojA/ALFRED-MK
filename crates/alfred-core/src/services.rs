@@ -109,6 +109,8 @@ pub enum Tier {
     /// One step of a browser or app job: the best model that answers within seconds, and it thinks
     /// first.
     Steps,
+    /// As Steps: divides a task into parts.
+    Plan,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -126,6 +128,9 @@ impl Ask {
     }
     pub fn steps(prompt: impl Into<String>) -> Self {
         Self { tier: Tier::Steps, timeout_s: 36.0, ..Self::fast(prompt) }
+    }
+    pub fn plan(prompt: impl Into<String>) -> Self {
+        Self { tier: Tier::Plan, ..Self::steps(prompt) }
     }
     /// An image, audio or PDF part.
     pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {
@@ -151,6 +156,10 @@ pub trait Llm: Send + Sync {
     }
     /// After a None: what the user should hear when it was the quota or an overload.
     fn trouble(&self) -> Option<String> {
+        None
+    }
+    /// The model that gave the last answer this thread got.
+    fn answered(&self) -> Option<String> {
         None
     }
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
-use alfred_core::config::{LANGUAGES, VOICES};
+use alfred_core::config::{BACKUP_MODELS, LANGUAGES, LIGHTEST_MODEL, VOICES, usual_model};
 use alfred_core::keys::Shortcut;
 use alfred_core::platform::Platform;
 use alfred_core::skills::{self, Skill};
@@ -26,7 +26,7 @@ use crate::setup::KeyField;
 use crate::shortcuts::Shortcuts;
 use crate::{area, dim, heading, image_view, keep_order, layer, panel, question_open};
 
-const TOGGLES: [&str; 17] = [
+const TOGGLES: [&str; 18] = [
     "thinking_enabled",
     "proactive_audio",
     "wake_word_enabled",
@@ -44,8 +44,9 @@ const TOGGLES: [&str; 17] = [
     "voice_interrupt",
     "duck_while_listening",
     "sound_effects",
+    "lite_mode",
 ];
-/// The jobs a model can be picked for, and the models offered; empty is automatic.
+/// The jobs a model can be picked for, and the models offered; empty is the usual one.
 const LIVE_MODELS: &[&str] =
     &["gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-latest", "gemini-4-live"];
 const ONE_SHOT_MODELS: &[&str] = &[
@@ -55,13 +56,15 @@ const ONE_SHOT_MODELS: &[&str] = &[
     "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-flash-latest",
+    "gemini-flash-lite-latest",
 ];
-const MODELS: [(&str, &str, &[&str]); 5] = [
-    ("Conversation", "model_live", LIVE_MODELS),
+const MODELS: [(&str, &str, &[&str]); 6] = [
+    ("Voice conversation", "model_live", LIVE_MODELS),
     ("Quick answers", "model_fast", ONE_SHOT_MODELS),
     ("Longer texts", "model_smart", ONE_SHOT_MODELS),
     ("Jobs in the browser and apps", "model_steps", ONE_SHOT_MODELS),
     ("Web search", "model_search", ONE_SHOT_MODELS),
+    ("Plan of a divided task", "model_plan", ONE_SHOT_MODELS),
 ];
 const TEXTS: [&str; 3] = ["assistant_name", "user_name", "distracting_sites"];
 
@@ -69,7 +72,7 @@ const TEXTS: [&str; 3] = ["assistant_name", "user_name", "distracting_sites"];
 const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
 
 /// Shown while the mouse rests on the control of a setting.
-const HELP: [(&str, &str); 30] = [
+const HELP: [(&str, &str); 36] = [
     ("assistant_name", "What he calls himself. The wake word stays Alfred."),
     ("user_name", "What Alfred calls you."),
     ("voice_name", "How Alfred sounds. A new voice starts a fresh conversation."),
@@ -106,6 +109,15 @@ const HELP: [(&str, &str); 30] = [
     ("model_smart", "For writing and longer summaries."),
     ("model_steps", "Decides each step when Alfred works in a page or an app."),
     ("model_search", "Looks things up on the web."),
+    ("model_plan", "Divides a big task into parts for the helpers."),
+    ("backup_model_1", "Answers when the model for the job is out of quota, overloaded or too slow."),
+    ("backup_model_2", "Asked when the first backup does not answer either."),
+    ("backup_model_3", "Asked after the second."),
+    ("backup_model_4", "The last one asked before Alfred says that it did not work."),
+    (
+        "lite_mode",
+        "The lightest model for every job, one helper at a time, shorter jobs, and nothing new is learned.",
+    ),
 ];
 fn help(key: &str) -> &'static str {
     HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
@@ -197,6 +209,8 @@ pub struct SettingsSheet {
     key: KeyField,
     shortcuts: Shortcuts,
     note: &'static str,
+    /// Which Gemini key is in use, never the key.
+    key_in_use: &'static str,
     data_root: String,
     picking: bool,
     wake: &'static str,
@@ -246,6 +260,7 @@ impl SettingsSheet {
             key: KeyField::new(core, "settings key"),
             shortcuts: Shortcuts::new(core, platform),
             note: "",
+            key_in_use: "",
             data_root: String::new(),
             picking: false,
             wake: "",
@@ -266,7 +281,7 @@ impl SettingsSheet {
         self.texts.insert("voice_name", config.voice_name());
         let models = MODELS.iter().map(|m| m.1);
         let picked = ["input_device", "output_device", "language", "pointer_orb", "notes_folder"];
-        for key in picked.into_iter().chain(models) {
+        for key in picked.into_iter().chain(models).chain(BACKUP_MODELS.map(|b| b.0)) {
             self.texts.insert(key, config.str(key));
         }
         self.saved = self.texts.clone();
@@ -346,6 +361,7 @@ impl SettingsSheet {
         }
         self.key.wipe();
         self.shortcuts.stop();
+        self.key_in_use = pages::key_in_use(&self.core.config);
         self.page = page;
     }
     fn close(&mut self) {
@@ -666,14 +682,6 @@ impl SettingsSheet {
         Self::section(ui, "Jobs and focus");
         self.toggle(ui, "Look only: never click or type", "look_only");
         self.text(ui, "Distracting sites", "distracting_sites", "for example youtube, reddit");
-    }
-    fn page_models(&mut self, ui: &mut Ui) {
-        Self::section(ui, "Models");
-        for (label, key, models) in MODELS {
-            let automatic = ("Automatic".to_owned(), String::new());
-            let models = models.iter().map(|m| (m.to_string(), m.to_string()));
-            self.choice(ui, label, key, &[automatic].into_iter().chain(models).collect::<Vec<_>>());
-        }
     }
     fn page_phone(&mut self, ui: &mut Ui) {
         Self::section(ui, "Phone");

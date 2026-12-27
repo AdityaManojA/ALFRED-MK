@@ -1,7 +1,9 @@
 //! One-shot calls. Every call has a deadline, walks a model ladder and never fails loudly.
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use alfred_core::bus::{Bus, Event};
 use alfred_core::config::Config;
 use alfred_core::logging::redact;
 use alfred_core::net::{Net, Req, Resp};
@@ -15,22 +17,23 @@ use parking_lot::Mutex;
 
 use crate::limits::{Why, rest_for, sentence};
 
-const FAST: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
-const SMART: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"];
-/// The larger flash models (3.5 and up) took 8 to 20 s or did not answer, with a free key.
-const STEPS: &[&str] =
-    &["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
 /// A job waits for every step, so a model that hangs is left for the next one, and rests a minute.
 const STEP_TIMEOUT_S: f64 = 12.0;
 const HUNG_S: f64 = 60.0;
-const SEARCH: &[&str] =
-    &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"];
+/// Up to this deadline somebody waits for the answer: two models share it. A longer one is for work in the
+/// background, where the second model gets as much again.
+const WAITED_FOR_S: f64 = 60.0;
 /// With every model resting, the one that is free this soon is tried anyway.
 const NEARLY_S: f64 = 5.0;
 /// Grounding has its own small quota; stop asking for 15 minutes.
 const SEARCH_BREAKER_S: f64 = 900.0;
 /// The API rejects shorter deadlines.
 const MIN_TIMEOUT_S: f64 = 10.0;
+
+thread_local! {
+    /// A call blocks its thread, so this is the model of the caller, whoever else asks meanwhile.
+    static ANSWERED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 #[derive(Default)]
 struct Limits {
@@ -44,6 +47,7 @@ struct Limits {
 }
 pub struct Gemini {
     config: Arc<Config>,
+    bus: Bus,
     net: Arc<dyn Net>,
     clock: Arc<dyn Clock>,
     limits: Mutex<Limits>,
@@ -80,19 +84,17 @@ impl Gemini {
     pub fn new(core: &Core) -> Self {
         Self {
             config: core.config.clone(),
+            bus: core.bus.clone(),
             net: core.net.clone(),
             clock: core.clock.clone(),
             limits: Mutex::default(),
         }
     }
 
-    /// The user's model first, then the ladder; without those that rest. The flag: there is none, and
+    /// The model for the job first, then the backups; without those that rest. The flag: there is none, and
     /// quotas are why.
-    fn usable(&self, job: &str, ladder: &[&str], search: bool) -> (Vec<String>, bool) {
-        let mut all: Vec<String> = self.config.model(job).into_iter().collect();
-        all.extend(
-            ladder.iter().filter(|m| !all.iter().any(|a| a == *m)).map(|m| m.to_string()).collect::<Vec<_>>(),
-        );
+    fn usable(&self, job: &str, search: bool) -> (Vec<String>, bool) {
+        let all = self.config.models(job);
         let (now, mut limits) = (self.clock.mono(), self.limits.lock());
         let rest = |m: &String| {
             let one = |s| limits.resting.get(&(m.clone(), s)).copied().filter(|r| r.0 > now);
@@ -126,8 +128,8 @@ impl Gemini {
         &self,
         prompt: &str,
         parts: &[(Vec<u8>, String)],
-        (job, ladder): (&str, &[&str]),
-        (timeout_s, each_s): (f64, f64),
+        job: &str,
+        timeout_s: f64,
         extra: Option<(&str, Value)>,
     ) -> (Option<(String, Pages)>, bool) {
         let key = self.config.api_key();
@@ -138,7 +140,12 @@ impl Gemini {
             return (None, false);
         }
         let search = extra.as_ref().is_some_and(|(k, _)| *k == "tools");
-        let timeout_s = timeout_s.max(MIN_TIMEOUT_S);
+        // for all of them, for each one, and for the last
+        let (timeout_s, each_s, last_s) = match timeout_s.max(MIN_TIMEOUT_S) {
+            t if matches!(job, "steps" | "plan") => (t, STEP_TIMEOUT_S, STEP_TIMEOUT_S),
+            t if t > WAITED_FOR_S => (2.0 * t, t, t),
+            t => (t, t / 2.0, t),
+        };
         let mut content: Vec<Value> = parts
             .iter()
             .map(|(data, mime)| json!({"inlineData": {"data": STANDARD.encode(data), "mimeType": mime}}))
@@ -151,26 +158,29 @@ impl Gemini {
         let (mut quota, mut other) = (false, false);
         self.limits.lock().trouble = None;
         let started = self.clock.mono();
-        let (models, quota_only) = self.usable(job, ladder, search);
+        let (models, quota_only) = self.usable(job, search);
         if models.is_empty() {
             return (None, quota_only); // everything rests: no request, so no more quota is spent
         }
-        for model in models {
-            // a rung that used the whole deadline timed out; do not double the wait
-            if self.clock.mono() - started >= timeout_s {
-                break;
+        let count = models.len();
+        for (model, n) in models.into_iter().zip(1..) {
+            let left = timeout_s - (self.clock.mono() - started);
+            if left <= 0.0 {
+                break; // do not double the wait
             }
+            let limit = left.min(if n == count { last_s } else { each_s }).max(MIN_TIMEOUT_S);
             let url =
                 format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
             let req = Req::post(url).header("x-goog-api-key", &key).json(body.clone());
-            let (asked, req) = (self.clock.mono(), req.timeout(timeout_s.min(each_s)));
+            let (asked, req) = (self.clock.mono(), req.timeout(limit));
             let reply = match self.net.send(&req) {
                 Ok(r) => r,
                 Err(e) => {
                     other = true;
                     log::warn!("{model}: {e}");
                     let now = self.clock.mono();
-                    if now - asked >= each_s {
+                    if now - asked >= limit {
+                        log::info!("llm.rest model={model} why=hung s={HUNG_S:.0}");
                         self.limits.lock().resting.insert((model, search), (now + HUNG_S, Why::Busy));
                     }
                     continue;
@@ -182,7 +192,9 @@ impl Gemini {
                     let mut limits = self.limits.lock();
                     limits.busy.remove(&model);
                     limits.trouble = None;
-                    log::info!("llm.answer model={model} s={:.1}", self.clock.mono() - started);
+                    let s = self.clock.mono() - started;
+                    log::info!("llm.answer job={job} model={model} try={n} s={s:.1}");
+                    ANSWERED.set(Some(model));
                     return (Some((text, sources(&reply))), false);
                 }
                 other = true;
@@ -210,17 +222,21 @@ impl Gemini {
             let grounding = search && matches!(why, Why::Quota | Why::Day);
             limits.resting.insert((model, grounding), (self.clock.mono() + secs, why));
         }
-        let _ = self.usable(job, ladder, search); // notes the trouble when all of them rest now
+        let _ = self.usable(job, search); // notes the trouble when all of them rest now
         (None, quota && !other)
     }
     fn ask(&self, ask: &Ask, extra: Option<(&str, Value)>) -> Option<String> {
-        let ladder = match ask.tier {
-            Tier::Fast => ("fast", FAST),
-            Tier::Smart => ("smart", SMART),
-            Tier::Steps => ("steps", STEPS),
+        let job = match ask.tier {
+            Tier::Fast => "fast",
+            Tier::Smart => "smart",
+            Tier::Steps => "steps",
+            Tier::Plan => "plan",
         };
-        let each_s = if ask.tier == Tier::Steps { STEP_TIMEOUT_S } else { f64::INFINITY };
-        self.run(&ask.prompt, &ask.parts, ladder, (ask.timeout_s, each_s), extra).0.map(|r| r.0)
+        let (found, no_quota) = self.run(&ask.prompt, &ask.parts, job, ask.timeout_s, extra);
+        if no_quota {
+            self.bus.publish(Event::QuotaUsedUp);
+        }
+        found.map(|r| r.0)
     }
 }
 
@@ -230,8 +246,9 @@ impl Llm for Gemini {
     }
     fn json(&self, ask: &Ask) -> Option<Value> {
         let mut kind = json!({"responseMimeType": "application/json"});
-        if ask.tier == Tier::Steps {
-            kind["thinkingConfig"] = json!({"thinkingLevel": "medium"});
+        if matches!(ask.tier, Tier::Steps | Tier::Plan) {
+            let level = if self.config.lite() { "low" } else { "medium" };
+            kind["thinkingConfig"] = json!({"thinkingLevel": level});
         }
         let text = self.ask(ask, Some(("generationConfig", kind)))?;
         let found = parse_json(&text);
@@ -244,6 +261,9 @@ impl Llm for Gemini {
     fn trouble(&self) -> Option<String> {
         self.limits.lock().trouble.clone()
     }
+    fn answered(&self) -> Option<String> {
+        ANSWERED.with_borrow(Clone::clone)
+    }
     fn search(&self, query: &str, timeout_s: f64) -> Option<String> {
         self.search_pages(query, timeout_s).map(|r| r.0)
     }
@@ -255,13 +275,8 @@ impl Llm for Gemini {
                 return None;
             }
         }
-        let (found, no_quota) = self.run(
-            query,
-            &[],
-            ("search", SEARCH),
-            (timeout_s, f64::INFINITY),
-            Some(("tools", json!([{"google_search": {}}]))),
-        );
+        let (found, no_quota) =
+            self.run(query, &[], "search", timeout_s, Some(("tools", json!([{"google_search": {}}]))));
         if no_quota {
             let until = self.clock.mono() + SEARCH_BREAKER_S;
             self.limits.lock().search_closed_until = until;
@@ -275,8 +290,21 @@ impl Llm for Gemini {
 mod tests {
     use super::*;
     use alfred_core::Res;
+    use alfred_core::bus::EventKind;
+    use alfred_core::config::BACKUP_MODELS;
     use alfred_core::net::Body;
     use alfred_core::testkit::{FakeTime, TestBed};
+
+    // the backups as they come; the model for quick answers is the first of them
+    const FAST: &[&str] = &[
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+    ];
+    const SMART: &[&str] = FAST;
+    const SEARCH: &[&str] = FAST;
+    const STEPS: &[&str] = &["gemini-3-flash-preview", FAST[0], FAST[1], FAST[2], FAST[3]];
 
     fn bed() -> (TestBed, Gemini) {
         let bed = TestBed::new();
@@ -297,6 +325,13 @@ mod tests {
         let name = |r: &Req| r.url.split("/models/").nth(1).unwrap().split(':').next().unwrap().to_owned();
         sent.iter().map(name).collect()
     }
+    fn own(models: &[&str]) -> Vec<String> {
+        models.iter().map(|m| m.to_string()).collect()
+    }
+    /// The setting that holds this model.
+    fn backup(model: &str) -> &'static str {
+        BACKUP_MODELS.iter().find(|b| b.1 == model).unwrap().0
+    }
     fn text(g: &Gemini) -> Option<String> {
         g.text(&Ask::fast("q"))
     }
@@ -309,7 +344,7 @@ mod tests {
         assert_eq!(g.text(&ask.clone().timeout(1.0)).as_deref(), Some("hello"));
         g.text(&ask.timeout(45.0));
         let sent = bed.net.sent.lock();
-        assert_eq!((sent[0].timeout_s, sent[1].timeout_s), (10.0, 45.0));
+        assert_eq!((sent[0].timeout_s, sent[1].timeout_s), (10.0, 22.5)); // half, for a backup
         assert_eq!(
             sent[0].url,
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
@@ -326,9 +361,9 @@ mod tests {
         fails(&bed, &FAST[1..2], 404, "model is no longer available");
         says(&bed, FAST[2], "third");
         assert_eq!(text(&g).as_deref(), Some("third"));
-        assert_eq!(asked(&bed), FAST);
+        assert_eq!((asked(&bed), g.answered()), (own(&FAST[..3]), Some(FAST[2].into())));
         text(&g);
-        assert_eq!(asked(&bed), FAST[2..]);
+        assert_eq!(asked(&bed), FAST[2..3]);
         bed.time.advance(301.0);
         says(&bed, FAST[0], "back");
         assert_eq!(text(&g).as_deref(), Some("back"));
@@ -342,7 +377,7 @@ mod tests {
         says(&bed, FAST[2], "ok");
         for _ in 0..2 {
             assert_eq!(text(&g).as_deref(), Some("ok"));
-            assert_eq!(asked(&bed), FAST);
+            assert_eq!(asked(&bed), FAST[..3]);
         }
     }
 
@@ -442,7 +477,93 @@ mod tests {
         g.net = bed.net.clone();
         says(&bed, STEPS[3], "{}"); // the others rest
         assert_eq!(g.json(&Ask::steps("q")), Some(json!({})));
-        assert_eq!(asked(&bed), STEPS[3..]);
+        assert_eq!(asked(&bed), STEPS[3..4]);
+    }
+
+    #[test]
+    fn a_model_that_hangs_leaves_time_for_a_backup() {
+        /// The first model asked takes all its time; the next answers.
+        struct Hangs(Arc<FakeTime>, Arc<dyn Net>, Mutex<Vec<f64>>);
+        impl Net for Hangs {
+            fn send(&self, req: &Req) -> Res<Resp> {
+                self.2.lock().push(req.timeout_s);
+                if self.2.lock().len() > 1 {
+                    return self.1.send(req);
+                }
+                self.0.advance(req.timeout_s);
+                alfred_core::bail!("timed out")
+            }
+        }
+        for (ask, want) in [(20.0, [10.0, 10.0]), (60.0, [30.0, 30.0]), (180.0, [180.0, 180.0])] {
+            let (bed, mut g) = bed();
+            says(&bed, FAST[1], "ok");
+            let hangs = Arc::new(Hangs(bed.time.clone(), bed.net.clone(), Mutex::default()));
+            g.net = hangs.clone();
+            assert_eq!(g.text(&Ask::smart("q").timeout(ask)).as_deref(), Some("ok"));
+            assert_eq!(*hangs.2.lock(), want);
+            text(&g);
+            assert_eq!(asked(&bed), [FAST[1], FAST[1]], "the first one rests");
+        }
+        let (bed, g) = bed();
+        FAST[1..].iter().for_each(|m| bed.core.config.set(backup(m), "".into()).unwrap());
+        says(&bed, FAST[0], "ok");
+        g.text(&Ask::smart("q").timeout(60.0));
+        assert_eq!(bed.net.sent.lock()[0].timeout_s, 60.0, "no backup: all the time for the one");
+    }
+
+    /// The first model is made to answer 429 here; the next one is real. The key comes from this checkout's
+    /// config. One call, unless that model is out of quota too.
+    #[test]
+    #[ignore = "asks the real model"]
+    fn a_real_backup_answers() {
+        struct First429(alfred_core::net::RealNet, String);
+        impl Net for First429 {
+            fn send(&self, req: &Req) -> Res<Resp> {
+                let first = req.url.contains(&format!("/{}:", self.1));
+                let sent = if first { None } else { Some(self.0.send(req)?) };
+                Ok(sent.unwrap_or_else(|| Resp { status: 429, ..Default::default() }))
+            }
+        }
+        let mut bed = TestBed::new();
+        let core = Arc::get_mut(&mut bed.core).unwrap();
+        alfred_core::net::init_tls();
+        let keys = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/api_keys.json");
+        core.config = Arc::new(Config::new(keys, None));
+        let first = core.config.models("steps")[0].clone();
+        core.net = Arc::new(First429(alfred_core::net::RealNet::new(), first.clone()));
+        let g = Gemini::new(&bed.core);
+        let answer = g.json(&Ask::steps(r#"Reply with this JSON object: {"ok": true}"#));
+        println!("answered: {:?} trouble: {:?}", g.answered(), g.trouble());
+        assert_eq!(answer, Some(json!({"ok": true})));
+        assert!(g.answered().is_some_and(|m| m != first));
+    }
+
+    #[test]
+    fn lite_mode_takes_the_lightest_model_and_thinks_less() {
+        let (bed, g) = bed();
+        bed.core.config.set("model_steps", "gemini-3.8-flash".into()).unwrap();
+        bed.core.config.set("lite_mode", true.into()).unwrap();
+        says(&bed, FAST[0], "{}");
+        for ask in [Ask::steps("q"), Ask::plan("q")] {
+            assert_eq!(g.json(&ask), Some(json!({})));
+        }
+        let Body::Json(body) = bed.net.sent.lock()[0].body.clone() else { panic!() };
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert_eq!(asked(&bed), [FAST[0], FAST[0]]);
+    }
+
+    #[test]
+    fn only_a_quota_that_is_used_up_is_told() {
+        let (bed, g) = bed();
+        let told = |bed: &TestBed| bed.seen(EventKind::QuotaUsedUp).len();
+        fails(&bed, FAST, 503, "{}");
+        text(&g);
+        bed.time.advance(200.0);
+        fails(&bed, FAST, 429, "{}");
+        g.search("q", 20.0); // it has a quota of its own
+        assert_eq!(told(&bed), 0);
+        text(&g);
+        assert_eq!(told(&bed), 1);
     }
 
     #[test]

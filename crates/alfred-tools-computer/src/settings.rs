@@ -22,7 +22,8 @@ const ACTION: &str = "The exact action. Prefer this over description. One of: vo
     | zoom_in | zoom_out | zoom_reset | find_on_page | scroll_up | scroll_down | scroll_top | \
     scroll_bottom | page_up | page_down | copy | paste | cut | undo | redo | select_all | save | \
     enter | escape | press_key | type_text | screenshot | lock_screen | open_settings | \
-    file_explorer | open_run | dark_mode | toggle_wifi | restart | shutdown";
+    file_explorer | open_run | dark_mode | toggle_wifi | restart | shutdown | \
+    lite_mode (your own saving mode: fewer and lighter model calls; value on or off)";
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.add(
@@ -153,6 +154,11 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
         return Ok(mic(ctx, *want));
     }
     match action {
+        "lite_mode" => {
+            let on = !matches!(value.to_lowercase().as_str(), "off" | "false" | "no" | "0");
+            ctx.core.config.set("lite_mode", on.into())?;
+            return Ok(format!("Lite mode is {}. It is also in Settings, Models.", on_off(on)));
+        }
         "volume_set" => {
             if value.is_empty() {
                 return Ok("Tell me the volume level, from 0 to 100.".into());
@@ -264,6 +270,9 @@ mod tests {
     #[test]
     fn every_declared_action_reaches_the_platform_in_both_columns() {
         for action in ACTION.split_once("One of: ").unwrap().1.split('|').map(str::trim) {
+            if action.starts_with("lite_mode") {
+                continue; // a setting, with a test of its own
+            }
             if gated(action).is_some() || MIC.iter().any(|m| m.0 == action) {
                 continue;
             }
@@ -388,6 +397,17 @@ mod tests {
             bed.platform.called(),
             ["brightness 10", "brightness -10", "toggle DarkMode", "toggle DarkMode"]
         );
+    }
+
+    #[test]
+    fn lite_mode_is_a_setting_of_alfreds_own() {
+        let bed = bed();
+        let said = say(&bed, json!({"action": "lite_mode"}));
+        assert!(said.starts_with("Lite mode is on.") && bed.core.config.lite());
+        say(&bed, json!({"action": "lite_mode", "value": "Off"}));
+        assert!(!bed.core.config.lite() && bed.platform.called().is_empty());
+        say(&bed, json!({"description": "light mode"}));
+        assert_eq!(bed.platform.called(), ["toggle DarkMode"]);
     }
 
     #[test]

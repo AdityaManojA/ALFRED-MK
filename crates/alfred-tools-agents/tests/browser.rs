@@ -486,6 +486,17 @@ fn ask_stops_before_anything_irreversible_and_the_loop_ends_at_25() {
     replies(&bed, &vec![json!({"do": "scroll", "dir": "down"}); 30]);
     assert_eq!(task(&bed, "forever"), "I stopped after 25 steps without finishing. Last: scroll ok.");
     assert_eq!(asked(&bed).len(), 26);
+
+    bed.core.config.set("lite_mode", true.into()).unwrap();
+    bed.llm.replies.lock().clear();
+    replies(&bed, &vec![json!({"do": "scroll", "dir": "down"}); 13]);
+    *bed.llm.answered.lock() = Some("small-model".into());
+    assert!(task(&bed, "forever").starts_with("I stopped after 12 steps"));
+    let models = bed.seen(alfred_core::bus::EventKind::JobModel);
+    assert!(
+        matches!(&models[..], [alfred_core::bus::Event::JobModel { model, .. }] if model == "small-model"),
+        "told once"
+    );
 }
 
 struct StopsWhileThinking(Cancel);

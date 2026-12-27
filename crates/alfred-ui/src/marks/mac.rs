@@ -75,6 +75,7 @@ impl Host {
             EventKind::ConfirmClosed,
             EventKind::Job,
             EventKind::JobParts,
+            EventKind::JobModel,
         ];
         let hand_off = move |e: &Event| {
             let _ = tell.send(e.clone());
@@ -729,7 +730,6 @@ fn play(core: &Core, screen: Rect) {
 
 #[cfg(test)]
 mod tests {
-    use alfred_core::bus::EventKind;
     use alfred_core::testkit::TestBed;
 
     use super::super::mac_cards::{bitmap, png};

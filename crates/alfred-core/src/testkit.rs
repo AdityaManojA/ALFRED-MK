@@ -401,6 +401,7 @@ impl Platform for FakePlatform {
 #[derive(Default)]
 pub struct FakeLlm {
     pub trouble: Mutex<Option<String>>,
+    pub answered: Mutex<Option<String>>,
     pub asked: Mutex<Vec<String>>,
     pub replies: Mutex<std::collections::VecDeque<Value>>,
 }
@@ -425,6 +426,9 @@ impl Llm for FakeLlm {
     }
     fn trouble(&self) -> Option<String> {
         self.trouble.lock().clone()
+    }
+    fn answered(&self) -> Option<String> {
+        self.answered.lock().clone()
     }
 }
 pub struct FakeSession {

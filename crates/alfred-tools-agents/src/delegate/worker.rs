@@ -21,6 +21,7 @@ use crate::browser_task::{UNSURE, fenced, history, in_browser, needed, shows, te
 use crate::given::{Given, next_step};
 
 const STEPS: usize = 8;
+const LITE_STEPS: usize = 5;
 /// So many times "done" without proof is sent back, as in a browser job.
 const DOUBTS: usize = 2;
 /// Characters of one result that a sub-agent sees.
@@ -32,6 +33,8 @@ struct Budget {
     /// A call was refused because there were too many.
     over: AtomicBool,
     cancel: Cancel,
+    /// Who answered last.
+    model: Mutex<Option<String>>,
 }
 /// The model for one sub-agent. The calls of the whole tree are counted together, and none goes out after
 /// Stop.
@@ -43,7 +46,8 @@ pub(super) struct Counted {
 }
 impl Counted {
     pub fn new(llm: Arc<dyn Llm>, calls: usize, cancel: Cancel) -> Self {
-        let budget = Arc::new(Budget { left: calls.into(), over: false.into(), cancel });
+        let budget =
+            Arc::new(Budget { left: calls.into(), over: false.into(), cancel, model: Mutex::default() });
         Self { llm, budget, trouble: Mutex::default() }
     }
     /// For another sub-agent of the same tree.
@@ -54,7 +58,7 @@ impl Counted {
         self.budget.over.load(Ordering::Relaxed)
     }
     pub fn take(&self) -> bool {
-        let Budget { left, over, cancel } = &*self.budget;
+        let Budget { left, over, cancel, .. } = &*self.budget;
         if cancel.is_set() {
             return false;
         }
@@ -65,6 +69,9 @@ impl Counted {
     fn ask<T>(&self, call: impl FnOnce(&dyn Llm) -> Option<T>) -> Option<T> {
         let got = self.take().then(|| call(&*self.llm)).flatten();
         *self.trouble.lock() = if got.is_none() { self.llm.trouble() } else { None };
+        if got.is_some() {
+            *self.budget.model.lock() = self.llm.answered();
+        }
         got
     }
 }
@@ -80,6 +87,10 @@ impl Llm for Counted {
     }
     fn trouble(&self) -> Option<String> {
         self.trouble.lock().clone()
+    }
+    /// Of any sub-agent.
+    fn answered(&self) -> Option<String> {
+        self.budget.model.lock().clone()
     }
 }
 
@@ -291,8 +302,9 @@ impl Helper<'_> {
             Err(e) => return End::Stuck(e.say),
         };
         let (mut tried, mut doubts): (Vec<Value>, usize) = (vec![], 0);
-        for n in 1..=STEPS {
-            let last = if n == STEPS { "\nThis is the last step: reply done or fail." } else { "" };
+        let max = if self.ctx.core.config.lite() { LITE_STEPS } else { STEPS };
+        for n in 1..=max {
+            let last = if n == max { "\nThis is the last step: reply done or fail." } else { "" };
             let found = Some(self.task.data()).filter(|f| !f.is_empty()).unwrap_or("(nothing)".into());
             let data = fenced(&format!(
                 "Found out before:\n{found}\n\nYour steps so far, and what each brought:\n{}",
@@ -361,7 +373,7 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{last}"#,
             };
             self.done.push(format!("{n}. {} -> {brought}", head(&step.to_string(), 300)));
         }
-        self.failed(&format!("I stopped after {STEPS} steps without finishing."))
+        self.failed(&format!("I stopped after {max} steps without finishing."))
     }
     fn failed(&self, why: &str) -> End {
         End::Failed(why.into(), steps_of(&self.done))

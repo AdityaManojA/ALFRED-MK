@@ -12,7 +12,10 @@ mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alfred_core::bus::{Event, EventKind};
+use alfred_core::services::Prompt;
 use alfred_core::{Boot, Registry, Res};
+use parking_lot::Mutex;
 
 /// Adds this crate's tools; called by install() and by the schema test.
 pub fn register(reg: &mut Registry) {
@@ -35,12 +38,46 @@ pub fn install(boot: &mut Boot) -> Res<()> {
     services.memory.set(memory);
     register(&mut boot.registry);
     sample::listen(boot);
+    offer_lite(boot);
     Ok(())
+}
+
+/// When the quota is used up, one spoken line, at most once a day. A Yes comes back as
+/// computer_settings lite_mode.
+fn offer_lite(boot: &Boot) {
+    let (core, services, last) = (boot.core.clone(), Arc::downgrade(&boot.services), Mutex::new(None));
+    let offer = move |_: &Event| {
+        let today = Some(core.clock.now().date());
+        let Some(session) = services.upgrade().and_then(|s| s.session.get()) else { return };
+        if core.config.lite() || std::mem::replace(&mut *last.lock(), today) == today {
+            return;
+        }
+        let text = "The Gemini quota is used up for now. Shall I turn on lite mode? It makes fewer and lighter calls.";
+        session.say(Prompt::announce(text).key("lite").needs_awake());
+    };
+    boot.core.bus.subscribe(&[EventKind::QuotaUsedUp], Arc::new(offer)).forever();
 }
 
 #[cfg(test)]
 mod tests {
     use alfred_core::testkit::{TestBed, assert_matches_legacy, rt};
+
+    #[test]
+    fn lite_mode_is_offered_once_a_day_and_not_while_it_is_on() {
+        let mut bed = TestBed::new();
+        bed.install(rt(), super::install).unwrap();
+        let offers = |bed: &TestBed| {
+            bed.core.bus.publish(super::Event::QuotaUsedUp);
+            bed.session.said.lock().len()
+        };
+        assert_eq!((offers(&bed), offers(&bed)), (1, 1));
+        assert!(bed.session.said.lock()[0].text.contains("lite mode?"));
+        bed.time.advance(86_400.0);
+        assert_eq!(offers(&bed), 2);
+        bed.core.config.set("lite_mode", true.into()).unwrap();
+        bed.time.advance(86_400.0);
+        assert_eq!(offers(&bed), 2);
+    }
 
     #[test]
     fn install_fills_the_slots_and_registers_every_tool_with_its_legacy_schema() {

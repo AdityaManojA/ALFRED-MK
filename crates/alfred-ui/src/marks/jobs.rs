@@ -12,7 +12,7 @@ use super::sheets::Measure;
 
 const WIDE: f32 = 300.0;
 const ROW: f32 = 60.0;
-/// One part of a divided job, under its row.
+/// The model that decides, or one part of a divided job, under its row.
 const PART: f32 = 18.0;
 /// Above several rows: how many still work.
 const HEAD: f32 = 24.0;
@@ -31,6 +31,8 @@ struct Row {
     /// What it does now; at the end what it answered.
     step: String,
     parts: Vec<(String, Part)>,
+    /// Who answered last; "" before the first answer.
+    model: String,
     born: f64,
     end: Option<(JobEnd, f64)>,
     /// When Stop was pressed for the first time.
@@ -46,7 +48,12 @@ impl Row {
         if self.opens() { OPEN_S } else { HOLD_S }
     }
     fn tall(&self) -> f32 {
-        ROW + if self.parts.is_empty() { 0.0 } else { self.parts.len() as f32 * PART + 9.0 }
+        let lines = self.above() + self.parts.len();
+        ROW + if lines == 0 { 0.0 } else { lines as f32 * PART + 9.0 }
+    }
+    /// Lines between the step and the parts.
+    fn above(&self) -> usize {
+        usize::from(!self.model.is_empty())
     }
     fn button(&self, row: Rect, now: f64) -> Option<(Rect, &'static str)> {
         let word = match self.end {
@@ -73,6 +80,9 @@ impl Jobs {
         if let Event::JobParts { id, parts } = event {
             self.rows.iter_mut().filter(|r| r.id == *id).for_each(|r| r.parts.clone_from(parts));
         }
+        if let Event::JobModel { id, model } = event {
+            self.rows.iter_mut().filter(|r| r.id == *id).for_each(|r| r.model.clone_from(model));
+        }
         let Event::Job { id, name, title, step, end } = event else { return };
         if let Some(row) = self.rows.iter_mut().find(|r| r.id == *id) {
             if let Some(step) = step {
@@ -95,6 +105,7 @@ impl Jobs {
                 title,
                 step,
                 parts,
+                model: String::new(),
                 born: now,
                 end: None,
                 pressed,
@@ -224,7 +235,12 @@ impl Jobs {
                 let at = b.center() - vec2(measure(word, 12.0, true) / 2.0, 7.5);
                 ink.text(at, word.into(), 12.0, theme::DARK, true);
             }
-            for (n, (title, part)) in row.parts.iter().enumerate() {
+            if !row.model.is_empty() {
+                let top = r.min + vec2(15.0, ROW - CELL);
+                let room = Rect::from_min_max(top, pos2(r.max.x - 15.0, top.y + PART));
+                line(&mut ink, room, &format!("Model: {}", row.model), theme::TEXT_MED, false);
+            }
+            for (n, (title, part)) in (row.above()..).zip(&row.parts) {
                 let top = r.min.y + ROW - CELL + n as f32 * PART;
                 let turn = if self.still { 0.0 } else { now };
                 part_sign(&mut ink, pos2(r.min.x + 21.0, top + 7.0), *part, row.end.is_some(), turn);

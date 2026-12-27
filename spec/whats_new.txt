@@ -16,3 +16,4 @@
 - Alfred points at things on your screen and works in tabs that are already open.
 - Alfred is written in Rust now: one program, no Python.
 - Tasks with several parts: Alfred makes a plan, hands the parts to helpers, checks each goal and only then goes on. The panel shows how far it is.
+- Backup models: when one is out of quota, overloaded or too slow, the next answers. The job panel says which. Lite mode makes Alfred cheaper and faster. Both in Settings, Models.

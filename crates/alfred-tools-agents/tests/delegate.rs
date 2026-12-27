@@ -34,6 +34,9 @@ impl Llm for Brain {
     fn trouble(&self) -> Option<String> {
         self.2.lock().clone()
     }
+    fn answered(&self) -> Option<String> {
+        Some("small-model".into())
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -246,6 +249,35 @@ fn two_quiet_ones_work_together_and_the_screen_has_one_at_a_time() {
     let jobs = rig.bed.seen(EventKind::Job);
     let named = |n: &str| jobs.iter().any(|e| matches!(e, Event::Job { name, .. } if name == n));
     assert!(named("delegate_task") && !named("browser_task"), "one panel for the whole tree");
+}
+
+#[test]
+fn lite_mode_has_one_helper_at_a_time_and_an_earlier_end() {
+    let four: Vec<Value> = ["a", "b", "c", "d"].iter().map(|g| child(g, "think")).collect();
+    let all = Arc::new(Room::default());
+    let a = all.clone();
+    let rig = Rig::new(plan(&[("First", &four), ("Second", &[child("e", "think")])]), true, move |p| {
+        if asks(p) == Asks::Child {
+            a.visit(1);
+        }
+        fine(p)
+    });
+    rig.bed.core.config.set("lite_mode", true.into()).unwrap();
+    assert!(rig.go().text.starts_with("All 2 parts"));
+    assert_eq!(all.most(), 1);
+    let models = rig.bed.seen(EventKind::JobModel);
+    assert!(matches!(&models[..], [Event::JobModel { model, .. }] if model == "small-model"), "told once");
+
+    for (helpers, want) in [(1, "after 5 steps"), (4, "more than the 40 model calls")] {
+        let n = AtomicUsize::new(0);
+        let look =
+            move |_: &str| json!({"do": "search", "query": n.fetch_add(1, Ordering::Relaxed).to_string()});
+        let all = vec![child("a", "research"); helpers];
+        let rig = Rig::new(plan(&[("First", &all), ("Second", &all)]), false, look);
+        rig.bed.core.config.set("lite_mode", true.into()).unwrap();
+        let said = rig.go().text;
+        assert!(said.contains(want), "{said}");
+    }
 }
 
 #[test]

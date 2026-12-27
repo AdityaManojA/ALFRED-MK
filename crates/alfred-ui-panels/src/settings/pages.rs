@@ -1,10 +1,48 @@
 //! The list of pages, and the pages that hold no settings: skills and What's new.
+use alfred_core::config::Config;
+
 use super::*;
 
 /// "## <version>, <date>" starts a version, "- " a line. The newest is on top.
 const NEWS: &str = include_str!("../../../../spec/whats_new.txt");
 
+pub(super) fn key_in_use(config: &Config) -> &'static str {
+    match (config.saved_key(), config.api_key().is_empty()) {
+        (Some(_), _) => "In use: the Gemini key saved in Alfred. Change it on the page Gemini key.",
+        (None, false) => {
+            "In use: the key in GEMINI_API_KEY of this Mac. One saved on the page Gemini key comes before it."
+        }
+        (None, true) => "There is no Gemini key yet. Add one on the page Gemini key.",
+    }
+}
+
 impl SettingsSheet {
+    pub(super) fn page_models(&mut self, ui: &mut Ui) {
+        let same = |m: &&str| (m.to_string(), m.to_string());
+        Self::section(ui, "Models");
+        Self::info(ui, self.key_in_use);
+        self.toggle(ui, "Lite mode: cheaper and faster, less thorough", "lite_mode");
+        if self.flags.get("lite_mode") == Some(&true) {
+            Self::info(ui, &format!("On: every job below starts with {LIGHTEST_MODEL}, whatever is picked."));
+        }
+        for (label, key, models) in MODELS {
+            let usual = usual_model(key.trim_start_matches("model_")).trim_start_matches("gemini-");
+            let usual = (format!("Usual: {usual}"), String::new());
+            self.choice(
+                ui,
+                label,
+                key,
+                &[usual].into_iter().chain(models.iter().map(same)).collect::<Vec<_>>(),
+            );
+        }
+        Self::section(ui, "When a model does not answer");
+        for (key, n) in BACKUP_MODELS.map(|b| b.0).into_iter().zip(1..) {
+            let none = ("None".to_owned(), String::new());
+            let models = [none].into_iter().chain(ONE_SHOT_MODELS.iter().map(same));
+            self.choice(ui, &format!("Backup {n}"), key, &models.collect::<Vec<_>>());
+        }
+    }
+
     /// The list of pages on the left.
     pub(super) fn side(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {

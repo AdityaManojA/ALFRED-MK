@@ -58,6 +58,24 @@ pub const LANGUAGES: [(&str, &str); 12] = [
     ("Korean", "ko"),
     ("Chinese", "zh"),
 ];
+/// The model for a job while none is picked, by the names of Config::model; "plan" divides a task.
+/// The larger flash models (3.5 and up) took 8 to 20 s or did not answer, with a free key.
+pub fn usual_model(job: &str) -> &'static str {
+    match job {
+        "live" => crate::link::LIVE_MODEL.trim_start_matches("models/"),
+        "steps" | "plan" => "gemini-3-flash-preview",
+        _ => LIGHTEST_MODEL,
+    }
+}
+/// What lite mode uses for every job.
+pub const LIGHTEST_MODEL: &str = "gemini-3.5-flash-lite";
+/// Who answers when the model for a job does not, in this order, and the settings that hold them.
+pub const BACKUP_MODELS: [(&str, &str); 4] = [
+    ("backup_model_1", LIGHTEST_MODEL),
+    ("backup_model_2", "gemini-3.1-flash-lite"),
+    ("backup_model_3", "gemini-flash-lite-latest"),
+    ("backup_model_4", "gemini-flash-latest"),
+];
 /// A key whose lower-case name contains one of these holds a secret.
 pub const SECRET_WORDS: [&str; 4] = ["key", "secret", "token", "password"];
 
@@ -82,12 +100,15 @@ pub fn defaults() -> Map<String, Value> {
         "distracting_sites": "youtube, netflix, instagram, facebook, tiktok, reddit, twitch, x",
         "text_only": false, "duck_while_listening": false, "voice_interrupt": false,
         "language": "English", "model_live": "", "model_fast": "", "model_smart": "",
-        "model_steps": "", "model_search": "",
+        "model_steps": "", "model_search": "", "model_plan": "", "lite_mode": false,
         "type_shortcut": "", "screen_shortcut": "rcmd+down", "window_shortcut": "",
         "notes_folder": "", "sound_effects": false,
     });
     match table {
-        Value::Object(m) => m,
+        Value::Object(mut m) => {
+            m.extend(BACKUP_MODELS.map(|(key, model)| (key.into(), model.into())));
+            m
+        }
         _ => Map::new(),
     }
 }
@@ -222,14 +243,18 @@ impl Config {
 
     /// gemini_api_key, GEMINI_API_KEY, api_key from the file, then the env key. "" when none.
     pub fn api_key(&self) -> String {
-        let stored = self.read(|m| {
+        let env = || self.env_key.as_ref().map(|k| k.trim().to_owned());
+        self.saved_key().or_else(env).unwrap_or_default()
+    }
+    /// The key in the file; None while only the environment can have one.
+    pub fn saved_key(&self) -> Option<String> {
+        self.read(|m| {
             ["gemini_api_key", "GEMINI_API_KEY", "api_key"]
                 .iter()
                 .filter_map(|k| m.get(*k)?.as_str())
                 .map(|k| k.trim().to_owned())
                 .find(|k| !k.is_empty())
-        });
-        stored.or_else(|| self.env_key.as_ref().map(|k| k.trim().to_owned())).unwrap_or_default()
+        })
     }
     pub fn is_secret(key: &str) -> bool {
         let k = key.to_lowercase();
@@ -264,10 +289,28 @@ impl Config {
         let v = self.str("voice_name");
         if VOICES.iter().any(|(name, _)| *name == v) { v } else { VOICES[0].0.into() }
     }
-    /// The model the user picked for a job ("live", "fast", "smart", "steps", "search"); None: automatic.
-    /// The name goes into a URL, so anything but a plain name counts as none.
+    /// The model the user picked for a job ("live", "fast", "smart", "steps", "search", "plan"); None: automatic.
     pub fn model(&self, job: &str) -> Option<String> {
-        let name = self.str(&format!("model_{job}"));
+        self.model_name(&format!("model_{job}"))
+    }
+    /// Cheaper and faster, and less thorough.
+    pub fn lite(&self) -> bool {
+        self.flag("lite_mode")
+    }
+    /// The models to ask for a one-shot job, in order, each once.
+    pub fn models(&self, job: &str) -> Vec<String> {
+        let picked = if self.lite() { Some(LIGHTEST_MODEL.into()) } else { self.model(job) };
+        let mut all = vec![picked.unwrap_or_else(|| usual_model(job).into())];
+        for model in BACKUP_MODELS.iter().filter_map(|b| self.model_name(b.0)) {
+            if !all.contains(&model) {
+                all.push(model);
+            }
+        }
+        all
+    }
+    /// It goes into a URL, so anything but a plain name counts as none.
+    fn model_name(&self, key: &str) -> Option<String> {
+        let name = self.str(key);
         let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-');
         (!name.is_empty() && name.chars().all(plain)).then_some(name)
     }
@@ -405,13 +448,31 @@ mod tests {
     fn api_key_from_file_then_env() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::new(dir.path().join("k.json"), Some(" from-env ".into()));
-        assert_eq!(cfg.api_key(), "from-env");
+        assert_eq!((cfg.api_key().as_str(), cfg.saved_key()), ("from-env", None));
         cfg.set("api_key", "third".into()).unwrap();
         assert_eq!(cfg.api_key(), "third");
         put(&cfg, r#"{"api_key": "third", "GEMINI_API_KEY": "second", "gemini_api_key": "  "}"#);
         assert_eq!(cfg.api_key(), "second");
         cfg.set("gemini_api_key", " first ".into()).unwrap();
         assert_eq!(cfg.api_key(), "first");
+    }
+
+    #[test]
+    fn a_job_has_its_model_and_then_the_backups_each_once() {
+        let (_d, cfg, _) = setup();
+        let backups = BACKUP_MODELS.map(|b| b.1.to_owned());
+        assert_eq!(cfg.models("fast"), backups);
+        assert_eq!(cfg.models("plan")[0], "gemini-3-flash-preview");
+        assert_eq!(cfg.models("plan")[1..], backups);
+        for (key, value) in
+            [("model_steps", "mine"), ("backup_model_1", "mine"), ("backup_model_2", "x/../y")]
+        {
+            cfg.set(key, value.into()).unwrap();
+        }
+        cfg.set("backup_model_3", "".into()).unwrap();
+        assert_eq!(cfg.models("steps"), ["mine", BACKUP_MODELS[3].1]);
+        cfg.set("lite_mode", true.into()).unwrap();
+        assert_eq!(cfg.models("steps"), [LIGHTEST_MODEL, "mine", BACKUP_MODELS[3].1]);
     }
 
     #[test]

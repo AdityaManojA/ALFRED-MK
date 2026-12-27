@@ -114,7 +114,10 @@ fn opens_with_every_control_and_closes() {
             s.settle();
         }
     }
-    assert_eq!((found, root_seen), ([TOGGLES.len(), TEXTS.len(), 5 + MODELS.len(), 1], true));
+    assert_eq!(
+        (found, root_seen),
+        ([TOGGLES.len(), TEXTS.len(), 5 + MODELS.len() + BACKUP_MODELS.len(), 1], true)
+    );
     assert_eq!(helped.len(), HELP.len());
     s.escape();
     assert!(!s.overlays[0].visible());
@@ -144,6 +147,7 @@ fn each_toggle_round_trips() {
         ("Let me talk over Alfred (best with headphones)", "voice_interrupt"),
         ("Lower other sound while I talk", "duck_while_listening"),
         ("Quiet sound effects", "sound_effects"),
+        ("Lite mode: cheaper and faster, less thorough", "lite_mode"),
     ];
     assert_eq!(labels.len(), TOGGLES.len());
     let usual = |key: &str| alfred_core::config::defaults()[key].as_bool().unwrap();
@@ -279,12 +283,37 @@ fn a_language_and_a_model_are_picked() {
     assert_eq!(s.value("Language"), "English");
     choose(&mut s, "Language", "Hindi");
     turn(&mut s, "Web search");
-    assert_eq!(s.value("Web search"), "Automatic");
+    assert_eq!(s.value("Web search"), "Usual: 3.5-flash-lite");
     choose(&mut s, "Web search", "gemini-3.5-flash");
     assert_eq!(
         (config.language(), config.model("search")),
         (Some(("Hindi", "hi")), Some("gemini-3.5-flash".into()))
     );
+}
+
+#[test]
+fn the_models_page_has_backups_lite_mode_and_the_key_in_use() {
+    let mut s = sheet(|bed| bed.core.config.set("gemini_api_key", OLD_KEY.into()).unwrap());
+    open(&mut s);
+    let config = s.bed.core.config.clone();
+    turn(&mut s, "Backup 1");
+    assert_eq!(s.value("Plan of a divided task"), "Usual: 3-flash-preview");
+    assert!(
+        s.sees("In use: the Gemini key saved in Alfred. Change it on the page Gemini key.")
+            && !s.sees(OLD_KEY)
+    );
+    assert_eq!(s.value("Backup 2"), BACKUP_MODELS[1].1);
+    choose(&mut s, "Backup 1", "None");
+    choose(&mut s, "Backup 2", "gemini-3.5-flash");
+    assert_eq!(config.models("fast")[..2], [LIGHTEST_MODEL, "gemini-3.5-flash"]);
+    s.press("Lite mode: cheaper and faster, less thorough");
+    s.settle();
+    assert!(config.lite() && s.drawn.iter().any(|t| t.starts_with("On: every job")));
+
+    let missing = alfred_core::config::Config::new(s.bed.dir.join("none.json"), None);
+    assert!(pages::key_in_use(&missing).starts_with("There is no Gemini key"));
+    let from_env = alfred_core::config::Config::new(s.bed.dir.join("none.json"), Some("k".into()));
+    assert!(pages::key_in_use(&from_env).contains("GEMINI_API_KEY"));
 }
 
 #[test]
@@ -675,6 +704,7 @@ fn every_setting_is_on_a_page() {
     let mut all: Vec<&str> = [&TOGGLES[..], &TEXTS[..], &FILE_ONLY[..]].concat();
     all.extend(["voice_name", "input_device", "output_device", "language", "pointer_orb"]);
     all.extend(MODELS.iter().map(|m| m.1).chain(Shortcut::ALL.map(Shortcut::setting)));
+    all.extend(BACKUP_MODELS.map(|b| b.0));
     all.sort_unstable();
     let mut wanted: Vec<String> = alfred_core::config::defaults().keys().cloned().collect();
     wanted.sort_unstable();

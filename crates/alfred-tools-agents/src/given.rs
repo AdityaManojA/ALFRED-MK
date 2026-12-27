@@ -71,7 +71,7 @@ pub(crate) fn quiet(ctx: &ToolCtx, brief: &Brief) -> bool {
 /// The model's next step. Models fail for a moment (a full minute's quota, an overload, a reply
 /// that is not JSON), and that must not end a job that is half done. `key`: what it must have.
 pub(crate) fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, key: &str, n: usize) -> Option<Value> {
-    next_answer(ctx, llm, prompt, n, |answer| {
+    next_answer(ctx, llm, &Ask::steps(prompt), n, |answer| {
         let step = match answer {
             Value::Array(all) => all.into_iter().next()?, // a plan of several steps: the first one
             step => step,
@@ -83,7 +83,7 @@ pub(crate) fn next_step(ctx: &ToolCtx, llm: &dyn Llm, prompt: &str, key: &str, n
 pub(crate) fn next_answer(
     ctx: &ToolCtx,
     llm: &dyn Llm,
-    prompt: &str,
+    ask: &Ask,
     n: usize,
     take: impl Fn(Value) -> Option<Value>,
 ) -> Option<Value> {
@@ -91,7 +91,7 @@ pub(crate) fn next_answer(
         if pause > 0.0 && ctx.wait(pause) {
             return None;
         }
-        let answer = llm.json(&Ask::steps(prompt));
+        let answer = llm.json(ask);
         let keys = answer.as_ref().map(|a| a.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()));
         match answer.and_then(&take) {
             Some(step) => return Some(step),

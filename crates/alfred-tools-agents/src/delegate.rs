@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use alfred_core::job::{JobEnd, Part, Working};
 use alfred_core::logging::hide_passwords;
-use alfred_core::services::Llm;
+use alfred_core::services::{Ask, Llm};
 use alfred_core::text::elide;
 use alfred_core::tool::{Cancel, string};
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, Value, bail, json};
@@ -25,6 +25,8 @@ const TOGETHER: usize = 2;
 /// Model calls and seconds for one tree.
 const CALLS: usize = 100;
 const RUN_S: f64 = 1800.0;
+/// The same three in lite mode.
+const LITE: (usize, usize, f64) = (1, 40, 900.0);
 /// How soon Stop is seen while a model thinks.
 const LOOK: Duration = Duration::from_millis(100);
 /// Characters of what earlier parents found that a sub-agent sees.
@@ -48,6 +50,8 @@ struct Tree<'a> {
     links: Arc<Mutex<Links>>,
     job: Option<&'a Working<'a>>,
     ends: f64,
+    /// Sub-agents together, model calls and seconds.
+    caps: (usize, usize, f64),
 }
 /// A parent that is met: its goal, and what its children found.
 struct Met {
@@ -57,20 +61,22 @@ struct Met {
 
 impl<'a> Tree<'a> {
     fn new(ctx: &'a ToolCtx, goal: &'a str, job: Option<&'a Working<'a>>) -> Res<Self> {
+        let caps = if ctx.core.config.lite() { LITE } else { (TOGETHER, CALLS, RUN_S) };
         let cancel = Cancel::default();
-        let llm = Arc::new(Counted::new(ctx.services.llm.need()?, CALLS, cancel.clone()));
+        let llm = Arc::new(Counted::new(ctx.services.llm.need()?, caps.1, cancel.clone()));
         let own = ToolCtx { cancel, call_tool: None, ..ctx.clone() };
         let links = Arc::new(Mutex::new(Links::new(goal)));
-        Ok(Self { ctx, own, llm, goal, links, job, ends: ctx.core.clock.mono() + RUN_S })
+        Ok(Self { ctx, own, llm, goal, links, job, ends: ctx.core.clock.mono() + caps.2, caps })
     }
     /// The user's Stop, or a limit. It also reaches the sub-agents.
     fn go_on(&self) -> Result<(), Halt> {
+        let (_, calls, run_s) = self.caps;
         let halt = if self.ctx.cancel.is_set() {
             Halt::Stopped
         } else if self.llm.is_over() {
-            Halt::Limit(format!("it needed more than the {CALLS} model calls I allow for one task"))
+            Halt::Limit(format!("it needed more than the {calls} model calls I allow for one task"))
         } else if self.ctx.core.clock.mono() > self.ends {
-            Halt::Limit(format!("it took longer than {:.0} minutes", RUN_S / 60.0))
+            Halt::Limit(format!("it took longer than {:.0} minutes", run_s / 60.0))
         } else {
             return Ok(());
         };
@@ -88,12 +94,18 @@ impl<'a> Tree<'a> {
         self.ctx.core.workers.spawn("delegate", Box::new(job));
         loop {
             let got = rx.recv_timeout(LOOK);
+            self.tell_model();
             self.go_on()?;
             match got {
                 Ok(v) => return Ok(Some(v)),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
+        }
+    }
+    fn tell_model(&self) {
+        if let (Some(job), Some(model)) = (self.job, self.llm.answered()) {
+            job.model(&model);
         }
     }
     fn trouble(&self, what: &str) -> Halt {
@@ -113,7 +125,8 @@ impl<'a> Tree<'a> {
                 Value::Array(all) => all.into_iter().find(|p| p.get("parents").is_some()),
                 answer => Some(answer),
             };
-            let answer = self.aside(move |ctx, llm| next_answer(ctx, llm, &prompt, n, shaped))?.flatten();
+            let answer =
+                self.aside(move |ctx, llm| next_answer(ctx, llm, &Ask::plan(prompt), n, shaped))?.flatten();
             let answer = answer.ok_or_else(|| self.trouble("I got no plan for this task."))?;
             match plan::read(&answer) {
                 Ok(plan) => {
@@ -142,6 +155,7 @@ impl<'a> Tree<'a> {
         let mut waiting: Vec<(usize, Option<(String, String)>)> = (0..all.len()).map(|i| (i, None)).collect();
         let mut running: Vec<(usize, bool)> = vec![];
         loop {
+            self.tell_model();
             let halt = self.go_on();
             let over = halt.is_err();
             // one that has the screen is in the middle of a step: it ends that first
@@ -151,7 +165,7 @@ impl<'a> Tree<'a> {
                 }
                 halt?;
             }
-            while !over && running.len() < TOGETHER {
+            while !over && running.len() < self.caps.0 {
                 let busy = running.iter().any(|r| all[r.0].alone());
                 let Some(at) = waiting.iter().position(|w| !(busy && all[w.0].alone())) else { break };
                 let (i, wrong) = waiting.remove(at);

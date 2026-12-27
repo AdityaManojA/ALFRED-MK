@@ -100,6 +100,7 @@ pub(crate) const MIC: &[(&str, Option<bool>)] = &[
 ];
 
 const HANDLED: &[&str] = &[
+    "lite_mode",
     "volume_up",
     "volume_down",
     "volume_set",

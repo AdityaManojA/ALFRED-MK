@@ -409,8 +409,9 @@ impl Memory for LongTermMemory {
     /// What is known, what is promised, what was talked about lately.
     fn prompt_block(&self) -> String {
         let (data, today) = (self.load(), self.core.clock.now().date());
-        let blocks =
-            [facts_block(&data), promises_block(&data, today), recent_block(&data, &self.pending(), today)];
+        let lite = self.core.config.lite();
+        let recent = if lite { String::new() } else { recent_block(&data, &self.pending(), today) };
+        let blocks = [facts_block(&data), promises_block(&data, today), recent];
         blocks.into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n")
     }
 
@@ -418,7 +419,10 @@ impl Memory for LongTermMemory {
         self.keep(lines)
     }
     fn learn(&self, llm: &dyn Llm) {
-        self.learn_all(llm);
+        // the conversations are kept, and read once lite mode is off
+        if !self.core.config.lite() {
+            self.learn_all(llm);
+        }
     }
     fn forget_everything(&self) -> Res<()> {
         let (path, talks) = (self.path(), self.core.paths.store_file(PENDING));

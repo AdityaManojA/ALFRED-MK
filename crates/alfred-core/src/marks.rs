@@ -283,6 +283,9 @@ impl<'a> Pointing<'a> {
         self.end.set(end);
         self.job.iter().for_each(|j| j.ends(end));
     }
+    pub fn model(&self, model: &str) {
+        self.job.iter().for_each(|j| j.model(model));
+    }
     pub fn told(&self, answer: &Res<String>) {
         self.job.iter().for_each(|j| j.told(answer));
     }

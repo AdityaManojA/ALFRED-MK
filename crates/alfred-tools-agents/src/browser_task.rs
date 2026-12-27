@@ -16,6 +16,7 @@ use crate::given::{Brief, Given, RISKY, next_step, quiet, trace_step};
 use crate::show::{key_words, ring_on};
 
 const MAX_STEPS: usize = 25;
+const LITE_STEPS: usize = 12;
 /// So many times the same step, with nothing new from any step in between, is going round in circles.
 const SAME: usize = 3;
 /// So many times one step of any kind on a screen that stays as it was is enough, also for a key.
@@ -73,6 +74,8 @@ pub(crate) trait Job {
     fn act(&mut self, verb: &str, step: &Value) -> Res<String>;
     /// How the job will have ended; the screen shows it.
     fn ends(&self, end: JobEnd);
+    /// The model that chose the step.
+    fn model(&self, model: &str);
 }
 
 /// A step's value as text; unlike `plain`, what is to be typed is not trimmed.
@@ -174,12 +177,13 @@ pub(crate) fn history(done: &[String]) -> String {
 }
 
 /// Read, ask the model for ONE step, do it, read again; until done, ask, a stop request or
-/// MAX_STEPS.
+/// MAX_STEPS, or LITE_STEPS in lite mode.
 fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, done: &mut Vec<String>) -> Res<String> {
     let llm = ctx.services.llm.need()?;
     let Brief { given, intro, source, steps, rules } = brief;
     let Given { goal, found, .. } = given;
     let quiet = quiet(ctx, brief);
+    let max = if ctx.core.config.lite() { LITE_STEPS } else { MAX_STEPS };
     let risky = if given.approve.is_some() { RISKY } else { "" };
     let mut last = String::new();
     // what the user said Yes to
@@ -194,7 +198,7 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, done: &mut Vec<String>
     // the last step that does something, and how often it was done in a row: a text that grows with every
     // "type", or a clock on the page, makes each of its results look new
     let mut row = (Value::Null, 0);
-    for n in 1..=MAX_STEPS {
+    for n in 1..=max {
         if ctx.cancel.is_set() {
             let after = if last.is_empty() { String::new() } else { format!(" after {} steps", n - 1) };
             return Ok(last_note(&format!("Stopped{after}"), &last));
@@ -205,7 +209,7 @@ fn steps(ctx: &ToolCtx, brief: &Brief, job: &mut dyn Job, done: &mut Vec<String>
             Err(e) => Look { text: format!("(could not read the {source}: {e})"), shown: String::new() },
         };
         log::debug!("task.seen n={n} {seen:?}"); // the page's own words: only when debugging
-        let end = if n == MAX_STEPS {
+        let end = if n == max {
             "\nThis is the last step: reply \"done\" and say what was reached and what was not."
         } else {
             ""
@@ -254,10 +258,11 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
                 last_note(&format!("I stopped before the end: {}", why.trim_end_matches('.')), &last)
             );
         };
+        llm.answered().iter().for_each(|m| job.model(m));
         let verb = text_of(&step, "do", "");
         if matches!(verb.as_str(), "done" | "ask" | "fail") {
             let sure = verb != "done" || shows(&shown, &step);
-            if !sure && doubts < DOUBTS && n < MAX_STEPS {
+            if !sure && doubts < DOUBTS && n < max {
                 doubts += 1;
                 last = format!(
                     "failed: not done yet, not all of the proof is word for word on the {source}. Look for the result, or say what is missing"
@@ -348,7 +353,7 @@ shows now; when a part of the goal did not work or is not there, say so. {rules}
         }
         done.push(format!("{n}. {} -> {}", head(&step.to_string(), 300), last));
     }
-    bail!("{}", last_note(&format!("I stopped after {MAX_STEPS} steps without finishing"), &last))
+    bail!("{}", last_note(&format!("I stopped after {max} steps without finishing"), &last))
 }
 
 /// Control 12, however the model writes it; anything else is text on the page or a selector.
@@ -524,6 +529,9 @@ impl Page<'_> {
 impl Job for Page<'_> {
     fn ends(&self, end: JobEnd) {
         self.point.ends(end);
+    }
+    fn model(&self, model: &str) {
+        self.point.model(model);
     }
 
     fn observe(&mut self) -> Res<Look> {
