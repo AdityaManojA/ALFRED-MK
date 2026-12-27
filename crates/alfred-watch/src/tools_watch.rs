@@ -6,7 +6,7 @@ use alfred_core::services::Watch;
 use alfred_core::tool::{number, string};
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx, bail};
 
-use crate::watcher::{DEFAULT_INTERVAL_S, Watcher};
+use crate::watcher::Watcher;
 
 const DEFAULT_GOAL: &str = "the task on screen has finished";
 
@@ -75,7 +75,7 @@ fn sentry_monitor(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let watch = watcher(ctx)?;
     let target = args.str("target");
     Ok(match act {
-        "start" => watch.watch_screen(&target, args.num("interval_seconds", DEFAULT_INTERVAL_S)?)?,
+        "start" => watch.watch_screen(&target, args.num("interval_seconds", 0.0)?)?,
         "stop" => stop_watch(&watch, &target),
         "remove_target" if target.is_empty() => bail!("Which watch should I stop?"),
         "remove_target" => stop_watch(&watch, &target),
@@ -91,7 +91,7 @@ fn screen_monitor(args: &Args, ctx: &ToolCtx) -> Res<String> {
         "start" => {
             let goal = args.str("goal");
             let goal = if goal.is_empty() { DEFAULT_GOAL } else { &goal };
-            watch.watch_screen(goal, args.num("interval_seconds", DEFAULT_INTERVAL_S)?)?
+            watch.watch_screen(goal, args.num("interval_seconds", 0.0)?)?
         }
         "stop" => stop_watch(&watch, ""),
         _ => watch.summary(),

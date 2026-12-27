@@ -210,12 +210,18 @@ fn an_unchanged_or_dark_screen_is_not_shown_to_the_model() {
     assert_eq!(asked(), 4);
     assert!(bed.session.said.lock().is_empty());
 
-    // a slow watch does not wait for ten of its intervals
+    // the pictures are not compared where this is
     w.stop_all();
     *f.vision.same.lock() = true;
+    w.watch_screen("the Battery is full", 30.0).unwrap();
+    bed.time.advance(61.0);
+    assert_eq!(asked(), 6);
+
+    // a slow watch does not wait for ten of its intervals
+    w.stop_all();
     w.watch_screen("the export is done", 900.0).unwrap();
     bed.time.advance(1801.0);
-    assert_eq!(asked(), 6);
+    assert_eq!(asked(), 8);
 }
 
 #[test]
@@ -223,7 +229,7 @@ fn a_long_watch_looks_less_often_and_says_so_once() {
     let (bed, f, w) = rig();
     *f.vision.same.lock() = true;
     (0..99).for_each(|_| bed.llm.reply(json!({"state": "waiting", "note": ""})));
-    w.watch_screen("the render is done", 60.0).unwrap();
+    w.watch_screen("the render is done", 0.0).unwrap();
     bed.time.advance(3590.0);
     assert!(w.summary().contains("every 60 seconds"));
     for (secs, every) in [(200.0, 120), (3600.0, 240), (3900.0, 300), (3900.0, 300)] {
@@ -234,6 +240,12 @@ fn a_long_watch_looks_less_often_and_says_so_once() {
     assert_eq!(w.pace(0.5), "I now look at the screen every 150 seconds.");
     bed.time.advance(3000.0);
     assert!(w.summary().contains("every 150 seconds"));
+
+    // the user named the interval
+    w.stop_all();
+    w.watch_screen("somebody waits", 30.0).unwrap();
+    bed.time.advance(4000.0);
+    assert!(w.summary().contains("every 30 seconds"));
 }
 
 #[test]

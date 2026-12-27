@@ -121,11 +121,14 @@ pub fn same(one: &[u8], other: &[u8]) -> bool {
     const NOISE: u8 = 24;
     let open = |b| image::load_from_memory(b).ok().map(image::DynamicImage::into_rgb8);
     let (Some(a), Some(b)) = (open(one), open(other)) else { return false };
-    // the menu bar: 4 percent of a MacBook's screen, and to the end of the JPEG block it is in
+    // the clock, at the right end of the menu bar: 4 percent of a MacBook's screen high and an eighth wide, and
+    // to the edges of the JPEG blocks it is in
     let bar = if cfg!(target_os = "macos") { (a.height() / 25).next_multiple_of(16) } else { 0 };
-    let from = (bar * a.width() * 3) as usize;
+    let clock = a.width() * 7 / 8 / 16 * 16;
+    let near =
+        |a: &image::Rgb<u8>, b: &image::Rgb<u8>| a.0.iter().zip(b.0).all(|(x, y)| x.abs_diff(y) <= NOISE);
     a.dimensions() == b.dimensions()
-        && a.as_raw().iter().zip(b.as_raw()).skip(from).all(|(x, y)| x.abs_diff(*y) <= NOISE)
+        && a.enumerate_pixels().zip(b.pixels()).all(|((x, y, a), b)| y < bar && x >= clock || near(a, b))
 }
 
 fn window(v: &VisionService) -> String {
@@ -253,6 +256,7 @@ mod tests {
         assert!(!same(&before, &shot(300, 200, 42)), "one letter shorter");
         assert!(!same(&before, &shot(305, 206, 50)));
         assert_eq!(same(&shot(560, 1, 50), &shot(560, 1, 42)), cfg!(target_os = "macos"));
+        assert!(!same(&shot(300, 1, 50), &shot(300, 1, 42)), "a tab or an icon beside the clock");
         assert!(!same(&before, b"no picture"));
         let small = fit_jpeg(DynamicImage::new_rgb8(320, 200)).unwrap();
         assert!(!same(&before, &small));

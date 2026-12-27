@@ -21,14 +21,17 @@ const USER_QUIET_S: f64 = 45.0;
 const MAX_SCREEN: usize = 3;
 const MIN_INTERVAL_S: f64 = 30.0;
 const MAX_INTERVAL_S: f64 = 3600.0;
-pub(crate) const DEFAULT_INTERVAL_S: f64 = 60.0;
+const DEFAULT_INTERVAL_S: f64 = 60.0;
 /// Failed checks in a row before a screen watch is given up.
 const MAX_FAILURES: u32 = 3;
 /// An unchanged screen is not shown to the model again, except every tenth time and after this long:
-/// the menu bar is not compared.
+/// the clock in the menu bar, and icons close to it, are not compared.
 const SAME_MAX: u32 = 9;
 const SAME_MAX_S: f64 = 600.0;
-/// A watch this long without a result looks half as often, and again after as long, down to SLOW_S.
+/// What a goal says when it is about that corner: then every look asks.
+const IN_THE_BAR: [&str; 4] = ["menu bar", "battery", "clock", "icon"];
+/// This long without a result, a watch whose interval the user left open looks half as often, and again after
+/// as long, down to SLOW_S.
 const LONG_S: f64 = 3600.0;
 const SLOW_S: f64 = 300.0;
 /// Timers stand still while the machine sleeps.
@@ -361,6 +364,7 @@ impl Watcher {
     }
 
     // ---- screen watches ----
+    /// `interval_s`: 0 when the user named none.
     pub(crate) fn watch_screen(&self, goal: &str, interval_s: f64) -> Res<String> {
         let goal = squeeze(goal);
         if goal.is_empty() {
@@ -369,11 +373,9 @@ impl Watcher {
         if is_command(&goal) {
             bail!("I do not run commands as a watch. Tell me what to look for on the screen.");
         }
-        let interval = if interval_s == 0.0 || !interval_s.is_finite() {
-            DEFAULT_INTERVAL_S
-        } else {
-            interval_s.clamp(MIN_INTERVAL_S, MAX_INTERVAL_S)
-        };
+        let named = interval_s != 0.0 && interval_s.is_finite();
+        let interval =
+            if named { interval_s.clamp(MIN_INTERVAL_S, MAX_INTERVAL_S) } else { DEFAULT_INTERVAL_S };
         let _op = self.op.lock();
         let now = self.now();
         {
@@ -395,7 +397,7 @@ impl Watcher {
                 seen: None,
                 seen_at: now,
                 skipped: 0,
-                slower_at: now + LONG_S,
+                slower_at: if named { f64::INFINITY } else { now + LONG_S },
                 told: false,
             });
         }
@@ -427,7 +429,7 @@ impl Watcher {
             let mut state = self.state.lock();
             for w in &mut state.screens {
                 w.interval = (w.interval * factor).clamp(MIN_INTERVAL_S, MAX_INTERVAL_S);
-                w.slower_at = now + LONG_S; // the user chose this pace
+                w.slower_at = w.slower_at.max(now + LONG_S); // the user chose this pace
                 let next = now + w.interval;
                 w.due = w.due.map(|d| if factor < 1.0 { d.min(next) } else { next });
             }
@@ -446,7 +448,10 @@ impl Watcher {
             return Ok(None);
         }
         let shot = vision.screen(1)?;
-        let may_skip = w.skipped < SAME_MAX && self.now() - w.seen_at < SAME_MAX_S;
+        let goal = w.goal.to_lowercase();
+        let may_skip = !IN_THE_BAR.iter().any(|b| goal.contains(b))
+            && w.skipped < SAME_MAX
+            && self.now() - w.seen_at < SAME_MAX_S;
         if let Some(seen) = w.seen.as_ref().filter(|_| may_skip)
             && seen.context == shot.context
             && vision.same(&seen.jpeg, &shot.jpeg)
