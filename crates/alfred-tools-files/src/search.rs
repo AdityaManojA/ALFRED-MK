@@ -29,8 +29,8 @@ pub(crate) fn register(reg: &mut Registry) {
         .param(
             "folder",
             string(
-                "Optional folder, or 'notes' for the user's own notes. Default: their notes, Documents, \
-                 Desktop and Downloads.",
+                "Optional folder, or 'notes' for the user's own notes, or a part of them such as \
+                 'notes/context'. Default: their notes, Documents, Desktop and Downloads.",
             ),
         )
         .required(&["words"]),

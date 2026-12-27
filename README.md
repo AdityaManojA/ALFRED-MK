@@ -87,6 +87,8 @@ native-app driver are macOS only.
 - **Look only.** With this switch in Settings > Jobs and focus Alfred reads pages and apps but never clicks
   or types. The same page has the sites he reminds you of in a focus session; Settings > Models has a
   model for each kind of work.
+- **Connections.** Settings > Connections lists the apps that `ask_claude` reaches through Claude Code, with
+  their state. Alfred reads only the names and states from `claude mcp list`.
 - **Skills.** How-to notes in `~/.alfred/skills/<name>/SKILL.md`. Alfred reads one when it fits a job.
   Say "learn this" after a job and he writes one, after your Yes. A skill is text: it runs nothing
   and changes nothing about what needs a Yes.
@@ -99,7 +101,18 @@ native-app driver are macOS only.
 
 ## Quick start
 
-You need Rust (stable, from [rustup.rs](https://rustup.rs)) and a Gemini API key from
+One line installs the newest release (from the first published release on):
+
+```bash
+curl -fsSL https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.sh | bash    # macOS, Linux
+```
+
+On Windows, in PowerShell: `irm https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.ps1 | iex`
+
+It checks the SHA-256 of the download first. What each system can do is in
+[docs/INSTALL.md](docs/INSTALL.md#install-a-release).
+
+To build it yourself you need Rust (stable, from [rustup.rs](https://rustup.rs)) and a Gemini API key from
 [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```bash
@@ -166,7 +179,8 @@ are redacted from logs. There is no telemetry.
 
 **Memory** (in Settings) lists what Alfred remembers; there you can search, change and delete facts, forget
 everything, or start a short first conversation of four questions. Saying "forget that ..." works too. A notes
-folder chosen in Settings is searched first; Alfred's file tools refuse to change anything in it. To take over the facts of an older Alfred,
+folder chosen in Settings is searched first; Alfred's file tools refuse to change anything in it, except in its
+research area. Settings > Data has four areas in the notes: raw, context, research and projects. To take over the facts of an older Alfred,
 quit Alfred and run `ALFRED_ROOT=<data folder> alfred --import-memory <old>/memory/long_term.json`.
 
 ## Optional programs

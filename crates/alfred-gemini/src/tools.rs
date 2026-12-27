@@ -249,7 +249,13 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
             llm.text(&Ask::smart(ask).timeout(60.0))
         });
         let text = match answer.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-            Some(answer) => format!("{kind}: {}", head(answer, cap)),
+            Some(answer) => {
+                let title = if payload.is_empty() { &kind } else { &payload };
+                // no undo: by now "undo that" means something the user did later
+                let keep = lower.contains("research");
+                let kept = if keep { later.keep_research(title, answer, false) } else { "" };
+                format!("{kind}: {}{kept}", head(answer, cap))
+            }
             None => {
                 let why = llm.trouble().unwrap_or_default();
                 format!("The {kind} task produced no result. {why}").trim_end().to_owned()
@@ -474,6 +480,23 @@ mod tests {
         let texts = bed.session.texts();
         assert_eq!(texts[..2], ["web research: From the model itself.", "research: Grounded answer."]);
         assert_eq!(texts[2].chars().count(), "news: ".len() + bed.core.tunables.result_cap_chars);
+    }
+
+    #[test]
+    fn background_research_is_kept_and_leaves_undo_alone() {
+        let (bed, _) = bed();
+        let folder = bed.research_area();
+        bed.core.store.push_undo("move report", Box::new(|| "Moved back.".into()));
+        for kind in ["summary", "research"] {
+            bed.llm.reply("Grounded answer.");
+            bed.call("queue_background_task", json!({"task_type": kind, "payload": "tides"}));
+        }
+        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(files, ["2026-03-10 tides.md"]);
+        let said = bed.session.texts();
+        assert_eq!(said[0], "summary: Grounded answer.");
+        assert!(said[1].ends_with("It is saved in your research folder."));
+        assert_eq!(bed.core.store.undo(), "Moved back.");
     }
 
     #[test]

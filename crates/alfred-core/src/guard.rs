@@ -1,9 +1,13 @@
 //! Path policy for tools that touch files.
+mod areas;
+
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::paths::Paths;
 use crate::{Res, bail};
+
+pub use areas::{Area, AreaFolder};
 
 #[derive(Clone)]
 pub struct Guard {
@@ -15,8 +19,11 @@ impl Guard {
     }
     /// Expands ~ and desktop, downloads, documents, pictures, music, videos, home (also
     /// "desktop/sub/file"). Relative paths resolve against ~/Desktop. Never the cwd. Symlinks
-    /// are resolved for the part of the path that exists.
+    /// are resolved for the part of the path that exists. With a notes folder chosen, "notes/..." is in it.
     pub fn resolve(&self, path: &str) -> PathBuf {
+        self.among_notes(path).unwrap_or_else(|| self.place(path))
+    }
+    fn place(&self, path: &str) -> PathBuf {
         let home = self.paths.user_home();
         let text = path.trim().trim_matches(['"', '\'']);
         let slashed = text.replace('\\', "/");
@@ -37,7 +44,10 @@ impl Guard {
     /// "I am not allowed to open that." for ~/.ssh, ~/.gnupg, keychains, ~/.alfred/secrets.env,
     /// ~/.alfred/phone_cert and any file named api_keys.<...>, damaged copies included.
     pub fn check_read(&self, path: &str) -> Res<PathBuf> {
-        let (found, home) = (self.resolve(path), self.paths.user_home());
+        self.check_open(self.resolve(path))
+    }
+    fn check_open(&self, found: PathBuf) -> Res<PathBuf> {
+        let home = self.paths.user_home();
         let closed = [
             home.join(".ssh"),
             home.join(".gnupg"),
@@ -56,7 +66,8 @@ impl Guard {
         Ok(found)
     }
     /// As check_read, and inside the user's home or /Volumes/<x>, outside ~/Library, ~/.alfred,
-    /// the data root's config/ and memory/, the notes folder and the code root. "I am not allowed to write there."
+    /// the data root's config/ and memory/, the notes folder (but its research area) and
+    /// the code root. "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> {
         let (found, home) = (self.check_read(path)?, self.paths.user_home());
         let on_volume = found.strip_prefix("/Volumes").is_ok_and(|p| p.components().count() > 1);
@@ -71,7 +82,7 @@ impl Guard {
         if !(inside(&found, home) || on_volume) || closed.iter().any(|d| inside(&found, d)) {
             bail!("I am not allowed to write there.");
         }
-        if self.in_notes(&found) {
+        if self.in_notes(&found) && !self.research_folder().is_some_and(|r| inside(&found, &r)) {
             bail!("That is in your notes folder, and I only read there.");
         }
         Ok(found)
@@ -79,14 +90,18 @@ impl Guard {
     pub fn in_notes(&self, path: &Path) -> bool {
         self.notes().is_some_and(|d| inside(path, &d))
     }
+    fn settings(&self) -> Config {
+        Config::new(self.paths.config_file(), None)
+    }
     /// The notes folder as the settings have it now.
     fn notes(&self) -> Option<PathBuf> {
-        self.notes_folder(&Config::new(self.paths.config_file(), None).str("notes_folder"))
+        self.notes_folder(&self.settings().str("notes_folder"))
     }
     /// The folder in Settings when it exists and may be read; None for "", a file, "/", the whole home, and
     /// Desktop, Documents and Downloads as a whole: Alfred saves there, and writes nothing among the notes.
     pub fn notes_folder(&self, saved: &str) -> Option<PathBuf> {
-        let found = self.check_read(Some(saved.trim()).filter(|s| !s.is_empty())?).ok()?;
+        // place(), not resolve(): the notes folder is not looked for inside itself
+        let found = self.check_open(self.place(Some(saved.trim()).filter(|s| !s.is_empty())?)).ok()?;
         let home = self.paths.user_home();
         let whole = found.parent().is_none()
             || ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))));
@@ -101,7 +116,7 @@ impl Guard {
             || inside(path, self.paths.home_root())
     }
     /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
-    /// the code root, data root, notes folder or ~/.alfred: never movable or deletable.
+    /// the code root, data root, notes folder, its research area or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
         let (found, home) = (real(path), self.paths.user_home());
         ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))))
@@ -110,7 +125,7 @@ impl Guard {
             || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
                 .iter()
                 .any(|r| inside(&real(r), &found))
-            || self.notes().is_some_and(|n| inside(&n, &found))
+            || self.notes().into_iter().chain(self.research_folder()).any(|n| inside(&n, &found))
     }
 }
 

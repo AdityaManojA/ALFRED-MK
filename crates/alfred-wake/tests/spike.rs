@@ -1,4 +1,5 @@
 //! Proof that ort runs every model and agrees with Python's onnxruntime (values printed by it).
+#![cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use std::sync::LazyLock;
 
 use ort::environment::Environment;

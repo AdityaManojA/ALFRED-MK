@@ -6,6 +6,7 @@ pub mod audio;
 pub mod boot;
 pub mod bus;
 pub mod cache;
+pub mod claude;
 pub mod config;
 pub mod confirm;
 pub mod error;

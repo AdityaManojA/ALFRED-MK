@@ -8,11 +8,14 @@ publish.workspace = true
 [dependencies]
 alfred-core.workspace = true
 log.workspace = true
-ort.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 rustfft.workspace = true
 serde_json.workspace = true
+
+# No ready-made onnxruntime exists for Intel Macs: src/onnx_none.rs stands in there.
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort.workspace = true
 
 [dev-dependencies]
 alfred-core = { workspace = true, features = ["testkit"] }

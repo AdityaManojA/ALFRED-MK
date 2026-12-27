@@ -1,5 +1,7 @@
 //! SettingsSheet: the one settings surface. Read from Config when it opens; every control writes
 //! at once, on a worker. Nothing here calls the backend.
+mod areas;
+mod connections;
 mod pages;
 
 use std::collections::HashMap;
@@ -9,6 +11,7 @@ use std::sync::{Arc, mpsc};
 use alfred_core::audio::DeviceKind;
 use alfred_core::bus::{Event, EventKind, Level, Subscription, WakeState};
 use alfred_core::config::{BACKUP_MODELS, LANGUAGES, LIGHTEST_MODEL, VOICES, usual_model};
+use alfred_core::guard::{Area, AreaFolder};
 use alfred_core::keys::Shortcut;
 use alfred_core::platform::Platform;
 use alfred_core::skills::{self, Skill};
@@ -127,7 +130,7 @@ fn help(key: &str) -> &'static str {
 }
 
 /// Name and rows of each page, in the order of the list on the left. New pages go at the end.
-const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 12] = [
+const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 13] = [
     ("You", SettingsSheet::page_you),
     ("Voice and sound", SettingsSheet::page_voice),
     ("Keys", SettingsSheet::page_keys),
@@ -140,6 +143,7 @@ const PAGES: [(&str, fn(&mut SettingsSheet, &mut Ui)); 12] = [
     ("What's new", SettingsSheet::page_news),
     ("Jobs and focus", SettingsSheet::page_jobs),
     ("Models", SettingsSheet::page_models),
+    ("Connections", SettingsSheet::page_connections),
 ];
 /// Width of the list of pages.
 const SIDE: f32 = 132.0;
@@ -183,6 +187,9 @@ enum Done {
     /// The same for the notes folder.
     Notes(Option<Result<PathBuf, &'static str>>),
     Skills(Vec<Skill>),
+    Areas(Vec<AreaFolder>),
+    Area(Area, Option<Result<PathBuf, &'static str>>),
+    Links(alfred_core::Res<Vec<alfred_core::claude::Connection>>),
 }
 
 /// Changes waiting to be written, and whether a worker is writing. One writer at a time, so two
@@ -192,6 +199,7 @@ type Queue = Arc<Mutex<(bool, Map<String, Value>)>>;
 pub struct SettingsSheet {
     core: Arc<Core>,
     services: Arc<Services>,
+    platform: Arc<dyn Platform>,
     pick: PickFolder,
     rx: mpsc::Receiver<Event>,
     _sub: Subscription,
@@ -224,6 +232,10 @@ pub struct SettingsSheet {
     qr: Option<TextureHandle>,
     /// The number of the page on show.
     page: usize,
+    /// The page drawn last, and since when; None while the sheet is closed.
+    shown: Option<(usize, f64)>,
+    areas: Vec<AreaFolder>,
+    links: connections::Links,
     /// None until the worker has read them.
     skills: Option<Vec<Skill>>,
 }
@@ -246,6 +258,7 @@ impl SettingsSheet {
         Self {
             core: core.clone(),
             services: services.clone(),
+            platform: platform.clone(),
             pick,
             rx,
             _sub,
@@ -273,6 +286,9 @@ impl SettingsSheet {
             pairing: None,
             qr: None,
             page: 0,
+            shown: None,
+            areas: vec![],
+            links: Default::default(),
             skills: None,
         }
     }
@@ -292,6 +308,8 @@ impl SettingsSheet {
         self.note = "";
         self.enrolling = false; // a run still going disables it again on its next step
         self.devices = None;
+        self.links.found = None;
+        self.read_areas();
         self.shortcuts.load();
         self.open = true;
 
@@ -369,6 +387,7 @@ impl SettingsSheet {
     }
     fn close(&mut self) {
         self.turn_to(0);
+        self.shown = None;
         self.open = false;
     }
 
@@ -413,7 +432,10 @@ impl SettingsSheet {
 
     fn on_done(&mut self, done: Done) {
         match done {
-            Done::Saved(true) => {}
+            Done::Saved(true) => self.read_areas(), // the notes folder may be another one
+            Done::Areas(all) => self.areas = all,
+            Done::Area(area, answer) => self.on_area(area, answer),
+            Done::Links(found) => self.on_links(found),
             Done::Saved(false) => {
                 self.saved.clear(); // so that leaving the field again tries again
                 self.note = "I could not save that setting.";
@@ -566,30 +588,11 @@ impl SettingsSheet {
         };
         (self.pick)(&self.core, "Choose the data folder", self.core.paths.data_root(), Box::new(picked));
     }
-    fn change_notes(&mut self) {
-        self.picking = true;
-        let (guard, tx, ctx) = (self.core.guard.clone(), self.done.0.clone(), self.ctx.clone());
-        let picked = move |folder: Option<PathBuf>| {
-            let answer = folder.map(|f| {
-                let folder = guard.notes_folder(&f.to_string_lossy());
-                folder.ok_or(
-                    "Alfred cannot use that folder for notes. Choose one inside Documents, for example.",
-                )
-            });
-            let _ = tx.send(Done::Notes(answer));
-            ctx.request_repaint();
-        };
-        let start = self.core.paths.user_home().join("Documents");
-        (self.pick)(&self.core, "Choose your notes folder", start, Box::new(picked));
-    }
-    fn set_notes(&mut self, folder: String) {
-        self.texts.insert("notes_folder", folder.clone());
-        self.save("notes_folder", folder.into());
-    }
 
     // ---- the sheet ----
     fn body(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
+        self.fade(ui);
         PAGES[self.page].1(self, ui);
     }
     fn page_you(&mut self, ui: &mut Ui) {
@@ -679,6 +682,8 @@ impl SettingsSheet {
         if !notes.is_empty() && Self::button(ui, "Stop using that folder", "Clear notes folder", true) {
             self.set_notes(String::new());
         }
+        self.notes_areas(ui);
+        Self::section(ui, "Memory");
         if Self::button(ui, "What Alfred remembers", "Memory", true) {
             self.core.bus.publish(Event::OpenMemory);
         }

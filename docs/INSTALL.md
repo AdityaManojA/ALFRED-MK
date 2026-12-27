@@ -1,5 +1,33 @@
 # Installing Alfred Mark XII
 
+## Install a release
+
+From the first published release on, one line installs Alfred without Rust or a checkout:
+
+```bash
+curl -fsSL https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.sh | bash    # macOS, Linux
+```
+```powershell
+irm https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.ps1 | iex     # Windows
+```
+
+It fetches the archive for the computer and `SHA256SUMS`, installs nothing when the sum is wrong, and replaces
+only an earlier Alfred. The sum finds a damaged download; it comes from the same place as the archive.
+
+| System | Goes to | Limits |
+|---|---|---|
+| macOS 13.4 or later, Apple silicon | `~/Applications/Alfred.app` | Signed ad hoc: macOS asks for the permissions again after each update (section 8) |
+| macOS, Intel | the same | No wake word and no voice profile: there is no onnxruntime for it. Use a shortcut or the window |
+| Linux, x86_64 | `~/.local/share/alfred`, `~/.local/bin/alfred` | Less testing; the programs of section 3 |
+| Windows, x86_64 | `%LOCALAPPDATA%\Programs\Alfred`, Start menu | Less testing; may need the Microsoft Visual C++ runtime |
+
+Settings and memory go to `~/.alfred/data`. An app that was built from a checkout keeps using the checkout's
+data. In a checkout `scripts/install.sh --release` does the same as the line above.
+
+**Publishing a release:** set `version` in `Cargo.toml`, then push the tag `v<version>`. The workflow
+`release` builds the four archives with `scripts/package_release.sh` and attaches them with their sums.
+A version with a dash, such as `1.2.0-beta.1`, becomes a pre-release, which the line above never fetches.
+
 ## 1. What you need
 
 - **macOS 13.4 or later** for the app (the onnxruntime library needs it). Windows and Linux build from source (section 3), with less testing.
@@ -80,7 +108,8 @@ ALFRED_ROOT=/path/to/old/checkout cargo run -p alfred
 macOS asks for each permission the first time a feature needs it. If you answered No, switch it on
 in System Settings. Alfred's **Permissions** panel (Settings > Permissions, or say "check your
 permissions") tests each one and has a button to the right page of System Settings. The panel also opens
-by itself when a request fails for a permission. Only Screen Recording needs Alfred to be quit and opened again.
+by itself when a request fails for a permission. Beside System Settings a small card says what to do; for
+Accessibility and Screen Recording you can drag Alfred's icon from it onto the list. Only Screen Recording needs Alfred to be quit and opened again.
 
 **Why a switch can be on and still not work.** macOS ties a permission to the signature of the app, not to
 its name. An ad hoc signed build has a new signature every time, so the old entry stays in System
@@ -185,7 +214,8 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 - **See the capsule at the notch.** `alfred --notch-demo` shows each of its states in about 12 seconds.
 - **Test drawing on the screen.** `alfred --screen-mode` goes from a drawn line to the question in a few
   seconds, without your mouse and keyboard; `alfred --help` has its arguments.
-- **Alfred will not change a file in the notes folder.** That is on purpose: he only reads there. Settings >
+- **Alfred will not change a file in the notes folder.** That is on purpose: he only reads there, except in the
+  research area that you create or choose in Settings > Data. Settings >
   Data > Clear notes folder ends it.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
 - **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in

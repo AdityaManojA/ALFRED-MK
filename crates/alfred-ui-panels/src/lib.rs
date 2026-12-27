@@ -2,6 +2,7 @@
 mod confirm;
 mod content;
 mod guide;
+mod guide_art;
 mod image_view;
 mod memory;
 mod permissions;

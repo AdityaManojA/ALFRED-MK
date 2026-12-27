@@ -87,6 +87,8 @@ pub(crate) struct App {
     )>,
     #[cfg(target_os = "macos")]
     notch: Option<crate::marks::mac_notch::Host>,
+    #[cfg(target_os = "macos")]
+    helper: Option<crate::marks::mac_helper::Host>,
 }
 
 impl App {
@@ -125,6 +127,8 @@ impl App {
             native: None,
             #[cfg(target_os = "macos")]
             notch: None,
+            #[cfg(target_os = "macos")]
+            helper: None,
             core,
         }
     }
@@ -156,6 +160,8 @@ impl App {
         events: (Receiver<Event>, Subscription),
         ending: Arc<AtomicBool>,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        let platform = deps.platform.clone();
         let mut app = Self::new(deps, events, ending);
         app.prepare(&cc.egui_ctx);
         app.media.attach(match cc.window_handle().map(|h| h.as_raw()) {
@@ -176,6 +182,8 @@ impl App {
             let marks = crate::marks::mac::Host::start(&app.core, false);
             app.native = Some((dock, menu, marks, crate::marks::ask::Host::start(&app.core, false)));
             app.notch = crate::marks::mac_notch::Host::start(&app.core, false);
+            let test = Arc::new(move |which| platform.permission(which));
+            app.helper = crate::marks::mac_helper::Host::start(&app.core, test, false);
         }
         let registrar = hotkey::system(&app.core, &app.hotkeys.shared);
         app.hotkeys.start(registrar, &app.core.config);

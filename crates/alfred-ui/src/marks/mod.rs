@@ -5,13 +5,15 @@
 //! `notch` the capsule at the notch, `mac_notch` its panel, `mac_notch_demo` its demo,
 //! `ask` screen mode and the box to type in, `game` where all goes while a game fills the display, `mac_game`
 //! finds that out, `mac_motion_demo` the demo of both and of what moves on and around the cards,
-//! `model` molecules and wire models that turn, `mac_model_demo` their demo.
+//! `model` molecules and wire models that turn, `mac_model_demo` their demo,
+//! `helper` the card beside System Settings, `mac_helper` its panel and its demo.
 #[cfg(target_os = "macos")]
 pub(crate) mod ask;
 mod cards;
 mod draw;
 mod flow;
 mod game;
+mod helper;
 mod jobs;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
@@ -21,6 +23,8 @@ mod mac_cards;
 mod mac_demo;
 #[cfg(target_os = "macos")]
 mod mac_game;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_helper;
 #[cfg(target_os = "macos")]
 mod mac_model_demo;
 #[cfg(target_os = "macos")]

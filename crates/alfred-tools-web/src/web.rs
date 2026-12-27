@@ -74,13 +74,12 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         _ => false,
     };
     let news = mode == "news" && !words.iter().enumerate().any(asks);
+    let research = mode == "research";
     let mode = if news { "news" } else { "search" };
     // not declared: only a sub-agent of delegate_task asks for it, the voice would read addresses out
-    let (text, pages) = if args.bool("pages", false) {
-        search.found(&asked, mode)?
-    } else {
-        (search.web(&asked, mode)?, vec![])
-    };
+    let helper = args.bool("pages", false);
+    let (text, pages) =
+        if helper { search.found(&asked, mode)? } else { (search.web(&asked, mode)?, vec![]) };
     if text.is_empty() {
         if let Some(why) = ctx.services.llm.get().and_then(|llm| llm.trouble()) {
             bail!("I could not search the web for {query}. {why}");
@@ -88,9 +87,11 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok(format!("I found nothing on the web for {query}."));
     }
     ctx.show(&format!("Search: {query}"), &text);
-    let pages: String = pages.iter().map(|(title, url)| format!("\n- {title}: {url}")).collect();
-    let pages = if pages.is_empty() { pages } else { format!("\nPages it came from:{pages}") };
-    Ok(spoken(&text, 1200) + &pages)
+    let sources: String = pages.iter().map(|(title, url)| format!("\n- {title}: {url}")).collect();
+    let sources = if sources.is_empty() { sources } else { format!("\nPages it came from:{sources}") };
+    // a sub-agent's search is only a step of its task, no finished research
+    let kept = if research && !helper { ctx.keep_research(&query, &text, true) } else { "" };
+    Ok(spoken(&text, 1200) + &sources + kept)
 }
 
 fn news_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -192,6 +193,24 @@ pub(crate) mod tests {
         assert_eq!(shown(&bed), [("Search: capital of France".into(), said)]);
         let said = bed.call("web_search", json!({"query": "capital of France", "pages": true}));
         assert!(said.ends_with("France.\nPages it came from:\n- Paris: https://a.test/Paris"), "{said}");
+    }
+
+    #[test]
+    fn research_is_kept_in_the_notes_and_nothing_else_is() {
+        let (bed, _) = bed();
+        let notes = bed.core.paths.user_home().join("Documents/Vault");
+        std::fs::create_dir_all(&notes).unwrap();
+        bed.core.config.set("notes_folder", notes.to_string_lossy().into()).unwrap();
+        let research = |mode: &str| bed.call("web_search", json!({"query": "fusion", "mode": mode}));
+        assert_eq!(research("research"), "Paris is the capital of France.", "no research area yet");
+        let folder = bed.core.guard.create_area(alfred_core::guard::Area::Research).unwrap();
+        bed.core.config.set("notes_research", folder.to_string_lossy().into()).unwrap();
+        research("search");
+        bed.call("web_search", json!({"query": "fusion", "mode": "research", "pages": true}));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(research("research").ends_with("It is saved in your research folder."));
+        assert!(folder.join("2026-03-10 fusion.md").is_file());
+        assert_eq!(bed.core.store.undo(), "Moved the saved research to the Trash.");
     }
 
     #[test]

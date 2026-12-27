@@ -1,6 +1,6 @@
 //! Fakes for every seam. Nothing here touches the network, a process, a device or real time.
 //! Files are real, inside a temp directory that goes away with the bed.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -209,6 +209,8 @@ pub struct FakePlatform {
     pub ax: Mutex<Option<Arc<dyn AxDriver>>>,
     /// What permissions() answers.
     pub grants: Mutex<Vec<(Perm, Grant)>>,
+    /// What reduce_motion() answers.
+    pub still: Mutex<bool>,
     /// The one of the core: no key and no click goes out while it is up.
     pub ask_box: crate::AskBox,
     front_fns: Arc<Mutex<Vec<FrontFn>>>,
@@ -228,6 +230,7 @@ impl Default for FakePlatform {
             page: Mutex::default(),
             ax: Mutex::default(),
             grants: Mutex::default(),
+            still: Mutex::default(),
             ask_box: Default::default(),
             front_fns: Arc::default(),
         }
@@ -378,6 +381,9 @@ impl Platform for FakePlatform {
     }
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         self.grants.lock().clone()
+    }
+    fn reduce_motion(&self) -> bool {
+        *self.still.lock()
     }
     fn ask_permission(&self, p: Perm) -> Res<()> {
         self.did(format!("ask_permission {p:?}"))
@@ -640,6 +646,15 @@ impl TestBed {
             call_tool: None,
             private: false,
         }
+    }
+    /// A notes folder with a research area that the user chose.
+    pub fn research_area(&self) -> PathBuf {
+        let folder = self.core.paths.user_home().join("Documents/Vault/research");
+        std::fs::create_dir_all(&folder).unwrap();
+        let set = |key, path: &Path| self.core.config.set(key, path.to_string_lossy().into()).unwrap();
+        set("notes_folder", folder.parent().unwrap());
+        set("notes_research", &folder);
+        folder
     }
     /// The whole result of one tool call.
     pub fn run(&self, tool: &str, args: Value) -> ToolResult {

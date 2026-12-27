@@ -1,3 +1,6 @@
+#[path = "settings/extras_tests.rs"]
+mod extras;
+
 use std::collections::VecDeque;
 
 use super::*;
@@ -20,6 +23,12 @@ impl AudioDevices for Devices {
 
 /// The sheet alone; `folders` are the answers of the folder dialog.
 fn sheet_on(bed: TestBed, core: &Arc<Core>, folders: Vec<Option<PathBuf>>) -> Stage {
+    if bed.proc.ran.lock().is_empty() {
+        bed.proc.on(
+            &["claude", "mcp", "list"],
+            "a: x - ✔ Connected\nb: KEY - ! Needs authentication\nc: x - ✘ Failed",
+        );
+    }
     let folders = Mutex::new(VecDeque::from(folders));
     let pick: PickFolder = Box::new(move |_, _, _, done| {
         let next = folders.lock().pop_front().unwrap();
@@ -691,7 +700,7 @@ fn a_right_command_shortcut_says_when_the_permission_is_missing() {
 /// A setting that is only in the file is so on purpose.
 #[test]
 fn every_setting_is_on_a_page() {
-    const FILE_ONLY: [&str; 9] = [
+    const FILE_ONLY: [&str; 13] = [
         "clipboard_monitor_enabled",
         "turn_tuning",
         "media_resolution",
@@ -700,7 +709,11 @@ fn every_setting_is_on_a_page() {
         "suppress_other_media",
         "video_play_destination",
         "city",
-        "notes_folder", // two buttons on the Data page
+        "notes_folder", // two buttons on the Data page, and two for each area
+        "notes_raw",
+        "notes_context",
+        "notes_research",
+        "notes_projects",
     ];
     let mut all: Vec<&str> = [&TOGGLES[..], &TEXTS[..], &FILE_ONLY[..]].concat();
     all.extend(["voice_name", "input_device", "output_device", "language", "pointer_orb"]);

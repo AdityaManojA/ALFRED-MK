@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 use alfred_core::platform::*;
 use alfred_core::proc::{Cmd, Proc};
 use alfred_core::{AlfredError, Core, Res, bail};
+use parking_lot::Mutex;
 
 use native::Native;
 
@@ -31,12 +32,17 @@ struct MacPlatform {
     paste: input::Paste,
     /// A picture of the screen was not blank once, so the later tests need none.
     seen: AtomicBool,
+    /// Held while such a picture is taken.
+    looking: Mutex<()>,
+    /// The apps that the page of System Settings was opened for.
+    on_page: Mutex<Vec<&'static str>>,
 }
 
 impl MacPlatform {
     fn new(core: Arc<Core>, page: Arc<dyn PageDriver>, ax: Arc<dyn AxDriver>, os: Arc<dyn Native>) -> Self {
         let paste = input::Paste::new(core.timers.clone());
-        Self { core, page, ax, os, paste, seen: AtomicBool::new(false) }
+        let (looking, on_page) = Default::default();
+        Self { core, page, ax, os, paste, seen: AtomicBool::new(false), looking, on_page }
     }
     fn proc(&self) -> &(dyn Proc + 'static) {
         &*self.core.proc
@@ -197,6 +203,12 @@ impl Platform for MacPlatform {
     }
     fn permissions(&self) -> Vec<(Perm, Grant)> {
         Perm::ALL.map(|p| (p, self.grant(p))).into()
+    }
+    fn permission(&self, which: Perm) -> Grant {
+        self.grant_on_page(which)
+    }
+    fn reduce_motion(&self) -> bool {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
     }
     fn ask_permission(&self, which: Perm) -> Res<()> {
         MacPlatform::ask_permission(self, which)

@@ -2,12 +2,13 @@
 //! paid API: the key variables are removed from the child's environment. Headless, anything
 //! outside --allowedTools is refused by Claude Code itself.
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use alfred_core::claude::{cmd, exe, workdir};
 use alfred_core::proc::{Cmd, ProcResult};
 use alfred_core::store::{atomic_write_json, read_json};
 use alfred_core::tool::{Scheduling, boolean, plain, string};
-use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, bail, json, user};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, bail, json};
 
 pub(crate) const TIMEOUT_S: u32 = 300;
 const READ_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
@@ -41,11 +42,6 @@ const KNOWN_SERVERS: [(&str, &str); 7] = [
     ("claude_ai_Levern", LEVERN),
 ];
 
-/// Every child gets this: no API key, so the subscription is used.
-fn cmd(argv: Vec<String>, timeout_s: f64) -> Cmd {
-    Cmd::new(argv).timeout(timeout_s).env_remove("ANTHROPIC_API_KEY").env_remove("ANTHROPIC_AUTH_TOKEN")
-}
-
 /// Ends the child when the user stops the job.
 fn run(ctx: &ToolCtx, cmd: &Cmd) -> Res<ProcResult> {
     let done = ctx.core.proc.run_until(cmd, &ctx.cancel);
@@ -53,22 +49,6 @@ fn run(ctx: &ToolCtx, cmd: &Cmd) -> Res<ProcResult> {
         bail!("Stopped.");
     }
     Ok(done)
-}
-
-/// The CLI. An app started at sign-in gets a bare PATH, so the install places are tried
-/// (which() already covers Homebrew and /usr/local).
-fn exe(ctx: &ToolCtx) -> Res<String> {
-    if let Some(found) = ctx.core.proc.which("claude") {
-        return Ok(found);
-    }
-    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
-    let home = ctx.core.paths.user_home();
-    [".local/bin", ".claude/local"]
-        .iter()
-        .map(|d| home.join(d).join(&name))
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
-        .ok_or_else(|| user!("Claude Code is not installed on this PC."))
 }
 
 fn strings_of(v: &Value) -> Vec<String> {
@@ -130,7 +110,7 @@ pub(crate) fn run_claude(
     tools: Option<&[&str]>,
     resume: &str,
 ) -> Res<(String, String)> {
-    let exe = exe(ctx)?;
+    let exe = exe(&ctx.core)?;
     let tools = match tools {
         Some(t) => t.iter().map(|t| (*t).to_owned()).collect(),
         None => allowed(ctx, &exe)?,
@@ -176,16 +156,6 @@ pub(crate) fn run_claude(
     Ok((result, plain(&reply["session_id"])))
 }
 
-fn workdir(ctx: &ToolCtx) -> PathBuf {
-    let home = ctx.core.paths.user_home();
-    let own = ctx.core.config.str("claude_workdir");
-    match own.strip_prefix('~') {
-        _ if own.is_empty() => home.to_owned(),
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => own.into(),
-    }
-}
-
 fn ask_claude(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let state = ctx.core.paths.data_file("claude_session.json");
     let resume = if args.bool("new_conversation", false) {
@@ -193,7 +163,7 @@ fn ask_claude(args: &Args, ctx: &ToolCtx) -> Res<String> {
     } else {
         plain(&read_json(&state, json!({}), false)?["session_id"])
     };
-    let (text, session) = run_claude(ctx, &args.str("request"), &workdir(ctx), None, &resume)?;
+    let (text, session) = run_claude(ctx, &args.str("request"), &workdir(&ctx.core), None, &resume)?;
     if !session.is_empty() {
         atomic_write_json(&state, &json!({"session_id": session}), 2)?;
     }
