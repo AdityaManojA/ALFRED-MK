@@ -72,27 +72,27 @@ const MOLECULES: [(&str, &str, &str); 40] = [
     ("dopamine", "C8H11NO2", "NCCC1=CC(O)=C(O)C=C1"),
 ];
 
-/// The atoms and bonds, or the points and edges, that `args` ask for.
-pub(crate) fn body(action: &str, args: &Args) -> Res<Body> {
+/// The atoms and bonds, or the points and edges, that `args` ask for; and the name of a molecule that came
+/// from the table.
+pub(crate) fn body(action: &str, args: &Args) -> Res<(Body, Vec<String>)> {
     let (points, links) = (args.list("points"), args.list("links"));
     let asked = plain_line(&args.str("shape"), 60);
     let asked = if asked.is_empty() { plain_line(&args.str("title"), 60) } else { asked };
     if action == "molecule" {
         return molecule(&asked, &points, &links);
     }
-    let name = asked.to_lowercase();
     let (points, lines) = if !points.is_empty() {
         if points.len() > MAX_POINTS {
             bail!("{} points are too many; use at most {MAX_POINTS}.", points.len());
         }
         let points = points.iter().map(|p| place(p)).collect::<Res<Vec<_>>>()?;
-        let lines = read_links(&links, points.len(), MAX_LINES)?;
+        let lines = read_links(&links, points.len(), false)?;
         if lines.is_empty() {
             bail!("Tell me in links which points are joined, like '0-1'.");
         }
         (points, lines)
-    } else if let Some((points, lines)) = SHAPES.iter().find(|s| name.contains(*s)).and_then(|s| shape(s)) {
-        (points, lines)
+    } else if let Some(built_in) = shape(&bare(&asked).to_lowercase()) {
+        built_in
     } else {
         bail!(
             "I have no built-in shape '{asked}'. Use one of {}, or send points like '0, 0, 1' and links like \
@@ -104,13 +104,20 @@ pub(crate) fn body(action: &str, args: &Args) -> Res<Body> {
     if points.iter().all(|p| p == &points[0]) {
         bail!("All the points are in one place.");
     }
-    Ok(Body::Model { points, names: vec![], lines })
+    Ok((Body::Model { points, names: vec![], lines }, vec![]))
 }
-fn molecule(asked: &str, atoms: &[String], links: &[String]) -> Res<Body> {
-    let bare = asked.to_lowercase().replace("molecule", "");
-    let bare = bare.trim().trim_start_matches("a ").trim();
-    let by_name = MOLECULES.iter().find(|m| m.0.split('|').any(|n| n == bare));
-    let (names, lines) = if let Some(m) = by_name.or_else(|| by_formula(asked).filter(|_| atoms.is_empty())) {
+/// The name without the words that do not change what it is.
+fn bare(asked: &str) -> String {
+    let extra = ["a", "an", "the", "molecule", "model", "3d", "wireframe", "regular"];
+    let words = asked.split_whitespace().filter(|w| !extra.contains(&w.to_lowercase().as_str()));
+    words.collect::<Vec<_>>().join(" ")
+}
+fn molecule(asked: &str, atoms: &[String], links: &[String]) -> Res<(Body, Vec<String>)> {
+    let bare = bare(asked);
+    let by_name = || MOLECULES.iter().find(|m| m.0.split('|').any(|n| n.eq_ignore_ascii_case(&bare)));
+    // What was sent counts, whatever it is called.
+    let known = if atoms.is_empty() { by_name().or_else(|| by_formula(&bare)) } else { None };
+    let (names, lines) = if let Some(m) = known {
         structure(m.2)
     } else if atoms.is_empty() {
         bail!(
@@ -127,40 +134,43 @@ fn molecule(asked: &str, atoms: &[String], links: &[String]) -> Res<Body> {
             None => bail!("'{}' is no element. Write one symbol for each atom, like 'C'.", plain_line(a, 20)),
         };
         let names = atoms.iter().map(known).collect::<Res<Vec<_>>>()?;
-        let lines = read_links(links, names.len(), MAX_LINES)?;
+        let lines = read_links(links, names.len(), true)?;
         let alone = |i: &usize| names.len() > 1 && !lines.iter().any(|l| l.0 == *i || l.1 == *i);
         if let Some(i) = (0..names.len()).find(alone) {
             bail!("Atom {i} ({}) has no bond in links. The first atom is 0.", names[i]);
         }
         (names, lines)
     };
-    Ok(Body::Model { points: fitted(arrange(&names, &lines)), names, lines })
+    let called = known.and_then(|m| m.0.split('|').next()).map(str::to_owned);
+    Ok((Body::Model { points: fitted(arrange(&names, &lines)), names, lines }, called.into_iter().collect()))
 }
 
 /// "1, 2, 3", "1 2 3" and "[1,2,3]".
 fn place(text: &str) -> Res<Point> {
-    let parts = text.split(|c: char| !(c.is_ascii_digit() || ".+-eE".contains(c))).filter(|p| !p.is_empty());
-    let all: Vec<f32> = parts.filter_map(|p| p.parse().ok()).filter(|v: &f32| v.abs() < 1e6).collect();
+    let text = text.replace('\u{2212}', "-");
+    let parts = text.split(|c: char| c.is_whitespace() || ",;[]()".contains(c)).filter(|p| !p.is_empty());
+    let all: Vec<f32> = parts.map(|p| p.parse().unwrap_or(f32::NAN)).collect();
     match all[..] {
-        [x, y, z] => Ok([x, y, z]),
-        _ => bail!("'{}' is no point. Write three numbers, like '0, 0, 1'.", plain_line(text, 40)),
+        [x, y, z] if all.iter().all(|v| v.abs() < 1e6) => Ok([x, y, z]),
+        _ => bail!("'{}' is no point. Write three numbers, like '0, 0, 1'.", plain_line(&text, 40)),
     }
 }
-/// "0-1", and "0-1=2" for a double bond.
-fn read_links(links: &[String], points: usize, most: usize) -> Res<Vec<Line>> {
-    if links.len() > most {
-        bail!("{} links are too many; use at most {most}.", links.len());
+/// "0-1", and between atoms "0-1=2" for a double bond.
+fn read_links(links: &[String], points: usize, bonds: bool) -> Res<Vec<Line>> {
+    if links.len() > MAX_LINES {
+        bail!("{} links are too many; use at most {MAX_LINES}.", links.len());
     }
     let mut lines: Vec<Line> = vec![];
     for link in links {
         let shown = plain_line(link, 40);
-        let parts = link.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty());
-        let numbers: Vec<usize> = parts.filter_map(|p| p.parse().ok()).collect();
-        let (a, b, order) = match numbers[..] {
-            [a, b] => (a, b, 1),
-            [a, b, order @ 1..=3] => (a, b, order as u8),
-            [_, _, _] => bail!("'{shown}': a bond is single, double or triple: 1, 2 or 3."),
-            _ => bail!("'{shown}' is no link. Write two numbers, like '0-1'."),
+        let (ends, order) = link.split_once('=').filter(|_| bonds).unwrap_or((link, "1"));
+        let parts = ends.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty());
+        let numbers: Vec<usize> = parts.map(|p| p.parse().unwrap_or(usize::MAX)).collect();
+        let [a, b] = numbers[..] else {
+            bail!("'{shown}' is no link. Write two numbers, like '0-1'.");
+        };
+        let Some(order) = order.trim().parse().ok().filter(|n| (1..=3).contains(n)) else {
+            bail!("'{shown}': a bond is single, double or triple: 1, 2 or 3.");
         };
         if a.max(b) >= points {
             bail!("'{shown}' names a point that is not there: they count from 0 to {}.", points.max(1) - 1);
@@ -192,7 +202,7 @@ fn shape(name: &str) -> Option<(Vec<Point>, Vec<Line>)> {
     let arc = |i: usize, n: usize| (std::f32::consts::TAU * i as f32 / n as f32).sin_cos();
     let golden = (1.0 + 5f32.sqrt()) / 2.0;
     Some(match name {
-        "pyramid" => turned(&[(1.0, 0.0), (0.0, 1.2)], 4, false),
+        "pyramid" | "square pyramid" => turned(&[(1.0, 0.0), (0.0, 1.2)], 4, false),
         "cone" => turned(&[(1.0, 0.0), (0.0, 2.0)], 24, false),
         "cylinder" => turned(&[(1.0, 0.0), (1.0, 2.0)], 24, false),
         "sphere" => {
@@ -287,8 +297,11 @@ fn count(formula: &str) -> Option<Vec<(&'static str, usize)>> {
 }
 fn by_formula(asked: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
     let counts = count(asked);
-    let same = |m: &&(&str, &str, &str)| counts.is_some() && count(m.1) == counts;
-    MOLECULES.iter().find(same).or_else(|| MOLECULES.iter().find(|m| m.1.eq_ignore_ascii_case(asked.trim())))
+    // "nacl" is no formula as it stands; "Co" is one, of cobalt.
+    MOLECULES.iter().find(|m| match &counts {
+        Some(_) => count(m.1) == counts,
+        None => m.1.eq_ignore_ascii_case(asked),
+    })
 }
 /// Reads the structures of the table, and only those: a test goes through all of them.
 fn structure(smiles: &str) -> (Vec<String>, Vec<Line>) {
@@ -529,7 +542,7 @@ mod tests {
 
     fn model(action: &str, args: alfred_core::Value) -> Result<(Vec<Point>, Vec<String>, Vec<Line>), String> {
         match body(action, &Args(args.as_object().unwrap().clone())) {
-            Ok(Body::Model { points, names, lines }) => Ok((points, names, lines)),
+            Ok((Body::Model { points, names, lines }, _)) => Ok((points, names, lines)),
             Ok(_) => panic!(),
             Err(e) => Err(e.say),
         }
@@ -586,6 +599,9 @@ mod tests {
         for (asked, atoms) in [
             ("Water", 3),
             ("a water molecule", 3),
+            ("an ethanol molecule", 9),
+            ("The Caffeine molecule", 24),
+            ("a CO2 molecule", 3),
             ("H₂O", 3),
             ("h2o", 3),
             ("C2H6O", 9),
@@ -598,7 +614,7 @@ mod tests {
             assert_eq!(found.1.len(), atoms, "{asked}");
         }
         assert_eq!(model("molecule", json!({"title": "Benzene"})).unwrap().1.len(), 12);
-        for unknown in ["unobtainium", "Xq2", "", "C99999999999999999999999"] {
+        for unknown in ["unobtainium", "Xq2", "", "Co", "heavy water", "C99999999999999999999999"] {
             assert!(model("molecule", json!({"shape": unknown})).unwrap_err().contains("no built-in"));
         }
     }
@@ -616,6 +632,8 @@ mod tests {
         let links = ["0-1", "1-2", "0-3", "0-4", "0-5", "2-6", "2-7", "2-8"];
         let sent = model("molecule", json!({"shape": "C2H6O", "points": ether, "links": links})).unwrap();
         assert_eq!(sent.1[1], "O");
+        let sent = model("molecule", json!({"shape": "sugar", "points": ["C", "O"], "links": ["0-1"]}));
+        assert_eq!(sent.unwrap().1, ["C", "O"]);
         // Six around one, and one alone.
         let six = ["0-1", "0-2", "0-3", "0-4", "0-5", "0-6"];
         let (p, ..) = send(&["S", "F", "F", "F", "F", "F", "F"], &six).unwrap();
@@ -628,6 +646,9 @@ mod tests {
             (vec!["C", "H"], vec!["0-2"], "from 0 to 1"),
             (vec!["C", "H"], vec!["1-1"], "with itself"),
             (vec!["C", "H"], vec!["one"], "no link"),
+            (vec!["C", "H", "H"], vec!["0-1-2"], "no link"),
+            (vec!["C", "H"], vec!["0-1="], "single, double or triple"),
+            (vec!["C", "H"], vec!["0-1-99999999999999999999999"], "no link"),
             (vec!["C", "H", "H"], vec!["0-1"], "Atom 2 (H) has no bond"),
             (vec!["C"; 61], vec![], "at most 60"),
         ] {
@@ -641,6 +662,8 @@ mod tests {
         for (name, points, lines) in [
             ("cube", 8, 12),
             ("pyramid", 5, 8),
+            ("a square pyramid", 5, 8),
+            ("Regular 3D wireframe cube", 8, 12),
             ("sphere", 114, 240),
             ("cylinder", 48, 72),
             ("cone", 25, 48),
@@ -667,7 +690,13 @@ mod tests {
         let (points, _, lines) =
             send(json!(["0, 0, 0", "10 0 0", [5, 8.5, -1e0]]), &["0-1", "1, 2"]).unwrap();
         assert!(points.iter().all(|p| length(*p) <= 1.001) && lines == [(0, 1, 1), (1, 2, 1)]);
+        let (points, ..) = send(json!(["\u{2212}1, 0, 0", "(1, 0, 0)"]), &["0-1"]).unwrap();
+        assert_eq!(points, [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
         for (points, links, why) in [
+            (json!(["- 1, 0, 0"]), vec!["0-1"], "three numbers"),
+            (json!(["1/2, 0"]), vec!["0-1"], "three numbers"),
+            (json!(["0 0 0", "1 0 0", "1 1 0"]), vec!["0-1-2"], "no link"),
+            (json!(["0 0 0", "1 0 0"]), vec!["0-1=2"], "no link"),
             (json!(["0 0"]), vec!["0-1"], "three numbers"),
             (json!(["0 0 inf"]), vec!["0-1"], "three numbers"),
             (json!(["0 0 1e30"]), vec!["0-1"], "three numbers"),
@@ -680,6 +709,18 @@ mod tests {
             let said = send(points, &links).unwrap_err();
             assert!(said.contains(why), "{said}");
         }
-        assert!(model("model", json!({"shape": "teapot"})).unwrap_err().contains("no built-in shape"));
+        // Another solid is not the one its name contains.
+        for unknown in [
+            "teapot",
+            "hemisphere",
+            "cuboctahedron",
+            "truncated icosahedron",
+            "triangular pyramid",
+            "tesseract hypercube",
+            "rhombic dodecahedron",
+            "",
+        ] {
+            assert!(model("model", json!({"shape": unknown})).unwrap_err().contains("no built-in shape"));
+        }
     }
 }

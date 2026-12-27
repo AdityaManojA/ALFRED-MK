@@ -780,8 +780,9 @@ fn a_molecule_or_a_shape_is_put_on_a_card() {
     let (bed, ..) = bed("Notes");
     let said = show(&bed, json!({"action": "molecule", "shape": "water"}));
     assert!(said.contains("on the screen") && said.contains("sketch"), "{said}");
+    assert!(said.contains("This is water;"), "{said}");
     let said = show(&bed, json!({"action": "model", "title": "A die", "shape": "cube"}));
-    assert!(said.contains("dragging") && !said.contains("sketch"), "{said}");
+    assert!(said.contains("dragging") && !said.contains("sketch") && !said.contains("This is"), "{said}");
     let shown = cards(&bed).into_iter().map(|(_, mark)| match mark {
         Mark::Board { title, body: Body::Model { points, names, lines }, .. } => {
             (title, points.len(), names.concat(), lines.len())
@@ -790,6 +791,8 @@ fn a_molecule_or_a_shape_is_put_on_a_card() {
     });
     let want = [("water".to_owned(), 3, "OHH".to_owned(), 2), ("A die".to_owned(), 8, String::new(), 12)];
     assert_eq!(shown.collect::<Vec<_>>(), want);
+    let said = show(&bed, json!({"action": "molecule", "title": "Fructose", "shape": "C6H12O6"}));
+    assert!(said.contains("This is glucose;"), "{said}");
     bed.events.lock().clear();
     let said = show(&bed, json!({"action": "molecule", "shape": "kryptonite"}));
     assert!(said.contains("no built-in molecule") && cards(&bed).is_empty(), "{said}");
