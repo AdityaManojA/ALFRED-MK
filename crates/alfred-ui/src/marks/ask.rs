@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use alfred_core::bus::{Event, EventKind, State, Subscription};
+use alfred_core::bus::{Event, EventKind, Role, State, Subscription};
 use alfred_core::keys::Shortcut;
 use alfred_core::marks::{Area, drawn};
 use alfred_core::services::Capture;
@@ -20,12 +20,14 @@ use objc2_app_kit::{
     NSGraphicsContext, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_core_graphics::{CGContext, CGLineCap, CGLineJoin};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use super::draw::{Prim, inside};
 use super::mac::{Glazing, bare_app, draw, glazing, parts, pointer, pump, unavailable, unflip};
 
 const HINT: &str = "Draw around something, then ask. Esc closes.";
+const ALOUD: &str = "Type, or just ask aloud";
+const MUTED: &str = "Type your question (microphone is muted)";
 const BOX: egui::Vec2 = vec2(360.0, 36.0);
 const ESCAPE: u16 = 53;
 
@@ -47,6 +49,8 @@ impl Host {
             EventKind::ShortcutPressed,
             EventKind::ScreenCrop,
             EventKind::StateChanged,
+            EventKind::Transcript,
+            EventKind::MicMuted,
             EventKind::ShuttingDown,
         ];
         let hand_off = move |e: &Event| {
@@ -57,12 +61,12 @@ impl Host {
             core: core.clone(),
             events,
             quiet,
-            stage: Stage::Off,
+            flow: Flow::default(),
             papers: vec![],
             line: vec![],
             marked: Rect::NOTHING,
             entry: None,
-            mic: false,
+            muted: false,
         }));
         Some(Self { _sub: core.bus.subscribe(&kinds, Arc::new(hand_off)) })
     }
@@ -82,14 +86,83 @@ fn with<R>(f: impl FnOnce(&mut Ask, MainThreadMarker) -> R) -> Option<R> {
     ASK.with(|a| a.try_borrow_mut().ok()?.as_mut().map(|a| f(a, mtm)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Stage {
+    #[default]
     Off,
     Draw,
     /// For the picture. The box comes after it, so it is never in it; the line is, on purpose.
     Wait,
     /// For the question.
     Ask,
+}
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    Draw,
+    /// The box beside the pointer, alone.
+    TypeBox,
+    /// The box beside the drawing.
+    AskBox,
+    /// The picture came too late.
+    Forget,
+    Close,
+}
+/// What each event means for screen mode. No AppKit here.
+#[derive(Default)]
+struct Flow {
+    stage: Stage,
+    /// There is something in the box.
+    typed: bool,
+    /// The user was heard since the box opened.
+    heard: bool,
+    /// He thinks or speaks.
+    answering: bool,
+}
+impl Flow {
+    fn to(stage: Stage) -> Self {
+        Self { stage, ..Default::default() }
+    }
+    /// `boxed`: a box is up.
+    fn on(&mut self, event: &Event, boxed: bool) -> Step {
+        match (event, self.stage) {
+            (Event::ShortcutPressed { which: Shortcut::Screen }, Stage::Off) => Step::Draw,
+            (Event::ShortcutPressed { which: Shortcut::Screen }, _) => Step::Close,
+            (Event::ShortcutPressed { which: Shortcut::Type }, Stage::Off) if boxed => Step::Close,
+            (Event::ShortcutPressed { which: Shortcut::Type }, Stage::Off) => Step::TypeBox,
+            (Event::ScreenCrop { crop: Some(_) }, Stage::Wait) => {
+                *self = Self::to(Stage::Ask);
+                Step::AskBox
+            }
+            // It came after the user had closed it or begun again.
+            (Event::ScreenCrop { crop: Some(_) }, Stage::Off | Stage::Draw) => Step::Forget,
+            (Event::ScreenCrop { crop: None }, Stage::Wait) => Step::Close,
+            (Event::StateChanged { state }, _) => {
+                self.answering = matches!(state, State::Thinking | State::Speaking);
+                self.answered()
+            }
+            (Event::Transcript { role: Role::User, .. }, Stage::Ask) => {
+                self.heard = true;
+                self.answered()
+            }
+            (Event::ShuttingDown, _) => Step::Close,
+            _ => Step::Nothing,
+        }
+    }
+    /// Only a spoken question ends it: he also answers a noise, and nobody loses half a typed one.
+    fn answered(&self) -> Step {
+        let done = self.stage == Stage::Ask && self.heard && self.answering && !self.typed;
+        if done { Step::Close } else { Step::Nothing }
+    }
+    /// True when that is new.
+    fn typing(&mut self, typed: bool) -> bool {
+        if self.stage != Stage::Ask || self.typed == typed {
+            return false;
+        }
+        self.typed = typed;
+        self.heard = false; // that was not the question
+        true
+    }
 }
 struct Entry {
     panel: Retained<Glazing>,
@@ -101,60 +174,57 @@ struct Ask {
     core: Arc<Core>,
     events: Receiver<Event>,
     quiet: bool,
-    stage: Stage,
+    flow: Flow,
     /// One over each display.
     papers: Vec<(Rect, Retained<Glazing>, Retained<Paper>)>,
     line: Vec<Pos2>,
     marked: Rect,
     entry: Option<Entry>,
-    /// Screen mode holds the microphone open.
-    mic: bool,
+    /// The microphone is.
+    muted: bool,
 }
 impl Ask {
     fn tick(&mut self, mtm: MainThreadMarker) {
+        self.typing();
         while let Ok(event) = self.events.try_recv() {
-            match event {
-                Event::ShortcutPressed { which: Shortcut::Screen } if self.stage == Stage::Off => {
+            if let Event::MicMuted { muted } = event {
+                self.muted = muted;
+                if let Some(entry) = self.entry.as_ref().filter(|_| self.flow.stage == Stage::Ask) {
+                    entry.field.setPlaceholderString(Some(&NSString::from_str(self.hint())));
+                }
+            }
+            match self.flow.on(&event, self.entry.is_some()) {
+                Step::Nothing => {}
+                Step::Draw => {
                     self.close(); // a box alone
                     self.open(mtm);
                 }
-                Event::ShortcutPressed { which: Shortcut::Type }
-                    if self.stage == Stage::Off && self.entry.is_none() =>
-                {
+                Step::TypeBox => {
                     let at = pointer(&crate::mac::screens());
                     let name = self.core.config.assistant_name();
                     self.show_box(Rect::from_min_size(at, egui::Vec2::ZERO), &format!("Ask {name}"), mtm);
                 }
-                Event::ShortcutPressed { which: Shortcut::Screen } => self.close(),
-                Event::ShortcutPressed { which: Shortcut::Type } if self.stage == Stage::Off => self.close(),
-                Event::ScreenCrop { crop: Some(_) } => match self.stage {
-                    Stage::Wait => {
-                        self.stage = Stage::Ask;
-                        self.mic = true;
-                        self.core.bus.publish(Event::PttHeld { down: true }); // wakes him as well
-                        self.show_box(self.marked, "Type, or just ask aloud", mtm);
-                    }
-                    Stage::Ask => {}
-                    // It came after the user had closed it or begun again.
-                    Stage::Off | Stage::Draw => self.forget(),
-                },
-                Event::ScreenCrop { crop: None } if self.stage == Stage::Wait => self.close(),
-                // The question was heard.
-                Event::StateChanged { state: State::Thinking | State::Speaking }
-                    if self.stage == Stage::Ask =>
-                {
-                    self.close()
-                }
-                Event::ShuttingDown => self.close(),
-                _ => {}
+                Step::AskBox => self.show_box(self.marked, self.hint(), mtm),
+                Step::Forget => self.forget(),
+                Step::Close => self.close(),
             }
+        }
+    }
+    fn hint(&self) -> &'static str {
+        if self.muted { MUTED } else { ALOUD }
+    }
+    /// The session has to know: what it hears while the user types is not the question.
+    fn typing(&mut self) {
+        let typed = self.entry.as_ref().is_some_and(|e| e.field.stringValue().length() > 0);
+        if self.flow.typing(typed) {
+            self.core.bus.publish(Event::ScreenTyping { on: typed });
         }
     }
     fn forget(&self) {
         self.core.bus.publish(Event::ScreenCrop { crop: None });
     }
     fn open(&mut self, mtm: MainThreadMarker) {
-        self.stage = Stage::Draw;
+        self.flow = Flow::to(Stage::Draw);
         let screens = crate::mac::screens();
         let at = pointer(&screens);
         for screen in screens {
@@ -190,25 +260,25 @@ impl Ask {
     }
 
     fn begin(&mut self, at: Pos2) {
-        if self.stage == Stage::Off {
+        if self.flow.stage == Stage::Off {
             return;
         }
         self.close_box();
-        if self.stage != Stage::Draw {
+        if self.flow.stage != Stage::Draw {
             self.forget();
         }
-        self.stage = Stage::Draw;
+        self.flow = Flow::to(Stage::Draw);
         self.line = vec![at];
         self.redraw();
     }
     fn extend(&mut self, at: Pos2) {
-        if self.stage == Stage::Draw && !self.line.is_empty() {
+        if self.flow.stage == Stage::Draw && !self.line.is_empty() {
             self.line.push(at);
             self.redraw();
         }
     }
     fn end(&mut self, screen: Rect) {
-        if self.stage != Stage::Draw {
+        if self.flow.stage != Stage::Draw {
             return;
         }
         let line: Vec<(f32, f32)> = self.line.iter().map(|p| (p.x, p.y)).collect();
@@ -217,7 +287,7 @@ impl Ask {
             self.line.clear();
             return self.redraw();
         };
-        self.stage = Stage::Wait;
+        self.flow = Flow::to(Stage::Wait);
         self.marked = Rect::from_min_size(pos2(at.x, at.y), vec2(at.w, at.h));
         self.core.bus.publish(Event::ScreenMarked { at });
     }
@@ -226,7 +296,7 @@ impl Ask {
         if text.is_empty() {
             return;
         }
-        let source = if self.stage == Stage::Ask { "screen" } else { "ui" };
+        let source = if self.flow.stage == Stage::Ask { "screen" } else { "ui" };
         self.core.bus.publish(Event::UserText { text, source: source.into() });
         self.close();
     }
@@ -272,9 +342,6 @@ impl Ask {
             unsafe { entry.field.setDelegate(None) };
             entry.panel.close();
         }
-        if std::mem::take(&mut self.mic) {
-            self.core.bus.publish(Event::PttHeld { down: false });
-        }
     }
     fn close(&mut self) {
         self.close_box();
@@ -282,7 +349,7 @@ impl Ask {
             panel.close();
         }
         self.line.clear();
-        if std::mem::replace(&mut self.stage, Stage::Off) != Stage::Off {
+        if std::mem::take(&mut self.flow).stage != Stage::Off {
             self.forget();
         }
     }
@@ -405,6 +472,12 @@ define_class!(
             }
             escape || enter
         }
+        #[unsafe(method(controlTextDidChange:))]
+        fn changed(&self, _note: &NSNotification) {
+            DispatchQueue::main().exec_async(|| {
+                with(|ask, _| ask.typing());
+            });
+        }
     }
     unsafe impl NSTextFieldDelegate for FieldKeys {}
 );
@@ -421,7 +494,8 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
     let app = bare_app(mtm);
     let _host = Host::start(core, true).ok_or_else(unavailable)?;
-    let (seen, _sub) = core.bus.channel(&[EventKind::ScreenCrop, EventKind::UserText, EventKind::PttHeld]);
+    let (seen, _sub) =
+        core.bus.channel(&[EventKind::ScreenCrop, EventKind::UserText, EventKind::ScreenTyping]);
     let line: Vec<Pos2> = line.iter().map(|p| pos2(p.0, p.1)).collect();
     let on = |s: &Rect| line.first().is_some_and(|p| s.contains(*p));
     let Some(screen) = crate::mac::screens().into_iter().find(on) else {
@@ -429,7 +503,7 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     };
     let mut said = String::new();
     let mut check = |name: &str, ok: bool| said += &format!("{} {name}\n", if ok { "PASS" } else { "FAIL" });
-    let stage = || with(|a, _| (a.stage, a.entry.is_some(), a.papers.len()));
+    let stage = || with(|a, _| (a.flow.stage, a.entry.is_some(), a.papers.len()));
 
     core.bus.publish(Event::ShortcutPressed { which: Shortcut::Screen });
     pump(&app, 0.4);
@@ -452,6 +526,12 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     let Some(crop) = crop else { bail!("There was no picture: a click is not a line, or see the log.") };
     pump(&app, 0.4);
     check("the box to type in is there", stage().is_some_and(|s| s.0 == Stage::Ask && s.1));
+    let half = |a: &mut Ask| a.entry.iter().for_each(|e| e.field.setStringValue(&NSString::from_str("What")));
+    with(|a, _| half(a));
+    core.bus.publish(Event::Transcript { role: Role::User, text: "hm".into(), is_final: false });
+    core.bus.publish(Event::StateChanged { state: State::Speaking });
+    pump(&app, 0.1);
+    check("a reply leaves half a question alone", stage().is_some_and(|s| s.0 == Stage::Ask && s.1));
     with(|a, _| a.submit("What is this?"));
     pump(&app, 0.1);
     let after: Vec<Event> = seen.try_iter().collect();
@@ -459,7 +539,7 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     let at = |e: &Event| after.iter().position(|x| x == e);
     let (asked, forgot) = (at(&asked), at(&Event::ScreenCrop { crop: None }));
     check("the question goes out before the picture is let go", asked.is_some() && asked < forgot);
-    check("the microphone is let go", after.contains(&Event::PttHeld { down: false }));
+    check("typing takes the microphone out", after.contains(&Event::ScreenTyping { on: true }));
     check("everything is gone at the end", stage() == Some((Stage::Off, false, 0)));
     Ok((crop, said))
 }
@@ -467,6 +547,46 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_mode_goes_from_the_shortcut_to_the_answer() {
+        let screen = Event::ShortcutPressed { which: Shortcut::Screen };
+        let kind = Event::ShortcutPressed { which: Shortcut::Type };
+        let picture = Event::ScreenCrop { crop: Some(Capture::default()) };
+        let none = Event::ScreenCrop { crop: None };
+        let state = |state| Event::StateChanged { state };
+        let said = |role| Event::Transcript { role, text: "hm".into(), is_final: false };
+        let at = Flow::to;
+        for (stage, boxed, event, step) in [
+            (Stage::Off, false, &screen, Step::Draw),
+            (Stage::Off, true, &screen, Step::Draw),
+            (Stage::Draw, false, &screen, Step::Close),
+            (Stage::Ask, true, &screen, Step::Close),
+            (Stage::Off, false, &kind, Step::TypeBox),
+            (Stage::Off, true, &kind, Step::Close),
+            (Stage::Ask, true, &kind, Step::Nothing),
+            (Stage::Off, false, &picture, Step::Forget), // closed meanwhile
+            (Stage::Draw, false, &picture, Step::Forget), // begun again
+            (Stage::Wait, false, &picture, Step::AskBox),
+            (Stage::Wait, false, &none, Step::Close),
+            (Stage::Ask, true, &none, Step::Nothing),
+            (Stage::Draw, false, &Event::ShuttingDown, Step::Close),
+        ] {
+            assert_eq!(at(stage).on(event, boxed), step, "{stage:?} {boxed} {event:?}");
+        }
+
+        let mut f = at(Stage::Wait);
+        f.on(&picture, false);
+        assert_eq!(f.on(&state(State::Speaking), true), Step::Nothing, "a timer, or a noise");
+        assert_eq!(f.on(&said(Role::Alfred), true), Step::Nothing);
+        assert!(f.typing(true) && !f.typing(true));
+        assert_eq!(f.on(&said(Role::User), true), Step::Nothing, "half a question is typed");
+        assert!(f.typing(false));
+        f.on(&state(State::Idle), true);
+        assert_eq!(f.on(&said(Role::User), true), Step::Nothing);
+        assert_eq!(f.on(&state(State::Thinking), true), Step::Close, "asked aloud");
+        assert_eq!(at(Stage::Draw).on(&state(State::Thinking), false), Step::Nothing);
+    }
 
     #[test]
     fn the_box_stays_on_the_screen_and_off_the_place() {

@@ -2,7 +2,7 @@
 //! come from an event tap, which macOS allows only with Accessibility. It exists once one is wanted.
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use alfred_core::keys::KEYS;
@@ -69,23 +69,26 @@ impl Keys {
     }
 }
 
-struct Port(CFRetained<CFMachPort>);
-// SAFETY: a Mach port is only switched on and off, which CoreGraphics allows from any thread.
-unsafe impl Send for Port {}
-// SAFETY: as above.
-unsafe impl Sync for Port {}
+/// A tap at work on a thread of its own. Dropping it ends both.
+struct Live {
+    port: CFRetained<CFMachPort>,
+    run_loop: CFRetained<CFRunLoop>,
+}
+// SAFETY: a Mach port may be switched and invalidated, and a run loop stopped, from any thread.
+unsafe impl Send for Live {}
+impl Drop for Live {
+    fn drop(&mut self) {
+        CGEvent::tap_enable(&self.port, false);
+        self.port.invalidate(); // before the stop: a loop that has not begun finds nothing to do
+        self.run_loop.stop();
+    }
+}
 
 struct Tap {
     keys: Mutex<Keys>,
     shared: Arc<Shared>,
-    port: OnceLock<Port>,
-}
-impl Tap {
-    fn enable(&self, on: bool) {
-        if let Some(port) = self.port.get() {
-            CGEvent::tap_enable(&port.0, on);
-        }
-    }
+    /// Only while a shortcut wants it: no key press comes here for nothing.
+    live: Mutex<Option<Live>>,
 }
 
 unsafe extern "C-unwind" fn on_key(
@@ -94,11 +97,12 @@ unsafe extern "C-unwind" fn on_key(
     event: NonNull<CGEvent>,
     tap: *mut c_void,
 ) -> *mut CGEvent {
-    // SAFETY: serve() passes its Tap, which it never frees; the event lives for this call.
+    // SAFETY: serve() passes its Tap and keeps it until no call can come; the event lives for this call.
     let (tap, e) = unsafe { (&*tap.cast::<Tap>(), event.as_ref()) };
     if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
-        let wanted = !tap.keys.lock().wanted.is_empty();
-        tap.enable(wanted);
+        if let Some(live) = &*tap.live.lock() {
+            CGEvent::tap_enable(&live.port, true);
+        }
         return event.as_ptr();
     }
     let code = CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u16;
@@ -114,11 +118,10 @@ unsafe extern "C-unwind" fn on_key(
     }
 }
 
-/// Runs for the life of the process, on its own thread: a busy window must never hold up the user's typing.
-fn serve(tap: Arc<Tap>, tell: mpsc::Sender<bool>) {
+/// Its own thread: a busy window must never hold up the user's typing. Returns when the Live is dropped.
+fn serve(tap: Arc<Tap>, tell: mpsc::Sender<Option<Live>>) {
     let mask = (1u64 << CGEventType::KeyDown.0) | (1u64 << CGEventType::KeyUp.0);
-    let info = Arc::into_raw(tap.clone()).cast_mut().cast::<c_void>(); // kept for ever
-    // SAFETY: the callback has the right shape and `info` stays valid.
+    // SAFETY: the callback has the right shape, and `tap` outlives the run loop that calls it.
     let port = unsafe {
         CGEvent::tap_create(
             CGEventTapLocation::SessionEventTap,
@@ -126,21 +129,20 @@ fn serve(tap: Arc<Tap>, tell: mpsc::Sender<bool>) {
             CGEventTapOptions::Default,
             mask,
             Some(on_key),
-            info,
+            Arc::as_ptr(&tap).cast_mut().cast::<c_void>(),
         )
     };
     let source = port.as_ref().and_then(|p| CFMachPort::new_run_loop_source(None, Some(p), 0));
     let (Some(port), Some(source), Some(run_loop)) = (port, source, CFRunLoop::current()) else {
-        // SAFETY: no tap was made, so nothing else holds this reference.
-        drop(unsafe { Arc::from_raw(info.cast::<Tap>()) });
-        let _ = tell.send(false);
+        let _ = tell.send(None);
         return;
     };
     // SAFETY: a constant of CoreFoundation.
     run_loop.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
-    let _ = tap.port.set(Port(port));
-    let _ = tell.send(true);
+    // When nobody waits any more, the Live comes back in the error and ends here.
+    let _ = tell.send(Some(Live { port: port.clone(), run_loop }));
     CFRunLoop::run();
+    port.invalidate(); // whatever ended the loop: no call may come after `tap` is gone
 }
 
 pub(crate) struct RightKeys {
@@ -149,28 +151,36 @@ pub(crate) struct RightKeys {
 }
 impl RightKeys {
     pub(crate) fn new(workers: Arc<dyn Workers>, shared: Arc<Shared>) -> Self {
-        Self { workers, tap: Arc::new(Tap { keys: Mutex::default(), shared, port: OnceLock::new() }) }
+        Self { workers, tap: Arc::new(Tap { keys: Mutex::default(), shared, live: Mutex::default() }) }
     }
-    pub(crate) fn register(&self, combo: Combo) -> Res<()> {
-        let code =
-            code(&combo).ok_or_else(|| user!("That key cannot be used with the right Command key."))?;
+    /// A tap that works, or why there is none.
+    fn ready(&self) -> Res<()> {
         // Asked first: creating a tap without the permission could make macOS put up a question.
         // SAFETY: takes nothing.
         if !unsafe { AXIsProcessTrusted() } {
+            *self.tap.live.lock() = None;
             let say = format!(
                 "Shortcuts with the right Command key need a permission. {}",
                 Perm::Accessibility.fix()
             );
             return Err(AlfredError::needs_user(say));
         }
-        if self.tap.port.get().is_none() {
-            let (tell, told) = mpsc::channel();
-            let tap = self.tap.clone();
-            self.workers.spawn("right-command", Box::new(move || serve(tap, tell)));
-            if told.recv_timeout(Duration::from_secs(1)) != Ok(true) {
-                return Err(user!("macOS did not let me watch the right Command key."));
-            }
+        if self.tap.live.lock().is_some() {
+            return Ok(());
         }
+        let (tell, told) = mpsc::channel();
+        let tap = self.tap.clone();
+        self.workers.spawn("right-command", Box::new(move || serve(tap, tell)));
+        let live = told.recv_timeout(Duration::from_secs(1)).ok().flatten();
+        let live = live.filter(|l| CGEvent::tap_is_enabled(&l.port));
+        *self.tap.live.lock() =
+            Some(live.ok_or_else(|| user!("macOS did not let me watch the right Command key."))?);
+        Ok(())
+    }
+    pub(crate) fn register(&self, combo: Combo) -> Res<()> {
+        let code =
+            code(&combo).ok_or_else(|| user!("That key cannot be used with the right Command key."))?;
+        self.ready()?;
         let mods = combo.key.mods;
         let mut flags = CGEventFlags(0);
         for (held, flag) in [
@@ -183,7 +193,6 @@ impl RightKeys {
             }
         }
         self.tap.keys.lock().wanted.push((combo.id(), code, flags));
-        self.tap.enable(true);
         Ok(())
     }
     pub(crate) fn unregister(&self, combo: Combo) {
@@ -193,8 +202,17 @@ impl RightKeys {
         let idle = keys.wanted.is_empty();
         drop(keys);
         if idle {
-            self.tap.enable(false); // no key press comes here for nothing
+            *self.tap.live.lock() = None;
         }
+    }
+    /// A new tap for the old one, which may be dead without saying so once Accessibility was switched off
+    /// and on. False when there can be none.
+    pub(crate) fn refresh(&self) -> bool {
+        if self.tap.keys.lock().wanted.is_empty() {
+            return true;
+        }
+        *self.tap.live.lock() = None;
+        self.ready().is_ok()
     }
 }
 

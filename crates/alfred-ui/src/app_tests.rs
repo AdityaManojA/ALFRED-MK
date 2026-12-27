@@ -421,6 +421,27 @@ fn a_hidden_window_still_shows_and_quits() {
 }
 
 #[test]
+fn the_window_shortcut_hides_it_only_in_front_of_the_user() {
+    let mut rig = Rig::new();
+    let press = |rig: &mut Rig, focused: bool| {
+        rig.bed.core.bus.publish(Event::ShortcutPressed { which: Shortcut::Window });
+        rig.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            focused,
+            ..Default::default()
+        });
+        let shown = rig.commands().into_iter().find_map(|c| match c {
+            ViewportCommand::Visible(on) => Some(on),
+            _ => None,
+        });
+        (shown, rig.app.hidden)
+    };
+    assert_eq!(press(&mut rig, false), (Some(true), false), "behind another app: it comes forward");
+    assert_eq!(press(&mut rig, true), (Some(false), true));
+    assert_eq!(press(&mut rig, true), (Some(true), false), "hidden, whatever the focus says");
+}
+
+#[test]
 fn odd_sizes_and_times_do_not_panic() {
     let mut rig = Rig::new();
     rig.player.borrow_mut().loaded = true;

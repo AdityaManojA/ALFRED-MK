@@ -26,6 +26,10 @@ struct View {
     gate: GateView,
     ptt: bool,
     ptt_held: bool,
+    /// Screen mode waits for a question, which opens the microphone as the talk key does.
+    asking: bool,
+    /// That question is being typed: nothing that is heard belongs to it.
+    typing: bool,
 }
 #[derive(Default)]
 struct Mic {
@@ -64,7 +68,7 @@ impl Gate {
         gate: GateView,
         ptt: bool,
     ) -> Self {
-        let view = Mutex::new(View { gate, ptt, ptt_held: false });
+        let view = Mutex::new(View { gate, ptt, ptt_held: false, asking: false, typing: false });
         Self { t, clock, wake, view, mic: Mutex::default(), ready: Notify::new() }
     }
 
@@ -77,6 +81,10 @@ impl Gate {
     }
     pub fn set_ptt_held(&self, down: bool) {
         self.view.lock().ptt_held = down;
+    }
+    pub fn set_screen(&self, asking: bool, typing: bool) {
+        let mut view = self.view.lock();
+        (view.asking, view.typing) = (asking, typing);
     }
     /// Before the mic opens: nothing from before is ever sent.
     pub fn reset(&self) {
@@ -100,12 +108,13 @@ impl Gate {
             }
             return;
         }
-        let ptt_closed = verdict == Verdict::Send && view.ptt && !view.ptt_held;
+        let open = !view.typing && (!view.ptt || view.ptt_held || view.asking);
+        let closed = verdict == Verdict::Send && !open;
         let cap = self.t.mic_backlog;
         let mut m = self.mic.lock();
-        if verdict == Verdict::Drop || ptt_closed {
+        if verdict == Verdict::Drop || closed {
             m.preroll.clear();
-            if m.open_until.take().is_some() && ptt_closed {
+            if m.open_until.take().is_some() && closed {
                 m.push(Block::End, cap);
                 self.ready.notify_one();
             }

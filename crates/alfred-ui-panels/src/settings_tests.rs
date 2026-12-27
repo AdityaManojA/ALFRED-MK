@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use super::*;
 use crate::stage::{NEW_KEY, OLD_KEY, Stage};
 use alfred_core::audio::AudioDevices;
+use alfred_core::platform::{Grant, Perm};
 use alfred_core::testkit::TestBed;
 use egui::{Event as Input, Key, Role};
 
@@ -445,7 +446,7 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     s.press(talk);
     assert_eq!(s.bed.seen(EventKind::RecordingShortcut), [Event::RecordingShortcut { on: true }]);
     press(&mut s, Key::A, egui::Modifiers::NONE);
-    assert!(s.sees("Hold Ctrl, Alt or Cmd with a key, or use a function key."));
+    assert!(s.sees("Hold Ctrl or Cmd with a key, or use a function key."));
     press(&mut s, Key::W, ctrl_shift);
     assert!(s.sees("Ctrl + Shift + W is already: Show or hide Alfred."));
     assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 1));
@@ -462,4 +463,22 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     s.press(talk);
     s.click("Close");
     assert_eq!(recording(&s), 8, "closing the sheet gives the shortcuts back");
+}
+
+#[test]
+fn a_right_command_shortcut_says_when_the_permission_is_missing() {
+    let off = "Shortcuts with Right Cmd are off. See Accessibility in my Permissions panel.";
+    for (combo, grant, told) in [
+        ("rcmd+down", Grant::Denied, true),
+        ("rcmd+down", Grant::Granted, false),
+        ("f9", Grant::Denied, false),
+    ] {
+        let mut s = sheet(|bed| {
+            bed.core.config.set("screen_shortcut", combo.into()).unwrap();
+            *bed.platform.grants.lock() = vec![(Perm::Accessibility, grant)];
+        });
+        open(&mut s);
+        s.settle();
+        assert_eq!(s.sees(off), told, "{combo} {grant:?}");
+    }
 }

@@ -124,12 +124,20 @@ pub(crate) struct Task {
     pub then: Then,
     pub then_armed: bool,
     pub image: Option<(Vec<u8>, String)>,
-    /// What the user drew around, until their next words.
+    /// What the user drew around, until it was asked about or screen mode closed.
     pub crop: Option<Capture>,
+    /// It went out with spoken words. It is kept: they may have been a noise.
+    pub shown: bool,
+    /// The question about it is being typed.
+    pub typing: bool,
+    /// The talk key or Ctrl+Space is down.
+    pub talk_held: bool,
     /// This conversation, for the summary, and whether a line stays out of it.
     pub lines: Vec<(String, bool)>,
     /// The user's typed words about the screen and the reply to them are not for the memory.
     pub private: bool,
+    /// That reply is over: what the user says next is not private.
+    pub private_over: bool,
     pub summaries: u32,
     // shutdown
     pub bye: Option<Bye>,
@@ -229,8 +237,12 @@ impl Task {
             then_armed: false,
             image: None,
             crop: None,
+            shown: false,
+            typing: false,
+            talk_held: false,
             lines: vec![],
             private: false,
+            private_over: false,
             summaries: 0,
             bye: None,
             quit: false,

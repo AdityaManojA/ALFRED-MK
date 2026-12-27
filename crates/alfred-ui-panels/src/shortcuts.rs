@@ -4,8 +4,10 @@ use std::sync::Arc;
 use alfred_core::Core;
 use alfred_core::bus::Event;
 use alfred_core::keys::{Shortcut, canonical, clash, shown};
-use alfred_core::platform::Platform;
+use alfred_core::platform::{Perm, Platform};
 use egui::{Button, Context, Key, Ui, vec2};
+
+use crate::permissions::Health;
 
 const HELP: &str = "Press one, then the keys. Backspace removes it, Esc keeps the old one.";
 const WAITING: &str = "Press the keys";
@@ -17,18 +19,32 @@ pub(crate) struct Shortcuts {
     combos: Vec<(Shortcut, String)>,
     recording: Option<Shortcut>,
     note: String,
+    /// Asked for once a shortcut needs the right Command key.
+    health: Health,
+    tested: bool,
 }
 impl Shortcuts {
     pub(crate) fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
+        let health = Health::new(core, platform);
         let (core, platform) = (core.clone(), platform.clone());
-        Self { core, platform, combos: vec![], recording: None, note: String::new() }
+        Self { core, platform, combos: vec![], recording: None, note: String::new(), health, tested: false }
     }
     pub(crate) fn load(&mut self) {
         self.combos = Shortcut::ALL.map(|s| (s, self.core.config.str(s.setting()))).into();
         self.note.clear();
+        self.tested = false;
     }
-    pub(crate) fn note(&self) -> &str {
-        if self.note.is_empty() { HELP } else { &self.note }
+    fn right(&self) -> bool {
+        self.combos.iter().any(|c| c.1.contains("rcmd"))
+    }
+    pub(crate) fn note(&self) -> String {
+        if !self.note.is_empty() {
+            return self.note.clone();
+        }
+        if self.right() && self.health.is_missing(Perm::Accessibility) {
+            return format!("Shortcuts with Right Cmd are off. {}", Perm::Accessibility.fix());
+        }
+        HELP.into()
     }
     /// Ends the recording: the global shortcuts work again.
     pub(crate) fn stop(&mut self) {
@@ -56,7 +72,12 @@ impl Shortcuts {
         button
     }
     /// Before anything else sees the keys. What to save, once a combination was pressed.
-    pub(crate) fn logic(&mut self, ctx: &Context) -> Option<(Shortcut, String)> {
+    pub(crate) fn logic(&mut self, ctx: &Context, shown: bool) -> Option<(Shortcut, String)> {
+        let right = shown && self.right();
+        self.health.logic(ctx, right);
+        if right && !std::mem::replace(&mut self.tested, true) {
+            self.health.test(ctx);
+        }
         let which = self.recording?;
         if !ctx.input(|i| i.focused) {
             self.stop(); // no key arrives here any more
@@ -92,7 +113,7 @@ impl Shortcuts {
                 ];
                 let typed: String = parts.iter().filter(|p| p.0).map(|p| p.1).chain([key.name()]).collect();
                 let Some(combo) = canonical(&typed) else {
-                    self.note = "Hold Ctrl, Alt or Cmd with a key, or use a function key.".into();
+                    self.note = "Hold Ctrl or Cmd with a key, or use a function key.".into();
                     return None;
                 };
                 if let Some(why) = clash(&self.core.config, which, &combo) {

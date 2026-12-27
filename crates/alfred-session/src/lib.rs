@@ -31,6 +31,8 @@ pub(crate) enum Cmd {
     },
     /// What the user drew around; None takes it back.
     Crop(Option<Capture>),
+    /// The question about it is being typed.
+    Typing(bool),
     File(String),
     Image(Vec<u8>, String),
     Interrupt,
@@ -104,6 +106,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
         EventKind::ShuttingDown,
         EventKind::QuitRequested,
         EventKind::ScreenCrop,
+        EventKind::ScreenTyping,
     ];
     bus.subscribe(
         &kinds,
@@ -115,6 +118,7 @@ fn listen(bus: &alfred_core::Bus, tx: UnboundedSender<Cmd>) -> Subscription {
                     about_screen: source == "screen",
                 },
                 Event::ScreenCrop { crop } => Cmd::Crop(crop.clone()),
+                Event::ScreenTyping { on } => Cmd::Typing(*on),
                 Event::FileAttached { path } => Cmd::File(path.clone()),
                 Event::Interrupt => Cmd::Interrupt,
                 Event::SetMuted { muted } => Cmd::Mute(*muted),

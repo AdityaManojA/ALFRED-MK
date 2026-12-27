@@ -60,6 +60,10 @@ pub(crate) fn parse(combo: &str) -> Res<Option<Combo>> {
 pub(crate) trait Registrar {
     fn register(&self, combo: Combo) -> Res<()>;
     fn unregister(&self, combo: Combo);
+    /// Makes what may have died with a permission anew. False: it is not allowed any more.
+    fn refresh(&self) -> bool {
+        true
+    }
 }
 /// The usual way needs no permission, but cannot tell the right Command key from the left one.
 struct System {
@@ -84,6 +88,10 @@ impl Registrar for System {
             log::warn!("could not unregister a global shortcut: {e}");
         }
     }
+    #[cfg(target_os = "macos")]
+    fn refresh(&self) -> bool {
+        self.right.refresh()
+    }
 }
 /// Main thread, with the event loop running. None is logged.
 pub(crate) fn system(core: &Core, shared: &Arc<Shared>) -> Option<Box<dyn Registrar>> {
@@ -105,6 +113,8 @@ pub(crate) fn system(core: &Core, shared: &Arc<Shared>) -> Option<Box<dyn Regist
 struct Talk {
     /// It holds the microphone open.
     open: bool,
+    /// So does Ctrl+Space in the window. The microphone is let go when neither does.
+    chord: bool,
     /// Down since then, and whether that woke him.
     since: Option<(f64, bool)>,
 }
@@ -135,16 +145,17 @@ impl Shared {
         {
             let mut t = self.talk.lock();
             if down && !t.open {
-                *t = Talk { open: true, since: Some((self.clock.mono(), self.asleep.load(Relaxed))) };
+                t.open = true;
+                t.since = Some((self.clock.mono(), self.asleep.load(Relaxed)));
                 then.push(Event::PttHeld { down: true });
             } else if down && t.since.is_none() {
                 t.open = false; // the second tap
-                then.push(Event::PttHeld { down: false });
+                then.extend((!t.chord).then_some(Event::PttHeld { down: false }));
             } else if !down && let Some((at, woke)) = t.since.take() {
                 let tapped = self.clock.mono() - at < TAP_S;
                 t.open = tapped && self.ptt.load(Relaxed);
                 if !t.open {
-                    then.push(Event::PttHeld { down: false });
+                    then.extend((!t.chord).then_some(Event::PttHeld { down: false }));
                     if tapped && !woke {
                         then.push(Event::ToggleAwake);
                     }
@@ -152,6 +163,30 @@ impl Shared {
             }
         }
         then.into_iter().for_each(|e| self.bus.publish(e));
+    }
+    fn chord(&self, down: bool) {
+        let open = {
+            let mut t = self.talk.lock();
+            t.chord = down;
+            t.open
+        };
+        if down || !open {
+            self.bus.publish(Event::PttHeld { down });
+        }
+    }
+    /// Lets go of a microphone that a tap left open. `held`: also of one whose key is down.
+    fn let_go(&self, held: bool) {
+        let shut = {
+            let mut t = self.talk.lock();
+            let shut = t.open && (held || t.since.is_none());
+            if shut {
+                (t.open, t.since) = (false, None);
+            }
+            shut && !t.chord
+        };
+        if shut {
+            self.bus.publish(Event::PttHeld { down: false });
+        }
     }
 }
 
@@ -180,6 +215,9 @@ impl Hotkeys {
         let state = move |e: &Event| {
             if let Event::StateChanged { state } = e {
                 own.asleep.store(*state == State::Sleeping, Relaxed);
+                if *state == State::Sleeping {
+                    own.let_go(false); // the next tap is to wake him, not to end this one
+                }
             }
         };
         let _state = core.bus.subscribe(&[EventKind::StateChanged], Arc::new(state));
@@ -211,17 +249,26 @@ impl Hotkeys {
     }
     /// The window came to the front, perhaps from System Settings.
     pub(crate) fn retry(&mut self, config: &Config) {
-        if self.missing {
+        if !self.registrar.as_ref().is_none_or(|r| r.refresh()) {
             self.apply(config, false);
+        } else if self.missing {
+            self.add(config, false);
         }
     }
-    /// Registers what the settings say. Anything held is released first. `changed`: the user is there and
-    /// hears about a missing permission; at the start the permission notice says it.
+    /// Registers what the settings say. Anything held is released first.
     fn apply(&mut self, config: &Config, changed: bool) {
         self.release();
-        self.missing = false;
         self.shared.ptt.store(config.flag("push_to_talk_enabled"), Relaxed);
+        self.add(config, changed);
+    }
+    /// Registers what is not registered yet. `changed`: the user is there and hears about a missing
+    /// permission; at the start the permission notice says it.
+    fn add(&mut self, config: &Config, changed: bool) {
+        self.missing = false;
         for which in Shortcut::ALL.into_iter().filter(|s| s.available()) {
+            if self.shared.ids.lock().iter().any(|k| k.1 == which) {
+                continue;
+            }
             let combo = config.str(which.setting());
             let Err(e) = self.register(which, &combo) else { continue };
             log::warn!("global shortcut {which:?} not registered: {e}");
@@ -254,16 +301,13 @@ impl Hotkeys {
                 registrar.unregister(combo);
             }
         }
-        let open = std::mem::take(&mut *self.shared.talk.lock()).open;
-        if open && self.held_until.is_none() {
-            self.shared.bus.publish(Event::PttHeld { down: false });
-        }
+        self.shared.let_go(true);
         self.release_chord();
     }
     pub(crate) fn release_chord(&mut self) {
         self.chord_down = false;
         if self.held_until.take().is_some() {
-            self.shared.bus.publish(Event::PttHeld { down: false });
+            self.shared.chord(false);
         }
     }
 
@@ -291,7 +335,7 @@ impl Hotkeys {
     /// for LATCH_S. Seconds until the next check are due.
     pub(crate) fn tick(&mut self, now: f64) -> Option<f64> {
         if self.chord_down && self.held_until.replace(now + LATCH_S).is_none() {
-            self.shared.bus.publish(Event::PttHeld { down: true });
+            self.shared.chord(true);
         }
         let left = self.held_until? - now;
         if left > 0.0 {
@@ -449,6 +493,73 @@ mod tests {
         press(&h, false);
         assert_eq!(held(&bed), [true, false, true, false]);
         assert!(bed.seen(EventKind::ToggleAwake).is_empty());
+    }
+
+    #[test]
+    fn a_microphone_left_open_is_let_go_when_he_falls_asleep() {
+        let bed = TestBed::new();
+        let (h, _) = hotkeys(&bed, "f9", true, false);
+        press(&h, true);
+        press(&h, false);
+        bed.core.bus.publish(Event::StateChanged { state: State::Sleeping });
+        assert_eq!(held(&bed), [true, false]);
+        press(&h, true); // opens it at once, not as a second tap
+        bed.core.bus.publish(Event::StateChanged { state: State::Sleeping }); // the key is still down
+        assert_eq!(held(&bed), [true, false, true]);
+        bed.time.advance(1.0);
+        press(&h, false);
+        assert_eq!(held(&bed), [true, false, true, false]);
+    }
+
+    #[test]
+    fn the_talk_key_and_the_chord_do_not_let_go_for_each_other() {
+        let bed = TestBed::new();
+        let (mut h, _) = hotkeys(&bed, "f9", true, false);
+        press(&h, true);
+        press(&h, false); // open
+        h.filter(&mut vec![space(true, Modifiers::CTRL), space(false, Modifiers::NONE)], true);
+        h.chord_down = true;
+        h.tick(0.0);
+        h.release_chord();
+        assert_eq!(held(&bed), [true, true], "the tap keeps it open");
+        h.chord_down = true;
+        h.tick(1.0);
+        press(&h, true);
+        press(&h, false);
+        assert_eq!(held(&bed), [true, true, true], "the chord keeps it open");
+        h.release_chord();
+        assert_eq!(held(&bed), [true, true, true, false]);
+    }
+
+    #[test]
+    fn coming_back_makes_anew_what_a_lost_permission_broke() {
+        struct Breaks(Log, Arc<AtomicBool>);
+        impl Registrar for Breaks {
+            fn register(&self, combo: Combo) -> Res<()> {
+                self.0.lock().push(format!("+{}", combo.key));
+                if self.1.load(Relaxed) { Ok(()) } else { bail!("No. {}", Perm::Accessibility.fix()) }
+            }
+            fn unregister(&self, combo: Combo) {
+                self.0.lock().push(format!("-{}", combo.key));
+            }
+            fn refresh(&self) -> bool {
+                self.1.load(Relaxed)
+            }
+        }
+        let (bed, log, allowed) = (TestBed::new(), Log::default(), Arc::new(AtomicBool::new(true)));
+        bed.core.config.set("screen_shortcut", json!("")).unwrap();
+        bed.core.config.set("window_shortcut", json!("f9")).unwrap();
+        let config = &bed.core.config;
+        let mut h = Hotkeys::new(&bed.core);
+        h.start(Some(Box::new(Breaks(log.clone(), allowed.clone()))), config);
+        h.retry(config);
+        assert_eq!((log.lock().len(), h.missing), (1, false), "nothing was broken");
+        allowed.store(false, Relaxed);
+        h.retry(config);
+        assert_eq!((log.lock().len(), h.missing), (3, true));
+        allowed.store(true, Relaxed);
+        h.retry(config);
+        assert_eq!((log.lock().join(" "), h.missing), ("+F9 -F9 +F9 +F9".into(), false));
     }
 
     #[test]

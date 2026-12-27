@@ -55,10 +55,26 @@ pub const KEYS: [(&str, u16); 74] = [
 const MODIFIERS: [&str; 5] = ["ctrl", "alt", "shift", "cmd", "rcmd"];
 /// What macOS, most apps or Alfred's own window already do with these.
 #[rustfmt::skip]
-const TAKEN: [&str; 26] = [
+const TAKEN: [&str; 52] = [
     "f4", "f11", "ctrl+space", "ctrl+up", "ctrl+down", "ctrl+left", "ctrl+right", "ctrl+cmd+q", "cmd+up",
     "cmd+down", "cmd+left", "cmd+right", "cmd+space", "cmd+tab", "cmd+q", "cmd+w", "cmd+c", "cmd+v", "cmd+x",
     "cmd+z", "cmd+a", "cmd+s", "cmd+comma", "shift+cmd+3", "shift+cmd+4", "shift+cmd+5",
+    "cmd+f", "cmd+g", "cmd+n", "cmd+t", "cmd+o", "cmd+p", "cmd+r", "cmd+h", "cmd+m", "cmd+b", "cmd+i", "cmd+k",
+    "cmd+l", "cmd+enter", "cmd+backquote", "shift+cmd+z", "shift+cmd+t", "shift+cmd+n", "shift+cmd+up",
+    "shift+cmd+down", "shift+cmd+left", "shift+cmd+right", "alt+up", "alt+down", "alt+left", "alt+right",
+];
+const SIGNS: [&str; 11] = [
+    "equal",
+    "minus",
+    "bracketright",
+    "bracketleft",
+    "quote",
+    "semicolon",
+    "backslash",
+    "comma",
+    "slash",
+    "period",
+    "backquote",
 ];
 
 /// The one way to write a combination: modifiers in the order above, then the key. "rcmd" is the right
@@ -92,7 +108,9 @@ pub fn canonical(combo: &str) -> Option<String> {
     let key = key?;
     let function = key.len() > 1 && key[1..].parse::<u8>().is_ok();
     let [ctrl, alt, _, cmd, rcmd] = held;
-    if !(ctrl || alt || cmd || rcmd || function) || (cmd && rcmd) {
+    // On macOS Option with a character types another one. Option + Space stays: launchers use it.
+    let types = cfg!(target_os = "macos") && (key.len() == 1 || SIGNS.contains(&key));
+    if !(ctrl || (alt && !types) || cmd || rcmd || function) || (cmd && rcmd) {
         return None;
     }
     let parts = MODIFIERS.iter().zip(held).filter(|m| m.1).map(|m| *m.0);
@@ -146,6 +164,12 @@ mod tests {
             ("ctrl", None),
             ("ctrl+", None),
             ("hyper+a", None),
+            ("alt+space", Some("alt+space")),
+            ("ctrl+alt+e", Some("ctrl+alt+e")),
+            #[cfg(target_os = "macos")]
+            ("alt+e", None), // the accent key
+            #[cfg(target_os = "macos")]
+            ("shift+alt+slash", None),
             ("", None),
         ] {
             assert_eq!(canonical(typed).as_deref(), want, "{typed:?}");
@@ -167,6 +191,11 @@ mod tests {
         assert!(clash(Shortcut::Screen, "cmd+down").unwrap().contains("the system"));
         assert!(clash(Shortcut::Talk, "rcmd+c").unwrap().contains("the system"));
         assert_eq!(clash(Shortcut::Talk, "rcmd+up"), None);
+        assert_eq!(clash(Shortcut::Talk, "shift+rcmd+up"), None);
+        for common in ["cmd+f", "cmd+t", "rcmd+t", "cmd+n", "shift+cmd+down", "shift+cmd+z", "cmd+backquote"]
+        {
+            assert!(clash(Shortcut::Type, common).unwrap().contains("most apps"), "{common}");
+        }
         config.set("window_shortcut", "Shift+Ctrl+A".into()).unwrap();
         assert!(clash(Shortcut::Type, "ctrl+shift+a").unwrap().contains("Show or hide Alfred"));
         assert_eq!(clash(Shortcut::Window, "ctrl+shift+a"), None);

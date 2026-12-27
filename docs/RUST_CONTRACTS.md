@@ -941,6 +941,8 @@ events! {
     /// That picture; it goes to the model with the user's next words. None: there is none, or the user
     /// closed screen mode.
     ScreenCrop { crop: Option<crate::services::Capture> },
+    /// Screen mode: the user types the question, so what the microphone hears is not it.
+    ScreenTyping { on: bool },
 }
 
 pub type Handler = Arc<dyn Fn(&Event) + Send + Sync>;

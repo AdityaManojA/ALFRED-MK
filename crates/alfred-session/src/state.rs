@@ -72,6 +72,8 @@ pub struct TurnState {
     wake_enabled: bool,
     awake: bool,
     muted: bool,
+    /// The user holds the microphone open: he does not fall asleep under it.
+    held: bool,
     /// Model audio reached the speaker this turn.
     audio: bool,
     /// (when, output latency): the speaker ran dry before the turn completed.
@@ -112,6 +114,7 @@ impl TurnState {
             wake_enabled,
             awake: !wake_enabled,
             muted: false,
+            held: false,
             audio: false,
             drained: None,
             draining: false,
@@ -284,6 +287,12 @@ impl TurnState {
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
     }
+    pub fn set_held(&mut self, held: bool, now: f64) {
+        if self.held && !held {
+            self.quiet_since = self.quiet_since.max(now);
+        }
+        self.held = held;
+    }
     pub fn set_wake_enabled(&mut self, on: bool) {
         self.wake_enabled = on;
         if !on {
@@ -440,7 +449,7 @@ impl TurnState {
             // The dispatcher answers within this time.
             let tool = if self.turn == Turn::Tool { t.tool_timeout_s } else { 0.0 };
             out.push((self.last_event + playing.max(tool) + t.stale_turn_s, Deadline::StaleTurn));
-        } else if self.awake && self.wake_enabled && self.prompt_at.is_none() {
+        } else if self.awake && self.wake_enabled && !self.held && self.prompt_at.is_none() {
             let quiet = self.quiet_since + t.auto_sleep_s;
             out.push((quiet.max(self.holdoff_until).max(self.echo_until), Deadline::Sleep));
         }

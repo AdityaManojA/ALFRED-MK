@@ -28,7 +28,7 @@ pub struct ToolReply {
     pub executed: bool,
 }
 impl ToolReply {
-    fn plain(text: impl Into<String>, scheduling: Option<&'static str>) -> Self {
+    pub fn plain(text: impl Into<String>, scheduling: Option<&'static str>) -> Self {
         Self { text: text.into(), scheduling, result: None, executed: false }
     }
 }

@@ -82,7 +82,7 @@ fn repaired(which: Perm) -> &'static str {
 type Rows = Vec<(Perm, Grant)>;
 
 /// The last test of every permission.
-struct Health {
+pub(crate) struct Health {
     core: Arc<Core>,
     platform: Arc<dyn Platform>,
     /// None until the first test is done.
@@ -92,11 +92,14 @@ struct Health {
     focused: bool,
 }
 impl Health {
-    fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
+    pub(crate) fn new(core: &Arc<Core>, platform: &Arc<dyn Platform>) -> Self {
         let (core, platform) = (core.clone(), platform.clone());
         Self { core, platform, rows: None, done: mpsc::channel(), testing: false, focused: false }
     }
-    fn test(&mut self, ctx: &Context) {
+    pub(crate) fn is_missing(&self, which: Perm) -> bool {
+        self.rows.iter().flatten().any(|r| r.0 == which && r.1.is_missing())
+    }
+    pub(crate) fn test(&mut self, ctx: &Context) {
         if std::mem::replace(&mut self.testing, true) {
             return;
         }
@@ -108,7 +111,7 @@ impl Health {
         self.core.workers.spawn("permissions", Box::new(job));
     }
     /// True when there are new results. `shown`: test again each time the window becomes active.
-    fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
+    pub(crate) fn logic(&mut self, ctx: &Context, shown: bool) -> bool {
         let focused = ctx.input(|i| i.focused);
         let came = !std::mem::replace(&mut self.focused, focused) && focused;
         if came && shown {

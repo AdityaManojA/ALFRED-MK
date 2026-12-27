@@ -453,7 +453,7 @@ impl SettingsSheet {
         for which in Shortcut::ALL.into_iter().filter(|s| s.available()) {
             Self::row(ui, which.label(), |ui, width| self.shortcuts.show(ui, which, width));
         }
-        Self::info(ui, self.shortcuts.note());
+        Self::info(ui, &self.shortcuts.note());
         Self::section(ui, "Proactive");
         self.toggle(ui, "Morning brief", "morning_brief_enabled");
         self.toggle(ui, "Check-ins", "proactive_checkins");
@@ -507,7 +507,7 @@ impl Overlay for SettingsSheet {
         while let Ok(done) = self.done.1.try_recv() {
             self.on_done(done);
         }
-        if let Some((which, combo)) = self.shortcuts.logic(ctx) {
+        if let Some((which, combo)) = self.shortcuts.logic(ctx, self.open) {
             self.save(which.setting(), combo.into());
         }
         keep_order(ctx, self.layer, self.open);

@@ -9,7 +9,7 @@ use alfred_core::services::{Ask, Prompt};
 use alfred_core::tool::Then;
 
 use crate::Cmd;
-use crate::dispatch::Started;
+use crate::dispatch::{Started, ToolReply};
 use crate::gate::Block;
 use crate::outbox::wire_text;
 use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
@@ -26,6 +26,7 @@ const RECONNECT_KEYS: [&str; 7] = [
 ];
 const DREW: &str =
     "The user drew around this part of their screen and asks about it. Do not save it to memory.";
+const NOT_SAVED: &str = "Not saved: screen questions are not remembered.";
 const GOODBYE: &str = "Goodbye. You are shutting down now.";
 const SUMMARY: &str = "Summarise this conversation between a user and their voice assistant in two \
                        short sentences, as plain facts worth remembering next time. No greeting.\n\n";
@@ -39,10 +40,12 @@ impl Task {
                 Block::Audio { pcm, loud } => {
                     if loud {
                         self.ts.on_user_speech(now);
-                        if let Some(crop) = self.crop.take()
-                            && !self.send(SendKind::MicAudio, [ClientMsg::Frame(crop.jpeg.clone())]).await
+                        if !self.shown
+                            && !self.typing
+                            && let Some(frame) = self.crop.as_ref().map(|c| ClientMsg::Frame(c.jpeg.clone()))
                         {
-                            self.crop = Some(crop); // the gate is shut or the link is down: not lost
+                            // Refused when the gate is shut or the link is down: the next words try again.
+                            self.shown = self.send(SendKind::MicAudio, [frame]).await;
                         }
                     }
                     self.send(SendKind::MicAudio, [ClientMsg::Audio(pcm)]).await;
@@ -86,7 +89,11 @@ impl Task {
                 self.last_fragment = text;
             }
             ServerEvent::InputText(text) => {
-                self.private = false;
+                // One that trails the typed question says nothing about the reply to it.
+                if self.private && self.private_over {
+                    self.finish_lines(); // the rest of a stopped reply is still private
+                    self.private = false;
+                }
                 self.ts.on_user_transcript(now);
                 self.heard += &text;
                 self.transcript(Role::User, self.heard.trim(), false);
@@ -123,6 +130,7 @@ impl Task {
                 self.then_armed = self.then != Then::Nothing;
                 self.finish_lines();
                 self.ts.on_turn_done(now);
+                self.private_over |= self.ts.reply_over();
             }
             ServerEvent::Resumable(handle) => self.handle = Some(handle),
             ServerEvent::GoAway { time_left_s } => {
@@ -196,6 +204,10 @@ impl Task {
         });
         let (epoch, allowed) = (self.ts.epoch, self.ts.tools_allowed());
         let mut entry = Call { serial, call: call.clone(), ticket: None, due: f64::INFINITY, reply: None };
+        if self.private && call.name == "save_memory" {
+            entry.reply = Some(ToolReply::plain(NOT_SAVED, None));
+            return self.calls.push_back(entry);
+        }
         match self.dispatcher.start(call, epoch, allowed, done) {
             Started::Refused(reply) => entry.reply = Some(reply),
             Started::Running(ticket) => {
@@ -277,7 +289,8 @@ impl Task {
         }
         // `discard`: the server still streams a reply the user stopped, so a prompt would barge in.
         // `calls`: a tool may outlive the stale-turn limit, and the model still waits for it.
-        if self.bye.is_some() || self.discard || !self.calls.is_empty() {
+        // `crop`: the user is about to ask, and typing does not look like a turn.
+        if self.bye.is_some() || self.discard || !self.calls.is_empty() || self.crop.is_some() {
             return;
         }
         // A queued image waits like a prompt; only a tool's own image may follow its response.
@@ -306,8 +319,14 @@ impl Task {
             Cmd::Crop(crop) => {
                 if crop.is_some() {
                     self.interrupt(); // the user has a question: the mic must not wait for the reply
+                    self.wake("screen mode");
                 }
-                self.crop = crop;
+                (self.crop, self.shown, self.typing) = (crop, false, false);
+                self.hold_mic();
+            }
+            Cmd::Typing(on) => {
+                self.typing = on && self.crop.is_some();
+                self.hold_mic();
             }
             Cmd::File(path) => self.file(path),
             Cmd::Image(jpeg, note) => self.image = Some((jpeg, note)), // the newest frame wins
@@ -325,6 +344,8 @@ impl Task {
             }
             Cmd::Ptt(down) => {
                 self.gate.set_ptt_held(down);
+                self.talk_held = down;
+                self.hold_mic();
                 if down {
                     self.wake("push to talk");
                 }
@@ -349,6 +370,13 @@ impl Task {
         }
     }
 
+    /// The talk key and screen mode each hold the microphone open, and neither lets go for the other.
+    fn hold_mic(&mut self) {
+        let asking = self.crop.is_some();
+        self.gate.set_screen(asking, self.typing);
+        self.ts.set_held(asking || self.talk_held, self.now());
+    }
+
     fn say(&mut self, p: Prompt) {
         if self.parked {
             self.unpark();
@@ -366,9 +394,12 @@ impl Task {
         self.interrupt(); // the rest of the reply is not wanted
         self.finish_lines();
         self.ts.on_user_text(self.now()); // bumps the epoch, wakes
-        self.private = about_screen;
+        (self.private, self.private_over) = (about_screen, false);
         self.line(Role::User, shown);
-        let msg = match self.crop.take().filter(|_| about_screen) {
+        let crop = if about_screen { self.crop.take() } else { None };
+        self.typing &= self.crop.is_some();
+        self.hold_mic();
+        let msg = match crop {
             Some(c) => ClientMsg::Image {
                 jpeg: c.jpeg,
                 note: format!("{}\n{}\n\n{DREW}\n\n{text}", c.context, c.note),
@@ -408,6 +439,7 @@ impl Task {
     fn interrupt(&mut self) {
         self.discard = self.server_turn; // drop the rest of a reply still streaming
         self.discard_at = self.now();
+        self.private_over |= self.ts.model_turn();
         if let Some(speaker) = self.services.audio_out.get() {
             speaker.flush();
         }
