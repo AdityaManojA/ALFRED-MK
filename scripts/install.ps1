@@ -1,6 +1,6 @@
 # Installs Alfred on Windows, for this user only:
 #
-#   irm https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.ps1 | iex
 #
 # Fetches the newest release, checks its SHA-256 and installs it into %LOCALAPPDATA%\Programs\Alfred with a
 # Start menu entry. ALFRED_RELEASE_URL=<address> takes the files from another place, for tests.
@@ -12,7 +12,7 @@ function Install-Alfred {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     $base = $env:ALFRED_RELEASE_URL
-    if (-not $base) { $base = 'https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download' }
+    if (-not $base) { $base = 'https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download' }
     $file = 'alfred-windows-x86_64.zip'
     $programs = Join-Path $env:LOCALAPPDATA 'Programs'
     $dest = Join-Path $programs 'Alfred'

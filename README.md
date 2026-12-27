@@ -105,10 +105,10 @@ native-app driver are macOS only.
 One line installs the newest release (from the first published release on):
 
 ```bash
-curl -fsSL https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.sh | bash    # macOS, Linux
+curl -fsSL https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.sh | bash    # macOS, Linux
 ```
 
-On Windows, in PowerShell: `irm https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.ps1 | iex`
+On Windows, in PowerShell: `irm https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.ps1 | iex`
 
 It checks the SHA-256 of the download first. What each system can do is in
 [docs/INSTALL.md](docs/INSTALL.md#install-a-release).

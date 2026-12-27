@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs Alfred.
 #
-#   curl -fsSL https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.sh | bash
 #       fetches the newest release for this computer, checks its SHA-256 and installs it:
 #       ~/Applications/Alfred.app on macOS; ~/.local/share/alfred and ~/.local/bin/alfred on Linux.
 #   scripts/install.sh [folder]            in a checkout: builds from it (folder: macOS only)
@@ -85,7 +85,7 @@ keep_data_folder() {
 
 install_release() {
   local base name file work want got dest protocols="=https"
-  base="${ALFRED_RELEASE_URL:-https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download}"
+  base="${ALFRED_RELEASE_URL:-https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download}"
   [[ -z "${ALFRED_RELEASE_URL:-}" ]] || protocols="=https,http,file"
   name="$(platform)"
   file="alfred-$name.tar.gz"

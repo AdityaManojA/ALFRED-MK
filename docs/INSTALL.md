@@ -5,10 +5,10 @@
 From the first published release on, one line installs Alfred without Rust or a checkout:
 
 ```bash
-curl -fsSL https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.sh | bash    # macOS, Linux
+curl -fsSL https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.sh | bash    # macOS, Linux
 ```
 ```powershell
-irm https://github.com/AdityaManojA/ALFRED-MK-X/releases/latest/download/install.ps1 | iex     # Windows
+irm https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.ps1 | iex     # Windows
 ```
 
 It fetches the archive for the computer and `SHA256SUMS`, installs nothing when the sum is wrong, and replaces
