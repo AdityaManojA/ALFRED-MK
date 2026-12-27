@@ -38,6 +38,7 @@ use super::jobs::Jobs;
 use super::mac_cards::{CardPanel, pictures};
 use super::mac_demo::{demo_cards, play};
 use super::mac_game;
+use super::mac_model_demo::demo_models;
 use super::mac_motion_demo::demo_motion;
 use super::mac_notch::keep_out;
 use super::mac_orb::Small;
@@ -663,6 +664,11 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
         check("ALFRED never became the app in front", !ACTIVE.get());
         return Ok(said);
     }
+    if std::env::var_os("ALFRED_DEMO").is_some_and(|v| v == "models") {
+        demo_models(core, &app, &mut check); // 8 s
+        check("ALFRED never became the app in front", !ACTIVE.get());
+        return Ok(said);
+    }
     let actor = core.clone();
     core.workers.spawn("overlay-demo", Box::new(move || play(&actor, screen)));
     pump(&app, 1.5);
@@ -695,6 +701,7 @@ pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     demo_cards(core, &app, &under, &mut check);
     demo_orb(core, &app, &under, &mut check);
     demo_motion(core, &app, &under, &mut check);
+    demo_models(core, &app, &mut check);
     check("ALFRED never became the app in front", !ACTIVE.get());
     Ok(said)
 }

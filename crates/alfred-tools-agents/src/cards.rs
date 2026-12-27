@@ -70,6 +70,9 @@ pub(crate) fn body(action: &str, args: &Args) -> Res<(Body, Vec<String>)> {
         let (nodes, edges, ids) = diagram(args)?;
         return Ok((Body::Flow { nodes, edges }, ids));
     }
+    if matches!(action, "molecule" | "model") {
+        return Ok((crate::models::body(action, args)?, vec![]));
+    }
     let lines = args.list("lines");
     if lines.len() > MAX_LINES {
         bail!("{} lines are too many for one card; use at most {MAX_LINES}.", lines.len());
@@ -210,6 +213,12 @@ pub(crate) fn put(
         let _sub = ctx.core.bus.subscribe(&[EventKind::Marks], Arc::new(ended));
         let nodes = ids.into_iter().zip(nodes.iter().map(|n| n.text.clone())).collect();
         drawn.up.lock().push(Diagram { card: card.clone(), nodes, gone, _sub });
+    }
+    if let Body::Model { names, .. } = &body {
+        said = "It is on the screen and turns slowly; the user can turn it by dragging it.".into();
+        if !names.is_empty() {
+            said += " It is a sketch: the angles are not exact.";
+        }
     }
     let mark = match body {
         Body::Points(lines) => Mark::Card { title, lines, beside },

@@ -5,6 +5,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, LIT, Prim};
 use super::game::{parked, sides};
+use super::model;
 use super::scene::{
     CARD_S, FADE_S, GLIDE_S, Ink, LINE, Scene, Shown, ease_in_out, ease_out, part, place_of, rect, wrap,
 };
@@ -44,6 +45,10 @@ pub(crate) struct Desk {
     step: Option<Step>,
     /// The highlighted boxes have to come into view.
     seek: bool,
+    /// The user turned the model himself: from then on it stays so.
+    turn: Option<Vec2>,
+    /// Nothing of its panel can be seen.
+    hidden: bool,
     /// A checklist as it was sent, before the user ticked anything.
     sent: Vec<(String, bool)>,
 }
@@ -77,6 +82,8 @@ pub(crate) struct Hold {
     id: String,
     grip: Vec2,
     sizing: bool,
+    /// It turns the model instead; `grip` is where the mouse was.
+    turning: bool,
 }
 pub(crate) struct Frame {
     pub(crate) id: String,
@@ -131,6 +138,15 @@ impl Shown {
     pub(crate) fn is_pinned(&self) -> bool {
         self.desk.pinned
     }
+    /// A model turns by itself for a while, and only where somebody can see it.
+    pub(crate) fn turns(&self, now: f64) -> bool {
+        let model = matches!(parts(self), Some((_, Body::Model { .. })));
+        model && self.desk.turn.is_none() && !self.desk.hidden && now < self.born + model::TURN_S
+    }
+    fn turned(&self, now: f64, still: bool) -> Vec2 {
+        let age = if still { 0.0 } else { (now - self.born).clamp(0.0, model::TURN_S) };
+        self.desk.turn.unwrap_or(model::START + vec2(model::SPEED * age as f32, 0.0))
+    }
     /// The highlight is on its way.
     pub(crate) fn steps(&self, now: f64) -> bool {
         self.desk.step.as_ref().is_some_and(|s| now < s.at + GLIDE_S)
@@ -160,9 +176,9 @@ impl Scene {
                         }
                     }
                 }
-                let Desk { rect, before, held, sized, pinned, full, .. } = old.desk;
+                let Desk { rect, before, held, sized, pinned, full, hidden, .. } = old.desk;
                 let (rect, before) = (rect.filter(|_| held), before.filter(|_| held));
-                new.desk = Desk { rect, before, held, sized, pinned, full, ..Desk::default() };
+                new.desk = Desk { rect, before, held, sized, pinned, full, hidden, ..Desk::default() };
                 new.until = if pinned { f64::INFINITY } else { new.until };
             }
         }
@@ -183,6 +199,10 @@ impl Scene {
         s.desk.step = Some(Step { from, to: nodes, at: now });
         s.desk.seek = true;
         s.until = s.until.max(now + USED_S);
+    }
+    /// The panel of a card can no longer be seen, or can again.
+    pub(crate) fn hide(&mut self, id: &str, hidden: bool) {
+        self.shown.iter_mut().filter(|s| s.id == id && s.is_card()).for_each(|s| s.desk.hidden = hidden);
     }
     fn card(&mut self, id: &str, now: f64) -> Option<&mut Shown> {
         self.shown.iter_mut().find(|s| s.id == id && s.is_card() && s.until > now)
@@ -333,7 +353,12 @@ impl Scene {
         );
         let step = s.desk.step.as_ref().filter(|t| self.still || now >= t.at + GLIDE_S);
         let lit = step.map_or(&[][..], |t| &t.to);
-        let sheet = sheet(body, view.size(), full || s.desk.sized, lit, measure);
+        let sheet = match body {
+            Body::Model { points, names, lines } => {
+                model::sheet(points, names, lines, view.size(), s.turned(now, self.still), measure)
+            }
+            _ => sheet(body, view.size(), full || s.desk.sized, lit, measure),
+        };
         let last = (sheet.size - view.size()).max(Vec2::ZERO);
         let scroll = (s.desk.scroll.min(last) / CELL).ceil() * CELL;
 
@@ -503,6 +528,7 @@ impl Scene {
         let corner = Rect::from_min_max(f.rect.max - Vec2::splat(6.0 * CELL), f.rect.max);
         let (hit, area, sizing) = (hit(&f), f.rect, corner.contains(p));
         let on_bar = p.y < f.rect.min.y + BAR;
+        let turning = f.view.contains(p) && matches!(parts(s), Some((_, Body::Model { .. })));
         if button == Some(Button::ClearAll) {
             self.shown.iter_mut().filter(|s| s.is_card()).for_each(|s| s.until = s.until.min(now));
             return None;
@@ -519,7 +545,10 @@ impl Scene {
             Some(Button::Save) => return Some(Act::Save(id.into())),
             _ if (sizing || on_bar) && !s.desk.full => {
                 let grip = if sizing { area.max - p } else { area.min - p };
-                self.hold = Some(Hold { id: id.into(), grip, sizing });
+                self.hold = Some(Hold { id: id.into(), grip, sizing, turning: false });
+            }
+            _ if turning => {
+                self.hold = Some(Hold { id: id.into(), grip: p.to_vec2(), sizing: false, turning });
             }
             _ => match hit {
                 Some(Hit::Open(url)) => return Some(Act::Open(url)),
@@ -536,7 +565,10 @@ impl Scene {
         None
     }
     pub(crate) fn drag(&mut self, p: Pos2, now: f64) {
-        let Some(Hold { id, grip, sizing }) = self.hold.take() else { return };
+        let Some(Hold { id, grip, sizing, turning }) = self.hold.take() else { return };
+        if turning {
+            return self.turn(id, grip, p, now);
+        }
         let screen = self.screen_of(Rect::from_center_size(p, Vec2::ZERO));
         let on_grid = |p: Pos2| (p / CELL).round() * CELL;
         if let Some(s) = self.card(&id, now)
@@ -554,7 +586,17 @@ impl Scene {
                 let min = (p + grip).clamp(first, screen.max - vec2(90.0, BAR));
                 Rect::from_min_size(on_grid(min), r.size())
             });
-            self.hold = Some(Hold { id, grip, sizing });
+            self.hold = Some(Hold { id, grip, sizing, turning });
+        }
+    }
+    fn turn(&mut self, id: String, from: Vec2, p: Pos2, now: f64) {
+        let still = self.still;
+        if let Some(s) = self.card(&id, now) {
+            s.until = s.until.max(now + USED_S);
+            let to = s.turned(now, still) + (p.to_vec2() - from) * model::GRIP;
+            let most = std::f32::consts::FRAC_PI_2; // never upside down
+            s.desk.turn = Some(vec2(to.x, to.y.clamp(-most, most)));
+            self.hold = Some(Hold { id, grip: p.to_vec2(), sizing: false, turning: true });
         }
     }
     pub(crate) fn release(&mut self) {

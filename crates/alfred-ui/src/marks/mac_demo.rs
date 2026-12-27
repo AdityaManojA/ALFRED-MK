@@ -83,7 +83,7 @@ pub(super) fn samples() -> Vec<(&'static str, &'static str, Body)> {
 }
 
 /// Sends a press and a release to the panel of `id`, as the window server would.
-fn click(app: &NSApplication, id: &str, which: Button) -> bool {
+pub(super) fn click(app: &NSApplication, id: &str, which: Button) -> bool {
     click_at(app, id, |g| g.scene.button(id, which, g.core.clock.mono(), &text_width))
 }
 fn click_at(app: &NSApplication, id: &str, at: impl Fn(&Glass) -> Option<Pos2>) -> bool {

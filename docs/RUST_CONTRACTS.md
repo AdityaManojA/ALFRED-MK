@@ -1202,6 +1202,13 @@ pub enum Body {
     Timeline(Vec<(String, String)>),
     /// (what, done)
     Checklist(Vec<(String, bool)>),
+    /// It turns. Every point is within 1 of the origin, y up; a line joins two of them, as 1 to 3 bonds.
+    Model {
+        points: Vec<[f32; 3]>,
+        /// The elements of a molecule, one for each point; none for a wire model.
+        names: Vec<String>,
+        lines: Vec<(usize, usize, u8)>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {

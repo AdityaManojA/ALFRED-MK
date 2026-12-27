@@ -774,3 +774,23 @@ fn without_the_marks_the_capsule_still_hears_every_step() {
     assert!(!page.log.calls().iter().any(|c| c.starts_with("locate")));
     assert!(sent(&notes).is_empty() && sent(&safari).is_empty());
 }
+
+#[test]
+fn a_molecule_or_a_shape_is_put_on_a_card() {
+    let (bed, ..) = bed("Notes");
+    let said = show(&bed, json!({"action": "molecule", "shape": "water"}));
+    assert!(said.contains("on the screen") && said.contains("sketch"), "{said}");
+    let said = show(&bed, json!({"action": "model", "title": "A die", "shape": "cube"}));
+    assert!(said.contains("dragging") && !said.contains("sketch"), "{said}");
+    let shown = cards(&bed).into_iter().map(|(_, mark)| match mark {
+        Mark::Board { title, body: Body::Model { points, names, lines }, .. } => {
+            (title, points.len(), names.concat(), lines.len())
+        }
+        other => panic!("{other:?}"),
+    });
+    let want = [("water".to_owned(), 3, "OHH".to_owned(), 2), ("A die".to_owned(), 8, String::new(), 12)];
+    assert_eq!(shown.collect::<Vec<_>>(), want);
+    bed.events.lock().clear();
+    let said = show(&bed, json!({"action": "molecule", "shape": "kryptonite"}));
+    assert!(said.contains("no built-in molecule") && cards(&bed).is_empty(), "{said}");
+}

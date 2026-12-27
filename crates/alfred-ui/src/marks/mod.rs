@@ -4,7 +4,8 @@
 //! orb beside the pointer, `jobs` the running jobs, `mac_orb` the panels of both, `mac_orb_demo` their demo,
 //! `notch` the capsule at the notch, `mac_notch` its panel, `mac_notch_demo` its demo,
 //! `ask` screen mode and the box to type in, `game` where all goes while a game fills the display, `mac_game`
-//! finds that out, `mac_motion_demo` the demo of both and of what moves on and around the cards.
+//! finds that out, `mac_motion_demo` the demo of both and of what moves on and around the cards,
+//! `model` molecules and wire models that turn, `mac_model_demo` their demo.
 #[cfg(target_os = "macos")]
 pub(crate) mod ask;
 mod cards;
@@ -21,6 +22,8 @@ mod mac_demo;
 #[cfg(target_os = "macos")]
 mod mac_game;
 #[cfg(target_os = "macos")]
+mod mac_model_demo;
+#[cfg(target_os = "macos")]
 mod mac_motion_demo;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_notch;
@@ -30,6 +33,7 @@ pub(crate) mod mac_notch_demo;
 mod mac_orb;
 #[cfg(target_os = "macos")]
 mod mac_orb_demo;
+mod model;
 mod notch;
 mod orb;
 mod scene;

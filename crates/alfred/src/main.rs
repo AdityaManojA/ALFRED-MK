@@ -18,7 +18,7 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch
   --check    build everything without a window, microphone or connection, and print what works
   --tools    print the names of the voice tools
   --overlay-demo
-             show every on-screen mark, card and card control once, then the orb and a job then what moves and game mode (75 s; ALFRED_DEMO=orb: only the orb and a job, 20 s; ALFRED_DEMO=motion: only what moves and game mode, 20 s), without a microphone or connection
+             show every on-screen mark, card and card control once, then the orb and a job then what moves and game mode, then molecules and 3D models (85 s; ALFRED_DEMO=models: only those, 8 s; ALFRED_DEMO=orb: only the orb and a job, 20 s; ALFRED_DEMO=motion: only what moves and game mode, 20 s), without a microphone or connection
   --notch-demo
              show the capsule at the notch in each of its states (12 s), without a microphone or connection
   --browser-task GOAL

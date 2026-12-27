@@ -409,6 +409,7 @@ impl Scene {
             match s.mark {
                 _ if moving || now >= s.until => FRAME_S,
                 Mark::Heard { .. } => (2.0 * FRAME_S).min(s.until - now),
+                _ if s.turns(now) && !self.still => (2.0 * FRAME_S).min(s.until - now),
                 _ => s.until - now,
             }
         });

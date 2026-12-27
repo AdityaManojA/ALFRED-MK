@@ -12,7 +12,7 @@ use crate::cards::{self, Drawn};
 use crate::meaning::{self, Figure, Found, KIND, Pick, Stand, Want};
 
 const POINT_S: f32 = 8.0;
-const ACTIONS: [&str; 10] = [
+const ACTIONS: [&str; 12] = [
     "point",
     "card",
     "clear",
@@ -23,6 +23,8 @@ const ACTIONS: [&str; 10] = [
     "line_chart",
     "timeline",
     "checklist",
+    "molecule",
+    "model",
 ];
 const MAX_CHOICES: usize = 6;
 /// That many places the model may choose from.
@@ -393,7 +395,10 @@ fn show(args: &Args, ctx: &ToolCtx, drawn: &Drawn) -> Res<String> {
     // a look he made up must not cost the mark
     let looks = ["ring", "hover", "underline", "highlight", "spotlight", "frame", "arrow"];
     let style = args.choice("style", &looks, "ring").unwrap_or_else(|_| "ring".into());
-    let (target, title, lines) = (args.str("target"), args.str("title"), args.list("lines"));
+    let (target, mut title, lines) = (args.str("target"), args.str("title"), args.list("lines"));
+    if title.is_empty() && matches!(action.as_str(), "molecule" | "model") {
+        title = args.str("shape");
+    }
     if action == "point" && target.is_empty() {
         bail!("Tell me what to point at.");
     }
@@ -452,10 +457,10 @@ pub(crate) fn register(reg: &mut Registry) {
     }, "required": ["from", "to"]});
     let tool = Tool::new(
         "show_on_screen",
-        "Points at things on the user's screen, or draws an answer on it; it never clicks. For 'where is \
+        "Points at things on the screen, or draws an answer there; it never clicks. For 'where is \
          the export button', 'show me how' (one call per step), 'show me the conversion rate' (say the \
          number it answers) and what is easier to see: a card, diagram, chart, timeline, checklist, \
-         web sources. Only asked what a figure is: read it with browser_task or screen_process. \
+         sources, molecule, 3D model. Only asked a figure: read it with browser_task or screen_process. \
          When several fit, ask which.",
         move |args: &Args, ctx: &ToolCtx| show(args, ctx, &drawn),
     )
@@ -463,7 +468,7 @@ pub(crate) fn register(reg: &mut Registry) {
         diagram = nodes and edges, for how something works or flows | step = highlight one box of the diagram: \
         call it, say that box's sentence, call it for the next | sources = web pages an answer came from | \
         bar_chart = compare amounts | line_chart = change over time | timeline = dated events | checklist = \
-        things to do | clear = take everything away. Cards stay side by side; the same title replaces its card"))
+        things to do | molecule, model = something in 3D that turns, from shape or points and links | clear = take everything away. Cards stay side by side; the same title replaces its card"))
     .param("target", string("The words that are visible on the thing (Export, Format), exactly. For a number, the words it stands under or beside (Conversion rate): the number itself is marked and told. For card: what to put it beside; omit for none"))
     .param("request", string("What the user asked, in their own words; it tells a number from its label and a button from a heading. After a question which one is meant: the first request and the answer"))
     .param("style", string("Leave out unless the user asks for a look: ring | hover | underline | highlight | spotlight | frame | arrow"))
@@ -475,6 +480,13 @@ pub(crate) fn register(reg: &mut Registry) {
     .param("nodes", array(node, "diagram: at most 16 boxes, in reading order"))
     .param("edges", array(edge, "diagram: the arrows"))
     .param("node", string("step: the id of the box; with commas for a few that belong together. At most 10 steps for one diagram"))
+    .param("shape", string("molecule: its name or formula (caffeine, CO2); common ones are built in. model: cube | \
+        pyramid | sphere | cylinder | cone | torus | tetrahedron | octahedron | dodecahedron | icosahedron. \
+        For any other: its name, with points and links"))
+    .param("points", strings("model: 'x, y, z' for each corner, y up, at most 200. molecule: the element of each \
+        atom, 'C', hydrogens too, at most 60"))
+    .param("links", strings("What is joined, by place in points, from 0: '0-1'; a double bond '0-1=2', a triple \
+        one '0-1=3'"))
     .required(&["action"])
     .platforms(&["macos"])
     .repeat(3);

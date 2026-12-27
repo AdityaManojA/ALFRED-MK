@@ -6,6 +6,7 @@ mod cards;
 mod claude;
 mod code;
 mod meaning;
+mod models;
 mod show;
 mod skills;
 

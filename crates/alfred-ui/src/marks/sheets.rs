@@ -6,6 +6,7 @@ use egui::{Color32, Rect, Vec2, pos2, vec2};
 
 use super::draw::{self, CELL, Cell, LIT, Prim};
 use super::flow;
+use super::model;
 use super::scene::{Ink, LINE, wrap};
 
 /// Width of one line: text, size, bold.
@@ -36,6 +37,13 @@ pub(crate) fn name(body: &Body) -> &'static str {
         Body::Chart { .. } => "chart",
         Body::Timeline(_) => "timeline",
         Body::Checklist(_) => "checklist",
+        Body::Model { names, .. } => {
+            if names.is_empty() {
+                "3D model"
+            } else {
+                "molecule"
+            }
+        }
     }
 }
 /// The width a card asks for before anyone resized it.
@@ -43,6 +51,7 @@ pub(crate) fn width(body: &Body) -> f32 {
     match body {
         Body::Flow { .. } => 760.0,
         Body::Chart { .. } => 420.0,
+        Body::Model { .. } => 380.0,
         _ => 350.0,
     }
 }
@@ -103,6 +112,9 @@ pub(crate) fn sheet(body: &Body, room: Vec2, grown: bool, lit: &[usize], measure
         Body::Chart { line: false, points } => pen.bars(points, room.x),
         Body::Chart { line: true, points } => {
             pen.curve(points, vec2(room.x, if grown { room.y.max(120.0) } else { 189.0 }));
+        }
+        Body::Model { points, names, lines } => {
+            return model::sheet(points, names, lines, room, model::START, measure);
         }
         Body::Flow { nodes, edges } => (boxes, ways) = pen.flow(nodes, edges, room, grown, lit),
     }
@@ -340,8 +352,9 @@ pub(crate) fn around(boxes: &[Rect], which: &[usize]) -> Option<Rect> {
 /// As much of the picture as is there after `share` of its letters are typed.
 pub(crate) fn typed(prims: Vec<Prim>, share: f32) -> Vec<Prim> {
     let count = |p: &Prim| if let Prim::Text { text, .. } = p { text.chars().count() } else { 0 };
-    let mut budget = (prims.iter().map(count).sum::<usize>() as f32 * share).ceil() as usize;
-    if share >= 1.0 {
+    let all = prims.iter().map(count).sum::<usize>();
+    let mut budget = (all as f32 * share).ceil() as usize;
+    if share >= 1.0 || all == 0 {
         return prims;
     }
     let mut out = vec![];
