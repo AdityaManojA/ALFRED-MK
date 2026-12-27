@@ -17,7 +17,7 @@ use crate::session::{Bye, ByeStage, Call, Phase, Task, wake_enabled};
 use crate::state::{SendKind, Turn};
 use crate::tags::untagged;
 
-const RECONNECT_KEYS: [&str; 10] = [
+const RECONNECT_KEYS: [&str; 14] = [
     "voice_name",
     "thinking_enabled",
     "proactive_audio",
@@ -28,6 +28,10 @@ const RECONNECT_KEYS: [&str; 10] = [
     "language",
     "model_live",
     "notes_folder",
+    "notes_raw",
+    "notes_context",
+    "notes_research",
+    "notes_projects",
 ];
 pub(crate) const WAKE_WORD: &str = "wake word";
 const DREW: &str =

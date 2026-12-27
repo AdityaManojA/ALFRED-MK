@@ -82,7 +82,8 @@ fn web_search(args: &Args, ctx: &ToolCtx) -> Res<String> {
         return Ok(format!("I found nothing on the web for {query}."));
     }
     ctx.show(&format!("Search: {query}"), &text);
-    Ok(spoken(&text, 1200))
+    let kept = if mode == "research" { ctx.keep_research(&query, &text) } else { "" };
+    Ok(spoken(&text, 1200) + kept)
 }
 
 fn news_brief(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -179,6 +180,22 @@ pub(crate) mod tests {
         assert_eq!(said, "Paris is the capital of France.");
         assert_eq!(*search.asked.lock(), [("capital of France".into(), "search".into())]);
         assert_eq!(shown(&bed), [("Search: capital of France".into(), said)]);
+    }
+
+    #[test]
+    fn research_is_kept_in_the_notes_and_nothing_else_is() {
+        let (bed, _) = bed();
+        let notes = bed.core.paths.user_home().join("Documents/Vault");
+        std::fs::create_dir_all(&notes).unwrap();
+        bed.core.config.set("notes_folder", notes.to_string_lossy().into()).unwrap();
+        let research = |mode: &str| bed.call("web_search", json!({"query": "fusion", "mode": mode}));
+        assert_eq!(research("research"), "Paris is the capital of France.", "no research area yet");
+        let folder = bed.core.guard.create_area(alfred_core::guard::Area::Research).unwrap();
+        research("search");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(research("research").ends_with("It is saved in your research folder."));
+        assert!(folder.join("2026-03-10 fusion.md").is_file());
+        assert_eq!(bed.core.store.undo(), "Moved the saved research to the Trash.");
     }
 
     #[test]

@@ -249,7 +249,11 @@ fn queue_background_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
             llm.text(&Ask::smart(ask).timeout(60.0))
         });
         let text = match answer.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-            Some(answer) => format!("{kind}: {}", head(answer, cap)),
+            Some(answer) => {
+                let title = if payload.is_empty() { &kind } else { &payload };
+                let kept = if lower.contains("research") { later.keep_research(title, answer) } else { "" };
+                format!("{kind}: {}{kept}", head(answer, cap))
+            }
             None => {
                 let why = llm.trouble().unwrap_or_default();
                 format!("The {kind} task produced no result. {why}").trim_end().to_owned()

@@ -1,0 +1,76 @@
+# Builds the archives that scripts/install.sh and install.ps1 fetch. Runs for a version tag only.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+      - run: scripts/package_release.sh ${{ matrix.name }}
+      - name: The packed program starts
+        if: matrix.name != 'macos-x86_64'
+        run: |
+          mkdir -p "$RUNNER_TEMP/data"
+          export ALFRED_ROOT="$RUNNER_TEMP/data"
+          case "$RUNNER_OS" in
+            macOS) program=dist/Alfred.app/Contents/MacOS/Alfred ;;
+            Windows) program=dist/alfred/alfred.exe ;;
+            *) program=dist/alfred/alfred ;;
+          esac
+          "$program" --tools | tee "$RUNNER_TEMP/tools.txt"
+          grep -q web_search "$RUNNER_TEMP/tools.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/alfred-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Checksums and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp scripts/install.sh scripts/install.ps1 files/
+          cd files
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Alfred ${GITHUB_REF_NAME#v}" --generate-notes *

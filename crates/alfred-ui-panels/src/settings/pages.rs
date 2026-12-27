@@ -3,6 +3,19 @@ use super::*;
 
 /// "## <version>, <date>" starts a version, "- " a line. The newest is on top.
 const NEWS: &str = include_str!("../../../../spec/whats_new.txt");
+/// Seconds in which a page that was turned to appears.
+const FADE_S: f64 = 0.12;
+
+/// Of the page on show. `shown` is the page drawn last and since when; the first one is there at once.
+fn opacity(shown: &mut Option<(usize, f64)>, page: usize, now: f64, still: bool) -> f32 {
+    let since = match *shown {
+        Some((last, since)) if last == page => since,
+        Some(_) if !still => now,
+        _ => f64::NEG_INFINITY,
+    };
+    *shown = Some((page, since));
+    ((now - since) / FADE_S).min(1.0) as f32
+}
 
 impl SettingsSheet {
     /// The list of pages on the left.
@@ -18,6 +31,16 @@ impl SettingsSheet {
                 }
             });
         });
+    }
+
+    /// Before the rows of a page. Nothing is drawn again once the page is all there.
+    pub(super) fn fade(&mut self, ui: &mut Ui) {
+        let now = ui.input(|i| i.time);
+        let seen = opacity(&mut self.shown, self.page, now, self.platform.reduce_motion());
+        if seen < 1.0 {
+            ui.multiply_opacity(seen);
+            ui.ctx().request_repaint();
+        }
     }
 
     pub(super) fn page_skills(&mut self, ui: &mut Ui) {
@@ -69,6 +92,19 @@ impl SettingsSheet {
 
 #[cfg(test)]
 mod tests {
+    use super::opacity;
+
+    #[test]
+    fn a_page_that_was_turned_to_fades_in() {
+        for (still, first) in [(false, 0.0), (true, 1.0)] {
+            let mut shown = None;
+            assert_eq!(opacity(&mut shown, 0, 5.0, still), 1.0, "the sheet just opened");
+            assert_eq!(opacity(&mut shown, 3, 9.0, still), first);
+            assert_eq!(opacity(&mut shown, 3, 9.06, still) < 0.6, !still);
+            assert_eq!(opacity(&mut shown, 3, 9.13, still), 1.0);
+        }
+    }
+
     #[test]
     fn the_newest_entry_is_this_version() {
         let first = super::NEWS.lines().next().unwrap();

@@ -160,6 +160,16 @@ pub(crate) fn show_tick(ui: &mut Ui, age: f64, still: bool) {
     cells(ui.painter(), rect.min, tick, theme::WHITE);
 }
 
+// ---- small signs in a list, in a square of 5 cells ----
+pub(crate) const FOUND: [Cell; 5] = [(0, 2), (1, 3), (2, 2), (3, 1), (4, 0)];
+pub(crate) const DOT: [Cell; 9] = [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2), (1, 3), (2, 3), (3, 3)];
+pub(crate) const HOLLOW: [Cell; 8] = [(1, 1), (2, 1), (3, 1), (1, 2), (3, 2), (1, 3), (2, 3), (3, 3)];
+pub(crate) const POINT: [Cell; 1] = [(2, 2)];
+pub(crate) fn pixels(ui: &mut Ui, sign: &[Cell], colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(5.0 * CELL), Sense::hover());
+    cells(ui.painter(), rect.min, sign.iter().copied(), colour);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

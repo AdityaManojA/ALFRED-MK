@@ -76,7 +76,7 @@ check_replaceable() {
 # A local self-signed identity, when the keychain has one, keeps the signature (and so the
 # privacy permissions) the same across rebuilds.
 LOCAL_ID="Alfred Local Signing"
-if [[ -z "${ALFRED_SIGN_ID:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -q "\"$LOCAL_ID\""; then
+if [[ -z "${ALFRED_SIGN_ID:-}${ALFRED_RELEASE:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -q "\"$LOCAL_ID\""; then
   ALFRED_SIGN_ID="$LOCAL_ID"
 fi
 
@@ -128,7 +128,7 @@ check_replaceable
 mkdir -p "$FOLDER"
 
 (cd "$ROOT" && cargo build --release -p alfred)
-BIN="$TARGET_DIR/release/alfred"
+BIN="$TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/alfred"
 [[ -x "$BIN" ]] || fail "The release binary was not found at $BIN."
 
 # The staging folder sits next to the destination, so the final move is a rename.
@@ -152,7 +152,8 @@ for image in "$ROOT"/config/*.png "$ROOT"/config/*.ico; do
   cp "$image" "$RES/config/"
 done
 # The data folder: where the user's keys, memory and playlist are read and written.
-printf '%s\n' "$ROOT" > "$RES/data_root.txt"
+# A release for other computers has none: it uses ~/.alfred/data.
+[[ -n "${ALFRED_RELEASE:-}" ]] || printf '%s\n' "$ROOT" > "$RES/data_root.txt"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

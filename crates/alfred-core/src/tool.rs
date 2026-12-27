@@ -231,6 +231,27 @@ impl ToolCtx {
     pub fn may_act(&self) -> Res<()> {
         self.core.config.may_act()
     }
+    /// Keeps finished research in the notes' research area. What to add to the answer: nothing when there is
+    /// no such area, or for a private question.
+    pub fn keep_research(&self, title: &str, text: &str) -> &'static str {
+        let day = self.core.clock.now().date();
+        match (!self.private).then(|| self.core.guard.save_research(title, text, day)).flatten() {
+            None => "",
+            Some(Ok(path)) => {
+                let platform = self.platform.clone();
+                let undo = move || match platform.trash(&path.to_string_lossy()) {
+                    Ok(()) => "Moved the saved research to the Trash.".to_owned(),
+                    Err(e) => e.say,
+                };
+                self.core.store.push_undo("save research", Box::new(undo));
+                " It is saved in your research folder."
+            }
+            Some(Err(e)) => {
+                log::warn!("research.not_saved {e}");
+                " I could not save it in your research folder."
+            }
+        }
+    }
     /// Parks a destructive action behind the on-screen Yes/No. Return this unchanged.
     pub fn confirm(
         &self,

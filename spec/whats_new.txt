@@ -17,3 +17,6 @@
 - Alfred is written in Rust now: one program, no Python.
 - The guide shows how to draw around something, waits until a step is done, and offers a way past it.
 - A small card beside System Settings says what to turn on. Drag Alfred's icon from it onto the list; it says "All set!" when it works.
+- Four areas in your notes: raw, context, research and projects. Create or choose them in Settings, Data. Alfred saves his research in the research one and writes nowhere else in your notes.
+- Connections: the apps Alfred reaches through Claude, with their state. In Settings, Connections.
+- One line installs Alfred on macOS, Windows and Linux, once a release is published.

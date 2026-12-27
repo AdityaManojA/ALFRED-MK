@@ -52,7 +52,8 @@ pub(crate) fn register(reg: &mut Registry) {
             "path",
             string(
                 "File or folder path, or a shortcut: desktop, downloads, documents, pictures, \
-                 music, videos, home, also 'documents/sub/file.txt'. Default desktop.",
+                 music, videos, home, also 'documents/sub/file.txt', or notes for the user's own notes, \
+                 also 'notes/projects/<name>'. Default desktop.",
             ),
         )
         .param("destination", string("Target folder or path for move and copy."))

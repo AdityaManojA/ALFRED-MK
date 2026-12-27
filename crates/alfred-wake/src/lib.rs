@@ -4,6 +4,7 @@ mod enrol;
 mod fbank;
 mod features;
 mod head;
+#[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), path = "onnx_none.rs")]
 mod onnx;
 mod voiceprint;
 
@@ -13,6 +14,9 @@ use alfred_core::paths::Paths;
 use alfred_core::{Boot, Res};
 
 pub fn install(boot: &mut Boot) -> Res<()> {
+    if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        return Ok(()); // no wake word, so he does not go to sleep either
+    }
     let core = &boot.core;
     let voice = voiceprint::Voiceprint::new(core.clone(), Box::new(voiceprint::Campplus::new(&core.paths)));
     let voice = Arc::new(voice);

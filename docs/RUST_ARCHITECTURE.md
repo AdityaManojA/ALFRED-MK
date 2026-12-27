@@ -32,9 +32,9 @@ crates/                 one directory per crate, section 3
 models/                 alfred.onnx, speaker_verifier.onnx, melspectrogram.onnx*, embedding_model.onnx*
 assets/  Icons/  config/ (shipped images and protocols.yaml)
 spec/                   legacy_tools.json, prompt.txt, python-docs/
-scripts/                make_macos_app.sh, install.sh
+scripts/                make_macos_app.sh, package_release.sh, install.sh, install.ps1
 docs/                   this file, RUST_CONTRACTS.md, INSTALL.md
-.github/workflows/      ci.yml
+.github/workflows/      ci.yml, release.yml (version tags only)
 ```
 
 `*` Copied from the `openwakeword` Python package, where the Python app gets them.
@@ -67,7 +67,7 @@ dependencies only for macOS.
 
 | Crate | Modules (all under `src/`) | Extra dependencies |
 |---|---|---|
-| **alfred-core** | `error` one error type; `paths` every path; `config` settings; `keys` the global shortcuts, their names and what clashes; `store` atomic JSON and undo; `bus` events, meter; `marks` what is pointed at on the screen (`Event::Marks`), and `Pointing`, the marks of one job; `job` what the screen is told of a tool at work (`Event::Job`) and the way back for Stop; `tunables` timing constants; `time` clock, timers, workers; `proc` the only process launcher; `net` the only HTTP client; `cache` TTL cache; `guard` path policy; `text` formatting and matching; `logging` file log, redaction, crash log; `confirm` on-screen Yes/No; `tool` registry; `services` traits and bag; `platform` OS traits; `audio`, `link`, `ui` traits; `boot` Core and Boot; `testkit` fakes | reqwest, rustls, tokio, regex, url, serde, tempfile (testkit), unix: libc |
+| **alfred-core** | `error` one error type; `paths` every path; `config` settings; `keys` the global shortcuts, their names and what clashes; `store` atomic JSON and undo; `bus` events, meter; `marks` what is pointed at on the screen (`Event::Marks`), and `Pointing`, the marks of one job; `job` what the screen is told of a tool at work (`Event::Job`) and the way back for Stop; `tunables` timing constants; `time` clock, timers, workers; `proc` the only process launcher; `net` the only HTTP client; `cache` TTL cache; `guard` path policy, with the four areas of the notes; `claude` the claude command and its connections; `text` formatting and matching; `logging` file log, redaction, crash log; `confirm` on-screen Yes/No; `tool` registry; `services` traits and bag; `platform` OS traits; `audio`, `link`, `ui` traits; `boot` Core and Boot; `testkit` fakes | reqwest, rustls, tokio, regex, url, serde, tempfile (testkit), unix: libc |
 | **alfred-ui-kit** | `lib` palette, fonts, frame, `Overlay`, `UiDeps` | egui |
 | alfred-platform-mac | `lib` the Platform impl; `apps` open, quit, front app and its notifications; `sound` volume, mute, mic mute (CoreAudio), player volumes; `input` keys, mouse, paste, clipboard; `system` power, toggles, brightness, wallpaper, notify, trash, login item, dock icon; `permissions` tests, asks for and repairs what macOS allows | url, mac: objc2, block2, objc2-foundation, -app-kit, -core-foundation, -core-graphics, -application-services, -core-audio, libc, trash |
 | alfred-mac-drivers | `lib`; `osa` AppleScript runner and its error sentences; `page` browser tabs; `page_js` page scripts; `ax` Accessibility snapshot, press, type, menus, windows; `ax_ffi` the C calls | regex, url, mac: objc2, objc2-foundation, -app-kit, -application-services, -core-foundation, -core-graphics |
@@ -301,6 +301,7 @@ is no `enigo`: keys and mouse are CGEvent through objc2-core-graphics.
 ## 12. Limits known now
 
 - The wire format was taken from the Python SDK's output, not from a live session.
-- Windows and Linux could not be compiled on this machine; CI is the first check.
+- Windows, Linux and Intel macOS pass `cargo check` on this machine (`-Z build-std`, with a stand-in C compiler
+  for Windows and Linux). Intel macOS also links; none of the three was ever run here.
 - The openWakeWord project licenses its pre-trained models CC BY-NC-SA 4.0. They are needed at
   runtime, as in the Python app; keep that in mind before selling or relicensing Alfred.
