@@ -304,6 +304,15 @@ fn only_a_quota_that_is_used_up_is_told() {
 }
 
 #[test]
+fn a_watch_sends_medium_pictures() {
+    let (bed, g) = bed();
+    says(&bed, FAST[0], "{}");
+    g.json(&Ask::fast("q").medium_pictures());
+    let Body::Json(body) = &bed.net.sent.lock()[0].body else { panic!() };
+    assert_eq!(body["generationConfig"]["mediaResolution"], "MEDIA_RESOLUTION_MEDIUM");
+}
+
+#[test]
 fn json_asks_for_json_and_tolerates_fences() {
     let (bed, g) = bed();
     says(&bed, FAST[0], "Sure:\n```json\n{\"a\": [1, 2]}\n```");

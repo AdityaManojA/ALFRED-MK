@@ -315,6 +315,9 @@ impl Llm for Gemini {
             let level = if self.config.lite() { "low" } else { "medium" };
             kind["thinkingConfig"] = json!({"thinkingLevel": level});
         }
+        if ask.medium_pictures {
+            kind["mediaResolution"] = "MEDIA_RESOLUTION_MEDIUM".into();
+        }
         let text = self.ask(ask, Some(("generationConfig", kind)))?;
         let found = parse_json(&text);
         if found.is_none() {

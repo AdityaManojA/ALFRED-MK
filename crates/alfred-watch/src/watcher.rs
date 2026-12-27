@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Weak};
 
 use alfred_core::bus::Level;
-use alfred_core::services::{Ask, Memory, Prompt, Watch};
+use alfred_core::services::{Ask, Capture, Memory, Prompt, Watch};
 use alfred_core::store::JsonExt;
 use alfred_core::text::squeeze;
 use alfred_core::time::TimerSlot;
@@ -24,6 +24,13 @@ const MAX_INTERVAL_S: f64 = 3600.0;
 pub(crate) const DEFAULT_INTERVAL_S: f64 = 60.0;
 /// Failed checks in a row before a screen watch is given up.
 const MAX_FAILURES: u32 = 3;
+/// An unchanged screen is not shown to the model again, except every tenth time and after this long:
+/// the menu bar is not compared.
+const SAME_MAX: u32 = 9;
+const SAME_MAX_S: f64 = 600.0;
+/// A watch this long without a result looks half as often, and again after as long, down to SLOW_S.
+const LONG_S: f64 = 3600.0;
+const SLOW_S: f64 = 300.0;
 /// Timers stand still while the machine sleeps.
 const RECHECK_S: f64 = 300.0;
 
@@ -81,6 +88,14 @@ struct Screen {
     /// None while a check is in flight.
     due: Option<f64>,
     fails: u32,
+    /// The last picture the model judged, and when.
+    seen: Option<Arc<Capture>>,
+    seen_at: f64,
+    /// Checks since then that did not ask it.
+    skipped: u32,
+    slower_at: f64,
+    /// The user knows that it looks less often.
+    told: bool,
 }
 
 #[derive(Default)]
@@ -360,7 +375,7 @@ impl Watcher {
             interval_s.clamp(MIN_INTERVAL_S, MAX_INTERVAL_S)
         };
         let _op = self.op.lock();
-        let due = Some(self.now() + interval);
+        let now = self.now();
         {
             let mut state = self.state.lock();
             if state.screens.iter().any(|w| w.goal.to_lowercase() == goal.to_lowercase()) {
@@ -371,7 +386,18 @@ impl Watcher {
             }
             state.last_id += 1;
             let id = state.last_id;
-            state.screens.push(Screen { id, goal: goal.clone(), interval, due, fails: 0 });
+            state.screens.push(Screen {
+                id,
+                goal: goal.clone(),
+                interval,
+                due: Some(now + interval),
+                fails: 0,
+                seen: None,
+                seen_at: now,
+                skipped: 0,
+                slower_at: now + LONG_S,
+                told: false,
+            });
         }
         self.changed();
         Ok(format!("Watching the screen for: {goal}. I look every {interval:.0} seconds."))
@@ -401,6 +427,7 @@ impl Watcher {
             let mut state = self.state.lock();
             for w in &mut state.screens {
                 w.interval = (w.interval * factor).clamp(MIN_INTERVAL_S, MAX_INTERVAL_S);
+                w.slower_at = now + LONG_S; // the user chose this pace
                 let next = now + w.interval;
                 w.due = w.due.map(|d| if factor < 1.0 { d.min(next) } else { next });
             }
@@ -411,9 +438,22 @@ impl Watcher {
         format!("I now look at the screen every {fastest:.0} seconds.")
     }
 
-    /// Blocking: one capture and one model verdict. Err is what to say about a failed check.
-    fn look(&self, goal: &str) -> Res<Option<Value>> {
-        let shot = self.services.vision.need()?.screen(1)?;
+    /// Blocking: one capture and one model verdict, with the picture it is about. None: nothing new to see,
+    /// so nobody was asked. Err is what to say about a failed check.
+    fn look(&self, w: &Screen) -> Res<Option<(Option<Value>, Capture)>> {
+        let vision = self.services.vision.need()?;
+        if vision.screen_off() {
+            return Ok(None);
+        }
+        let shot = vision.screen(1)?;
+        let may_skip = w.skipped < SAME_MAX && self.now() - w.seen_at < SAME_MAX_S;
+        if let Some(seen) = w.seen.as_ref().filter(|_| may_skip)
+            && seen.context == shot.context
+            && vision.same(&seen.jpeg, &shot.jpeg)
+        {
+            return Ok(None);
+        }
+        let goal = &w.goal;
         let llm = self.services.llm.need()?;
         let prompt = format!(
             "You are checking a screenshot for a watch the user asked for.\nGoal: {goal}\n{}\n\
@@ -423,18 +463,23 @@ impl Watcher {
              it can no longer happen (an error, a crash, a cancelled job), otherwise \"waiting\".",
             shot.context
         );
-        let answer = llm.json(&Ask::fast(prompt).part(shot.jpeg, "image/jpeg"));
+        let answer = llm.json(&Ask::fast(prompt).part(shot.jpeg.clone(), "image/jpeg").medium_pictures());
         match llm.trouble().filter(|_| answer.is_none()) {
             Some(why) => Err(AlfredError::user(why)),
-            None => Ok(answer),
+            None => Ok(Some((answer, shot))),
         }
     }
 
     fn check_screen(&self, w: Screen) {
-        let mut state = String::new();
+        let (mut state, mut judged) = (String::new(), None);
         // a watch must never be left waiting on a dead check
-        let note = match catch_unwind(AssertUnwindSafe(|| self.look(&w.goal))) {
-            Ok(Ok(Some(v))) if v.is_object() => {
+        let note = match catch_unwind(AssertUnwindSafe(|| self.look(&w))) {
+            Ok(Ok(None)) => {
+                state = "waiting".into();
+                String::new()
+            }
+            Ok(Ok(Some((Some(v), shot)))) if v.is_object() => {
+                judged = Some(Arc::new(shot));
                 state = v.s("state").to_lowercase();
                 if state.is_empty() {
                     state = "waiting".into();
@@ -446,6 +491,7 @@ impl Watcher {
             Err(_) => "The check failed.".into(),
         };
         let op = self.op.lock();
+        let mut slower = None;
         let done = {
             let now = self.now();
             let mut st = self.state.lock();
@@ -458,16 +504,31 @@ impl Watcher {
             if done {
                 st.screens.remove(at);
             } else {
+                match judged {
+                    Some(shot) => (live.seen, live.seen_at, live.skipped) = (Some(shot), now, 0),
+                    None => live.skipped += 1,
+                }
+                if now >= live.slower_at && live.interval < SLOW_S {
+                    live.interval = (live.interval * 2.0).min(SLOW_S);
+                    live.slower_at = now + LONG_S;
+                    slower = Some(live.interval).filter(|_| !std::mem::replace(&mut live.told, true));
+                }
                 live.due = Some(now + live.interval);
             }
             done
         };
         self.changed();
         drop(op);
+        let goal = &w.goal;
+        if let Some(every) = slower {
+            let text = format!(
+                "Still watching for: {goal}. It takes long, so I look every {every:.0} seconds now, and later less often."
+            );
+            self.core.bus.toast(text, Level::Info); // spoken it would cost a model turn
+        }
         if !done {
             return;
         }
-        let goal = &w.goal;
         let prompt = if state.is_empty() {
             Prompt::announce(format!("I stopped watching for {goal}: I could not check the screen. {note}"))
         } else {

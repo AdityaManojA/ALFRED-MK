@@ -41,6 +41,12 @@ impl Vision for VisionService {
     fn area(&self, at: Area) -> Res<Capture> {
         screen::area(self, at)
     }
+    fn screen_off(&self) -> bool {
+        screen::off()
+    }
+    fn same(&self, one: &[u8], other: &[u8]) -> bool {
+        screen::same(one, other)
+    }
     fn camera(&self) -> Res<Capture> {
         camera::capture(self)
     }

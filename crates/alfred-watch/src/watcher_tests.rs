@@ -187,6 +187,56 @@ fn screen_watch_gives_up_after_three_failed_checks() {
 }
 
 #[test]
+fn an_unchanged_or_dark_screen_is_not_shown_to_the_model() {
+    let (bed, f, w) = rig();
+    (0..20).for_each(|_| bed.llm.reply(json!({"state": "waiting", "note": ""})));
+    let asked = || bed.llm.asked.lock().len();
+    w.watch_screen("the build finishes", 30.0).unwrap();
+    bed.time.advance(31.0);
+    assert_eq!(asked(), 1);
+    *f.vision.same.lock() = true;
+    bed.time.advance(9.0 * 30.0);
+    assert_eq!((asked(), *f.vision.shots.lock()), (1, 10));
+    bed.time.advance(30.0);
+    assert_eq!(asked(), 2, "every tenth look is a real one");
+    *f.vision.same.lock() = false;
+    bed.time.advance(30.0);
+    assert_eq!(asked(), 3);
+    *f.vision.off.lock() = true;
+    bed.time.advance(1200.0);
+    assert_eq!((asked(), *f.vision.shots.lock()), (3, 12));
+    *f.vision.off.lock() = false;
+    bed.time.advance(30.0);
+    assert_eq!(asked(), 4);
+    assert!(bed.session.said.lock().is_empty());
+
+    // a slow watch does not wait for ten of its intervals
+    w.stop_all();
+    *f.vision.same.lock() = true;
+    w.watch_screen("the export is done", 900.0).unwrap();
+    bed.time.advance(1801.0);
+    assert_eq!(asked(), 6);
+}
+
+#[test]
+fn a_long_watch_looks_less_often_and_says_so_once() {
+    let (bed, f, w) = rig();
+    *f.vision.same.lock() = true;
+    (0..99).for_each(|_| bed.llm.reply(json!({"state": "waiting", "note": ""})));
+    w.watch_screen("the render is done", 60.0).unwrap();
+    bed.time.advance(3590.0);
+    assert!(w.summary().contains("every 60 seconds"));
+    for (secs, every) in [(200.0, 120), (3600.0, 240), (3900.0, 300), (3900.0, 300)] {
+        bed.time.advance(secs);
+        assert!(w.summary().contains(&format!("every {every} seconds")), "{every}: {}", w.summary());
+    }
+    assert_eq!(bed.seen(EventKind::Toast).len(), 1);
+    assert_eq!(w.pace(0.5), "I now look at the screen every 150 seconds.");
+    bed.time.advance(3000.0);
+    assert!(w.summary().contains("every 150 seconds"));
+}
+
+#[test]
 fn quieter_and_louder_change_the_pace() {
     let (bed, f, w) = rig();
     assert_eq!(w.pace(2.0), "No screen watch is running.");

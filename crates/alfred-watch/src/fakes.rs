@@ -37,6 +37,8 @@ impl Memory for FakeMemory {
 pub struct FakeVision {
     pub shots: Mutex<usize>,
     pub error: Mutex<Option<String>>,
+    pub same: Mutex<bool>,
+    pub off: Mutex<bool>,
 }
 impl Vision for FakeVision {
     fn screen(&self, _: u32) -> Res<Capture> {
@@ -47,6 +49,12 @@ impl Vision for FakeVision {
                 Ok(Capture { jpeg: b"jpeg".to_vec(), context: "App: Xcode".into(), ..Default::default() })
             }
         }
+    }
+    fn screen_off(&self) -> bool {
+        *self.off.lock()
+    }
+    fn same(&self, _: &[u8], _: &[u8]) -> bool {
+        *self.same.lock()
     }
     fn camera(&self) -> Res<Capture> {
         Err(AlfredError::unsupported())

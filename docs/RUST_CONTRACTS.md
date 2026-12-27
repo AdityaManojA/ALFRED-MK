@@ -2439,11 +2439,13 @@ pub struct Ask {
     pub prompt: String,
     pub tier: Tier,
     pub parts: Vec<(Vec<u8>, String)>,
+    /// json(): pictures at medium resolution, half the tokens. Too coarse to find a small icon.
+    pub medium_pictures: bool,
     pub timeout_s: f64,
 }
 impl Ask {
     pub fn fast(prompt: impl Into<String>) -> Self {
-        Self { prompt: prompt.into(), tier: Tier::Fast, parts: vec![], timeout_s: 20.0 }
+        Self { prompt: prompt.into(), tier: Tier::Fast, parts: vec![], medium_pictures: false, timeout_s: 20.0 }
     }
     pub fn smart(prompt: impl Into<String>) -> Self {
         Self { tier: Tier::Smart, ..Self::fast(prompt) }
@@ -2454,6 +2456,10 @@ impl Ask {
     /// An image, audio or PDF part.
     pub fn part(mut self, bytes: Vec<u8>, mime: &str) -> Self {
         self.parts.push((bytes, mime.into()));
+        self
+    }
+    pub fn medium_pictures(mut self) -> Self {
+        self.medium_pictures = true;
         self
     }
     pub fn timeout(mut self, s: f64) -> Self {
@@ -2581,6 +2587,10 @@ pub trait Vision: Send + Sync {
     fn screen(&self, monitor: u32) -> Res<Capture>;
     /// Only this part of the desktop.
     fn area(&self, at: crate::marks::Area) -> Res<Capture> { /* unsupported */ }
+    /// The screen is locked or the display sleeps: a picture of it shows nothing.
+    fn screen_off(&self) -> bool { false }
+    /// Two pictures of the screen look the same, the menu bar with its clock aside. False when unsure.
+    fn same(&self, one: &[u8], other: &[u8]) -> bool { false }
     fn camera(&self) -> Res<Capture>;
     fn close_camera(&self) -> String;
     fn ocr(&self, image: &[u8]) -> Res<Vec<OcrLine>>;

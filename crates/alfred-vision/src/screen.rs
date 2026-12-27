@@ -92,6 +92,42 @@ pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
     Err(refusal(v))
 }
 
+/// Locked, or the main display sleeps.
+#[cfg(target_os = "macos")]
+pub fn off() -> bool {
+    use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
+    use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID, CGSessionCopyCurrentDictionary};
+    if CGDisplayIsAsleep(CGMainDisplayID()) {
+        return true;
+    }
+    let Some(session) = CGSessionCopyCurrentDictionary() else { return false };
+    // SAFETY: a property list whose keys are strings.
+    let session = unsafe { session.cast_unchecked::<CFString, CFType>() };
+    // Not in Apple's headers. It is there only while the screen is locked.
+    let locked = session.get(&CFString::from_static_str("CGSSessionScreenIsLocked"));
+    locked.is_some_and(|v| {
+        let number = v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i32);
+        v.downcast_ref::<CFBoolean>().map_or(number.is_some_and(|n| n != 0), CFBoolean::as_bool)
+    })
+}
+// shortcut: macOS only, a watch on another system also asks about a locked screen
+#[cfg(not(target_os = "macos"))]
+pub fn off() -> bool {
+    false
+}
+
+/// Every pixel counts, so one changed word is a change; a small threshold is for the JPEG.
+pub fn same(one: &[u8], other: &[u8]) -> bool {
+    const NOISE: u8 = 24;
+    let open = |b| image::load_from_memory(b).ok().map(image::DynamicImage::into_rgb8);
+    let (Some(a), Some(b)) = (open(one), open(other)) else { return false };
+    // the menu bar: 4 percent of a MacBook's screen, and to the end of the JPEG block it is in
+    let bar = if cfg!(target_os = "macos") { (a.height() / 25).next_multiple_of(16) } else { 0 };
+    let from = (bar * a.width() * 3) as usize;
+    a.dimensions() == b.dimensions()
+        && a.as_raw().iter().zip(b.as_raw()).skip(from).all(|(x, y)| x.abs_diff(*y) <= NOISE)
+}
+
 fn window(v: &VisionService) -> String {
     let (app, title) = v.platform.frontmost();
     let or = |s: String, other: &str| if s.is_empty() { other.to_owned() } else { s };
@@ -200,6 +236,27 @@ mod tests {
         let crop = service(&bed, Arc::new(proc)).area(at).unwrap();
         assert_eq!(*place.lock(), "-200,30,120,60");
         assert!(crop.jpeg.starts_with(b"\xff\xd8") && crop.note == NOTE);
+    }
+
+    #[test]
+    fn one_changed_word_is_a_change_and_the_clock_is_not() {
+        let shot = |x: u32, y: u32, w: u32| {
+            let mut page = image::RgbImage::from_pixel(640, 400, image::Rgb([30, 30, 30]));
+            for (dx, dy) in (0..w).flat_map(|dx| (0..14).map(move |dy| (dx, dy))).filter(|(dx, _)| dx % 5 < 2)
+            {
+                page.put_pixel(x + dx, y + dy, image::Rgb([220, 220, 220]));
+            }
+            fit_jpeg(DynamicImage::ImageRgb8(page)).unwrap()
+        };
+        let before = shot(300, 200, 50);
+        assert!(same(&before, &shot(300, 200, 50)));
+        assert!(!same(&before, &shot(300, 200, 42)), "one letter shorter");
+        assert!(!same(&before, &shot(305, 206, 50)));
+        assert_eq!(same(&shot(560, 1, 50), &shot(560, 1, 42)), cfg!(target_os = "macos"));
+        assert!(!same(&before, b"no picture"));
+        let small = fit_jpeg(DynamicImage::new_rgb8(320, 200)).unwrap();
+        assert!(!same(&before, &small));
+        off(); // whatever it says, it must not crash
     }
 
     #[cfg(target_os = "macos")]
