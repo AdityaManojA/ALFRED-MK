@@ -338,3 +338,27 @@ fn a_click_of_alfred_goes_through_the_cards_for_a_moment() {
     assert!(!s.lets_through(5.5 + wait) && wait < 1.0);
     assert_eq!(s.next(5.5 + wait), None);
 }
+
+#[test]
+fn no_card_lies_under_the_capsule() {
+    let mut s = scene();
+    let capsule = Rect::from_min_size(pos2(645.0, 38.0), vec2(420.0, 26.0));
+    // Beside a thing whose free side would put it at the top centre.
+    let by = Area { x: 645.0, y: 180.0, w: 420.0, h: 900.0 };
+    let mark =
+        |by| Mark::Board { title: "T".into(), body: Body::Points(vec!["one".into()]), beside: Some(by) };
+    for with in [None, Some(capsule)] {
+        s.capsule = with;
+        let id = format!("card/{}", with.is_some());
+        s.apply(MarkOp::Put { id: id.clone(), mark: mark(by), secs: 100.0 }, 0.0, Pos2::ZERO);
+        s.arrange(0.0, Pos2::ZERO, &measure);
+        if with.is_some() {
+            assert!(!place(&s, &id, 1.0).intersects(capsule));
+        }
+    }
+    // Many cards: none of them there either.
+    for i in 0..6 {
+        add(&mut s, &format!("card/{i}"), short(), 2.0);
+        assert!(!place(&s, &format!("card/{i}"), 3.0).intersects(capsule), "{i}");
+    }
+}

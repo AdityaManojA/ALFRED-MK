@@ -137,6 +137,8 @@ pub(crate) struct Companion {
     pub(crate) at: Pos2,
     pub(crate) left: bool,
     pub(crate) up: bool,
+    /// The box to type in: the orb and its bubble keep off it.
+    pub(crate) avoid: Option<Rect>,
     /// It waits for the pointer, which is on its way to the bubble or on it.
     held: bool,
     pointer: Pos2,
@@ -160,6 +162,7 @@ impl Default for Companion {
             at: Pos2::ZERO,
             left: false,
             up: false,
+            avoid: None,
             held: false,
             pointer: Pos2::ZERO,
             looked: 0.0,
@@ -396,7 +399,12 @@ impl Companion {
         // Room for the whole bubble at once: it must not turn over while it grows.
         let bubble = if self.bubble.is_some() { REPLY_LINES as f32 * LINE + 2.0 * PAD.y } else { PILL_H };
         let tall = AWAY.y + 2.0 * r + bubble + MOST_PILLS as f32 * (PILL_H + CELL);
-        let fits = |up: bool| if up { p.y - tall >= s.min.y } else { p.y + tall <= s.max.y };
+        let away = |up: bool| {
+            let far = p + vec2(if self.left { -wide } else { wide }, if up { -tall } else { tall });
+            self.avoid.is_none_or(|b| !b.intersects(Rect::from_two_pos(p, far)))
+        };
+        // shortcut: with the pointer at the very bottom the box is above it, where the orb has to be too.
+        let fits = |up: bool| away(up) && if up { p.y - tall >= s.min.y } else { p.y + tall <= s.max.y };
         self.up ^= !fits(self.up) && fits(!self.up);
     }
     /// Where the orb wants to be.

@@ -177,7 +177,7 @@ impl Scene {
     fn taken(&self, id: &str, now: f64) -> Vec<Rect> {
         let others = self.shown.iter().filter(|o| o.id != id && o.until > now);
         let place = |o: &Shown| if o.is_card() { o.desk.rect } else { place_of(&o.mark).map(rect) };
-        others.filter_map(place).chain(self.panel).collect()
+        others.filter_map(place).chain(self.panel).chain(self.capsule).collect()
     }
     /// Something at `at` is about to be pointed at: a card that hides it moves, or ends when there is no
     /// other place and it is not pinned. The panel of the jobs `ends` none. False: one is still there.

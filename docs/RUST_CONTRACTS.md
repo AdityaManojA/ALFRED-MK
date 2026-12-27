@@ -1785,7 +1785,7 @@ impl Guard {
     /// ~/.alfred/phone_cert and any file named api_keys.<...>, damaged copies included.
     pub fn check_read(&self, path: &str) -> Res<PathBuf> { /* see the source */ }
     /// As check_read, and inside the user's home or /Volumes/<x>, outside ~/Library, ~/.alfred,
-    /// the data root's config/ and memory/, and the code root. "I am not allowed to write there."
+    /// the data root's config/ and memory/, the notes folder and the code root. "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> { /* see the source */ }
     /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
     /// the code root, data root or ~/.alfred: never movable or deletable.

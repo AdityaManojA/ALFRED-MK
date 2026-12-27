@@ -56,6 +56,7 @@ impl Glass {
         mtm: MainThreadMarker,
     ) -> Option<f64> {
         self.orb.still = self.scene.still;
+        self.orb.avoid = super::ask::box_place();
         let next = self.orb.step(now, pointer, &self.screens, allowed && self.on);
         if !self.orb.is_up(now) {
             close(&mut self.orb_panel);

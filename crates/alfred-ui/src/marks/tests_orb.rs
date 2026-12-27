@@ -417,3 +417,19 @@ fn nothing_new_opens_the_other_bubble() {
     assert_eq!(from_event(words.clone(), false, false), None);
     assert!(matches!(from_event(words, false, true), Some(MarkOp::Put { .. })));
 }
+
+#[test]
+fn the_orb_keeps_off_the_box_to_type_in() {
+    let mut c = Companion::default();
+    c.event(&Event::StateChanged { state: State::Listening }, 0.0, &measure);
+    let pointer = pos2(800.0, 500.0);
+    let below = Rect::from_min_size(pos2(800.0, 512.0), vec2(360.0, 36.0));
+    c.step(0.0, pointer, &[SCREEN], true);
+    assert!(below.contains(c.at), "without a box it is below the pointer");
+    c.avoid = Some(below);
+    c.event(&said(Role::User, "what is this", false), 0.1, &measure);
+    for i in 0..60 {
+        c.step(0.1 + f64::from(i) / 60.0, pointer, &[SCREEN], true);
+    }
+    assert!(c.up && !c.bubble_box().unwrap().intersects(below) && c.at.y < pointer.y, "{:?}", c.at);
+}

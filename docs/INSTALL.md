@@ -60,9 +60,10 @@ Without the app bundle, macOS credits the permissions to the program that starte
 
 ## 4. First start
 
-The first start shows the setup panel: paste the Gemini key, enter your name, save. The key is
+The first start shows the setup panel: paste the Gemini key and save. The key is
 stored in `config/api_keys.json` in the data folder (section 6). Alfred makes no connection until a
-key is saved.
+key is saved. Behind it a guide waits: your name, the permissions, a first try and four questions. It goes on
+where it was after a restart; Settings > You opens it again.
 
 To keep the settings and memory of an older install in the **app**, open Settings, choose
 **Change folder** beside **Data folder**, pick the old checkout and restart Alfred.
@@ -94,7 +95,7 @@ once more. Both Automation rows share one entry, so repairing one asks again for
 |---|---|---|---|
 | **Microphone** | Privacy & Security > Microphone | Hearing you and the wake word | Alfred cannot hear; typing still works |
 | **Camera** | Privacy & Security > Camera | "Look through the camera" | Camera requests are refused |
-| **Accessibility** | Privacy & Security > Accessibility | Typing, clicking and shortcuts in other apps; moving windows | Those actions fail with a sentence saying so |
+| **Accessibility** | Privacy & Security > Accessibility | Typing, clicking and shortcuts in other apps; moving windows; Alfred's shortcuts with the right Command key | Those actions fail with a sentence saying so |
 | **Automation** | Privacy & Security > Automation | Controlling the browser, Music, Spotify, System Events and Finder through Apple Events | The matching tool says it is not allowed |
 | **Screen & System Audio Recording** | Privacy & Security > Screen & System Audio Recording | Reading the screen | Screen requests fail |
 | **Local Network** | Privacy & Security > Local Network | The phone link | Pairing a phone fails |
@@ -180,6 +181,10 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 - **See the marks Alfred draws on the screen.** `alfred --overlay-demo` shows each kind, every card
   and every control of a card once, then the orb and the job panel, in about 50 seconds (`ALFRED_DEMO=orb`: only those, 20 seconds). Settings > "Show what Alfred is doing on screen" turns them off.
 - **See the capsule at the notch.** `alfred --notch-demo` shows each of its states in about 12 seconds.
+- **Test drawing on the screen.** `alfred --screen-mode` goes from a drawn line to the question in a few
+  seconds, without your mouse and keyboard; `alfred --help` has its arguments.
+- **Alfred will not change a file in the notes folder.** That is on purpose: he only reads there. Settings >
+  Data > Clear notes folder ends it.
 - **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
 - **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in
   Settings.

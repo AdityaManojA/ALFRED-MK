@@ -74,6 +74,11 @@ pub(crate) fn place(on: &Display, size: Vec2) -> Rect {
     Rect::from_min_size(pos2((mid - size.x / 2.0).round(), top), size)
 }
 
+/// Where it is while it shows a line, at its widest: no card goes there.
+pub(crate) fn widest(on: &Display) -> Rect {
+    place(on, vec2(WIDEST, LINE_H))
+}
+
 struct Job {
     id: u64,
     title: String,

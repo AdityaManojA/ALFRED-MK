@@ -1,6 +1,7 @@
 //! The tray icon and, on macOS, the application menu.
 use std::sync::Arc;
 
+use alfred_core::keys::Shortcut;
 use alfred_core::{AlfredError, Core, Res};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -9,6 +10,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 pub(crate) const WINDOW: &str = "window";
 pub(crate) const MUTE: &str = "mute";
 pub(crate) const AWAKE: &str = "awake";
+pub(crate) const SCREEN: &str = "screen";
 pub(crate) const SETTINGS: &str = "settings";
 pub(crate) const QUIT: &str = "quit";
 
@@ -62,6 +64,9 @@ impl Tray {
             &item(QUIT, "Quit"),
         ])
         .map_err(|e| fail(&e))?;
+        if Shortcut::Screen.available() {
+            menu.insert(&item(SCREEN, Shortcut::Screen.label()), 3).map_err(|e| fail(&e))?;
+        }
         let mut icon = TrayIconBuilder::new()
             .with_tooltip(name)
             .with_menu(Box::new(menu))

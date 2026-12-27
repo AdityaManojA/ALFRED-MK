@@ -1,6 +1,7 @@
 //! Path policy for tools that touch files.
 use std::path::{Path, PathBuf};
 
+use crate::config::Config;
 use crate::paths::Paths;
 use crate::{Res, bail};
 
@@ -55,7 +56,7 @@ impl Guard {
         Ok(found)
     }
     /// As check_read, and inside the user's home or /Volumes/<x>, outside ~/Library, ~/.alfred,
-    /// the data root's config/ and memory/, and the code root. "I am not allowed to write there."
+    /// the data root's config/ and memory/, the notes folder and the code root. "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> {
         let (found, home) = (self.check_read(path)?, self.paths.user_home());
         let on_volume = found.strip_prefix("/Volumes").is_ok_and(|p| p.components().count() > 1);
@@ -70,7 +71,14 @@ impl Guard {
         if !(inside(&found, home) || on_volume) || closed.iter().any(|d| inside(&found, d)) {
             bail!("I am not allowed to write there.");
         }
+        if self.notes().is_some_and(|d| inside(&found, &d)) {
+            bail!("That is in your notes folder, and I only read there.");
+        }
         Ok(found)
+    }
+    /// The notes folder as the settings have it now.
+    fn notes(&self) -> Option<PathBuf> {
+        self.notes_folder(&Config::new(self.paths.config_file(), None).str("notes_folder"))
     }
     /// The folder in Settings when it exists and may be read; None for "", a file, "/" or the whole home.
     pub fn notes_folder(&self, saved: &str) -> Option<PathBuf> {
@@ -87,7 +95,7 @@ impl Guard {
             || inside(path, self.paths.home_root())
     }
     /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
-    /// the code root, data root or ~/.alfred: never movable or deletable.
+    /// the code root, data root, notes folder or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
         let (found, home) = (real(path), self.paths.user_home());
         ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))))
@@ -96,6 +104,7 @@ impl Guard {
             || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
                 .iter()
                 .any(|r| inside(&real(r), &found))
+            || self.notes().is_some_and(|n| inside(&n, &found))
     }
 }
 
@@ -261,6 +270,14 @@ mod tests {
         for bad in ["", "  ", "/", &at(""), &at("Documents/a.md"), &at("Documents/gone"), &at(".ssh")] {
             assert_eq!(g.notes_folder(bad), None, "{bad}");
         }
+        assert!(g.check_write(&at("Documents/Vault/new.md")).is_ok(), "nothing is chosen yet");
+        let config = Config::new(g.paths.config_file(), None);
+        config.set("notes_folder", at("Documents/Vault").into()).unwrap();
+        let refused = g.check_write(&at("Documents/Vault/new.md")).unwrap_err();
+        assert!(refused.say.contains("only read there") && g.check_write(&at("Documents/b.md")).is_ok());
+        std::fs::create_dir_all(home.join("Documents/Vault/sub")).unwrap();
+        assert!(g.is_protected_root(&home.join("Documents/Vault")), "nor moved as a whole");
+        assert!(g.check_read(&at("Documents/Vault/new.md")).is_ok());
         for own in
             ["app/memory/x.json", "app/config/a.txt", ".alfred/lists.json", "Desktop/old/long_term.json"]
         {

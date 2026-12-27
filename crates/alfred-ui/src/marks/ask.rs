@@ -17,10 +17,12 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSColor, NSControl, NSControlTextEditingDelegate, NSCursor, NSEvent, NSFocusRingType, NSFont,
-    NSGraphicsContext, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSGraphicsContext, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWindowDelegate,
 };
 use objc2_core_graphics::{CGContext, CGLineCap, CGLineJoin};
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+};
 
 use super::draw::{Prim, inside};
 use super::mac::{Glazing, bare_app, draw, glazing, parts, pointer, pump, unavailable, unflip};
@@ -66,6 +68,7 @@ impl Host {
             line: vec![],
             marked: Rect::NOTHING,
             entry: None,
+            draft: String::new(),
             muted: false,
         }));
         Some(Self { _sub: core.bus.subscribe(&kinds, Arc::new(hand_off)) })
@@ -79,6 +82,10 @@ impl Drop for Host {
 }
 fn tick() {
     with(Ask::tick);
+}
+/// The box to type in, while it is up.
+pub(super) fn box_place() -> Option<Rect> {
+    with(|ask, _| ask.entry.as_ref().map(|e| e.at)).flatten()
 }
 fn with<R>(f: impl FnOnce(&mut Ask, MainThreadMarker) -> R) -> Option<R> {
     let mtm = MainThreadMarker::new()?;
@@ -165,6 +172,7 @@ impl Flow {
     }
 }
 struct Entry {
+    at: Rect,
     panel: Retained<Glazing>,
     field: Retained<NSTextField>,
     /// The field does not keep its delegate.
@@ -180,6 +188,8 @@ struct Ask {
     line: Vec<Pos2>,
     marked: Rect,
     entry: Option<Entry>,
+    /// What was typed in the box beside the pointer and not sent.
+    draft: String,
     /// The microphone is.
     muted: bool,
 }
@@ -203,6 +213,14 @@ impl Ask {
                     let at = pointer(&crate::mac::screens());
                     let name = self.core.config.assistant_name();
                     self.show_box(Rect::from_min_size(at, egui::Vec2::ZERO), &format!("Ask {name}"), mtm);
+                    if let Some(entry) = self.entry.as_ref().filter(|_| !self.draft.is_empty()) {
+                        let text = NSString::from_str(&self.draft);
+                        entry.field.setStringValue(&text);
+                        if let Some(editor) = entry.field.currentEditor() {
+                            // All of it would be selected, and lost with the next key.
+                            editor.setSelectedRange(NSRange::new(text.length(), 0));
+                        }
+                    }
                 }
                 Step::AskBox => self.show_box(self.marked, self.hint(), mtm),
                 Step::Forget => self.forget(),
@@ -298,6 +316,9 @@ impl Ask {
         }
         let source = if self.flow.stage == Stage::Ask { "screen" } else { "ui" };
         self.core.bus.publish(Event::UserText { text, source: source.into() });
+        if let Some(entry) = &self.entry {
+            entry.field.setStringValue(&NSString::new()); // no draft
+        }
         self.close();
     }
 
@@ -334,10 +355,15 @@ impl Ask {
         }
         self.front(&panel, true);
         panel.makeFirstResponder(Some(&field));
-        self.entry = Some(Entry { panel, field, _keys: keys });
+        panel.setDelegate(Some(ProtocolObject::from_ref(&*keys)));
+        self.entry = Some(Entry { at: rect, panel, field, _keys: keys });
     }
     fn close_box(&mut self) {
         if let Some(entry) = self.entry.take() {
+            if self.flow.stage == Stage::Off {
+                self.draft = entry.field.stringValue().to_string();
+            }
+            entry.panel.setDelegate(None);
             // SAFETY: None is allowed.
             unsafe { entry.field.setDelegate(None) };
             entry.panel.close();
@@ -480,6 +506,20 @@ define_class!(
         }
     }
     unsafe impl NSTextFieldDelegate for FieldKeys {}
+    unsafe impl NSWindowDelegate for FieldKeys {
+        /// A click elsewhere closes the box beside the pointer. Later, and not when a new box is up by then.
+        #[unsafe(method(windowDidResignKey:))]
+        fn away(&self, _note: &NSNotification) {
+            DispatchQueue::main().exec_async(|| {
+                with(|ask, _| {
+                    let left = ask.entry.as_ref().is_some_and(|e| !e.panel.isKeyWindow());
+                    if left && ask.flow.stage == Stage::Off {
+                        ask.close();
+                    }
+                });
+            });
+        }
+    }
 );
 /// Later: the caller is inside the panel that closes.
 fn close_soon() {
@@ -540,6 +580,24 @@ pub(crate) fn rehearse(core: &Arc<Core>, line: &[(f32, f32)]) -> Res<(Capture, S
     let (asked, forgot) = (at(&asked), at(&Event::ScreenCrop { crop: None }));
     check("the question goes out before the picture is let go", asked.is_some() && asked < forgot);
     check("typing takes the microphone out", after.contains(&Event::ScreenTyping { on: true }));
+    // The box alone, twice: what was not sent is still there.
+    let kind = || core.bus.publish(Event::ShortcutPressed { which: Shortcut::Type });
+    let text = || with(|a, _| a.entry.as_ref().map(|e| e.field.stringValue().to_string())).flatten();
+    kind();
+    pump(&app, 0.1);
+    let empty = text();
+    with(|a, _| half(a));
+    kind();
+    pump(&app, 0.1);
+    let closed = text();
+    kind();
+    pump(&app, 0.1);
+    check(
+        "the box to type in keeps a draft",
+        (empty.as_deref(), closed, text().as_deref()) == (Some(""), None, Some("What")),
+    );
+    kind();
+    pump(&app, 0.1);
     check("everything is gone at the end", stage() == Some((Stage::Off, false, 0)));
     Ok((crop, said))
 }

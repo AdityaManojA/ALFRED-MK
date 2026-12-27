@@ -277,6 +277,7 @@ impl App {
                 tray::WINDOW => self.hide(ctx),
                 tray::MUTE => self.toggle_mute(),
                 tray::AWAKE => self.publish(Event::ToggleAwake),
+                tray::SCREEN => self.publish(Event::ShortcutPressed { which: Shortcut::Screen }),
                 tray::SETTINGS => self.publish(Event::OpenSettings),
                 tray::QUIT => self.publish(Event::QuitRequested),
                 _ => {}

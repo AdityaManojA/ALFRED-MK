@@ -653,3 +653,26 @@ fn a_right_command_shortcut_says_when_the_permission_is_missing() {
         assert_eq!(s.sees(off), told, "{combo} {grant:?}");
     }
 }
+
+/// A setting that is only in the file is so on purpose.
+#[test]
+fn every_setting_is_on_a_page() {
+    const FILE_ONLY: [&str; 9] = [
+        "clipboard_monitor_enabled",
+        "turn_tuning",
+        "media_resolution",
+        "camera_index",
+        "debug_timestamps",
+        "suppress_other_media",
+        "video_play_destination",
+        "city",
+        "notes_folder", // two buttons on the Data page
+    ];
+    let mut all: Vec<&str> = [&TOGGLES[..], &TEXTS[..], &FILE_ONLY[..]].concat();
+    all.extend(["voice_name", "input_device", "output_device", "language", "pointer_orb"]);
+    all.extend(MODELS.iter().map(|m| m.1).chain(Shortcut::ALL.map(Shortcut::setting)));
+    all.sort_unstable();
+    let mut wanted: Vec<String> = alfred_core::config::defaults().keys().cloned().collect();
+    wanted.sort_unstable();
+    assert_eq!(all, wanted, "each once, and none forgotten");
+}

@@ -17,13 +17,13 @@ mod mac_cards;
 #[cfg(target_os = "macos")]
 mod mac_demo;
 #[cfg(target_os = "macos")]
-mod mac_orb;
-#[cfg(target_os = "macos")]
-mod mac_orb_demo;
-#[cfg(target_os = "macos")]
 pub(crate) mod mac_notch;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_notch_demo;
+#[cfg(target_os = "macos")]
+mod mac_orb;
+#[cfg(target_os = "macos")]
+mod mac_orb_demo;
 mod notch;
 mod orb;
 mod scene;

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use alfred_core::bus::{Event, EventKind, Role, Subscription};
+use alfred_core::keys::shown;
 use alfred_core::marks::{Area, Mark, MarkOp};
 use alfred_core::{Core, Res};
 use block2::RcBlock;
@@ -36,6 +37,7 @@ use super::draw::{CELL, Prim};
 use super::jobs::Jobs;
 use super::mac_cards::{CardPanel, pictures};
 use super::mac_demo::demo_cards;
+use super::mac_notch::keep_out;
 use super::mac_orb::Small;
 use super::mac_orb_demo::demo_orb;
 use super::orb::{Companion, radius};
@@ -181,10 +183,14 @@ impl Drop for Glass {
 impl Glass {
     fn settings(&mut self) {
         let config = &self.core.config;
+        self.scene.capsule = keep_out(config);
         self.orb.radius = radius(&config.str("pointer_orb"));
         let key = config.str("global_hotkey");
-        self.hint =
-            if key.is_empty() { "say \"go to sleep\" to end".into() } else { format!("{key} ends this") };
+        self.hint = if key.is_empty() {
+            "say \"go to sleep\" to end".into()
+        } else {
+            format!("{} ends this", shown(&key))
+        };
     }
     fn stop_timer(&mut self) {
         if let Some(t) = self.timer.take() {
@@ -242,6 +248,9 @@ impl Glass {
             self.levels.pop_front();
             self.levels.push_back(if mic.is_finite() { mic.clamp(0.0, 1.0) } else { 0.0 });
             self.level_at = now;
+        }
+        if self.screens != screens {
+            self.settings(); // the capsule may be elsewhere now
         }
         self.scene.arrange(now, pointer, &text_width);
         let next = self.scene.next(now);
@@ -536,7 +545,6 @@ impl Canvas {
             self.setNeedsDisplay(true);
         }
     }
-    /// Redraws only what differs from the last picture.
     /// For the demo.
     pub(super) fn picture(&self) -> Vec<Prim> {
         self.ivars().1.borrow().clone()
@@ -553,6 +561,7 @@ impl Canvas {
         }
         all(&self.ivars().1.borrow()).join(" ")
     }
+    /// Redraws only what differs from the last picture.
     pub(super) fn show(&self, picture: Vec<Prim>) {
         let (screen, old) = self.ivars();
         let old = old.replace(picture);
@@ -607,8 +616,7 @@ pub(crate) fn during(core: &Arc<Core>, hold: f64, job: Box<dyn FnOnce() + Send>)
     Ok(())
 }
 
-/// Shows every mark once, then every card and its controls, then the orb and a job, about 45 s, through the real channel. Says what it found out about focus and
-/// clicks.
+/// Shows every mark, card and control once, then the orb and a job. Says what it found out about focus and clicks.
 pub(crate) fn demo(core: &Arc<Core>) -> Res<String> {
     let mtm = MainThreadMarker::new().ok_or_else(unavailable)?;
     let app = bare_app(mtm);

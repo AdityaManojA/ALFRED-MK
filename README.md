@@ -36,7 +36,8 @@ window; it keeps the tools and the files of the Python versions.
 
 - **Voice.** Say "Alfred" to wake him. The wake word runs on this computer. Once awake, your
   speech goes to Gemini Live and the answer is spoken back. You can interrupt at any time, and
-  you can always type instead.
+  you can always type instead. Settings has all thirty voices with a sample, the language, answers in
+  text only, and talking over him (off by default; best with headphones).
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
   it to the menu bar icon.
@@ -72,6 +73,15 @@ native-app driver are macOS only.
   A black capsule at the notch (under the menu bar where there is none) shows whether he listens,
   thinks, speaks or works. Point at it for the current job, Stop, the microphone and the window.
   Settings > "Capsule at the notch" turns it off.
+  Cards (diagrams, charts, timelines, checklists, sources) can be moved, resized, pinned and saved as a
+  picture to `~/Pictures/Alfred`.
+- **Shortcuts** (Settings > Keys; they work while another app is in front). *Draw on the screen
+  and ask*, right Command + Down unless you change it and also in the menu bar menu: draw around something,
+  then ask about it aloud or by typing. *Type beside the pointer*: a small box; a click elsewhere closes it and
+  keeps what you had typed. *Talk*: hold to speak, or tap to turn listening on or off. *Show or hide Alfred*.
+- **Look only.** With this switch in Settings > Jobs and focus Alfred reads pages and apps but never clicks
+  or types. The same page has the sites he reminds you of in a focus session; Settings > Models has a
+  model for each kind of work.
 - **Skills.** How-to notes in `~/.alfred/skills/<name>/SKILL.md`. Alfred reads one when it fits a job.
   Say "learn this" after a job and he writes one, after your Yes. A skill is text: it runs nothing
   and changes nothing about what needs a Yes.
@@ -151,7 +161,7 @@ are redacted from logs. There is no telemetry.
 
 **Memory** (in Settings) lists what Alfred remembers; there you can search, change and delete facts, forget
 everything, or start a short first conversation of four questions. Saying "forget that ..." works too. A notes
-folder chosen in Settings is searched first and never written to. To take over the facts of an older Alfred,
+folder chosen in Settings is searched first; Alfred's file tools refuse to change anything in it. To take over the facts of an older Alfred,
 quit Alfred and run `ALFRED_ROOT=<data folder> alfred --import-memory <old>/memory/long_term.json`.
 
 ## Optional programs

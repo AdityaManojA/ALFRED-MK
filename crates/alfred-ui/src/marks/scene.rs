@@ -72,6 +72,8 @@ pub(crate) struct Scene {
     through: f64,
     /// Where the panel of the running jobs is; no card goes there.
     pub(crate) panel: Option<Rect>,
+    /// Where the capsule at the notch shows a line; it would lie over the buttons of a card there.
+    pub(crate) capsule: Option<Rect>,
 }
 /// One display and what is true around it.
 pub(crate) struct View<'a> {

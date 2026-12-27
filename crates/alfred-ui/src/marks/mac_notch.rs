@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 
 use alfred_core::Core;
 use alfred_core::bus::{Event, EventKind, Subscription};
+use alfred_core::config::Config;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use egui::{Color32, Pos2, Rect, pos2, vec2};
@@ -26,7 +27,7 @@ use objc2_foundation::{
 };
 
 use super::mac::{Glazing, draw, glazing, ns, pointer, text_width, unflip};
-use super::notch::{Capsule, Display, Look, gap, home};
+use super::notch::{Capsule, Display, Look, gap, home, widest};
 
 const LEVELS: usize = 12;
 
@@ -128,6 +129,12 @@ pub(super) fn displays(mtm: MainThreadMarker) -> Vec<Display> {
         }
     };
     all.iter().map(display).collect()
+}
+
+/// Where no card goes: None while the capsule is off.
+pub(super) fn keep_out(config: &Config) -> Option<Rect> {
+    let mtm = MainThreadMarker::new().filter(|_| config.flag("notch_capsule"))?;
+    home(&displays(mtm)).map(|on| widest(&on))
 }
 
 pub(super) struct Panel {

@@ -9,7 +9,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "weather_report",
-            "The real weather now and the forecast for today or tomorrow in a city: temperature, feels \
+            "The real weather now and the forecast for today, tomorrow or the next seven days in a city: temperature, feels \
              like, sky, high and low, chance of rain, wind. Use it for any weather question; never \
              guess the weather.",
             weather_report,
@@ -18,7 +18,7 @@ pub fn register(reg: &mut Registry) {
             "city",
             string("City with its country: 'Valencia, Spain'. The user's own city when none is named."),
         )
-        .param("day", string("today | tomorrow (default: today)"))
+        .param("day", string("today | tomorrow | week: each of the next seven days (default: today)"))
         .required(&["city"]),
     );
     reg.add(
@@ -124,10 +124,12 @@ fn sky(code: f64) -> Option<&'static str> {
 }
 
 fn weather_report(a: &Args, ctx: &ToolCtx) -> Res<String> {
-    let tomorrow = a.choice("day", &["today", "tomorrow"], "today")? == "tomorrow";
+    let day = a.choice("day", &["today", "tomorrow", "week"], "today")?;
     let (at, place) = locate(ctx, &city(a, ctx)?)?;
-    if tomorrow {
-        return forecast(ctx, at, &place);
+    match day.as_str() {
+        "tomorrow" => return forecast(ctx, at, &place),
+        "week" => return week(ctx, at, &place),
+        _ => {}
     }
     let mut params = vec![
         ("forecast_days", "1".to_owned()),
@@ -194,6 +196,38 @@ fn forecast(ctx: &ToolCtx, at: [(&'static str, String); 3], place: &str) -> Res<
         text += &format!(", wind up to {wind:.0} km/h");
     }
     Ok(text + ".")
+}
+
+/// Seven days from today, one line each.
+fn week(ctx: &ToolCtx, at: [(&'static str, String); 3], place: &str) -> Res<String> {
+    let daily = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max";
+    let mut params = vec![("forecast_days", "7".to_owned()), ("daily", daily.into())];
+    params.extend(at);
+    let data = meteo(ctx, "api", "forecast", &params)?;
+    let daily = &data["daily"];
+    let mut lines = vec![];
+    for (i, date) in daily["time"].as_array().into_iter().flatten().enumerate() {
+        let day = |key: &str| daily[key][i].as_f64();
+        let date = date.as_str().and_then(|d| d.parse::<chrono::NaiveDate>().ok());
+        let (Some(date), Some(high), Some(low)) =
+            (date, day("temperature_2m_max"), day("temperature_2m_min"))
+        else {
+            continue; // a gap in the data is no day of zero degrees
+        };
+        let mut line = format!("{}: ", date.format("%A %-d %B"));
+        if let Some(word) = day("weather_code").and_then(sky) {
+            line += &format!("{word}, ");
+        }
+        line += &format!("high {high:.0}, low {low:.0}");
+        if let Some(rain) = day("precipitation_probability_max") {
+            line += &format!(", {rain:.0}% chance of rain");
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        bail!("The weather service has no forecast for that place just now.");
+    }
+    Ok(format!("{place}, degrees Celsius.\n{}", lines.join("\n")))
 }
 
 fn air_quality(a: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -323,6 +357,23 @@ mod tests {
             bed.call("weather_report", json!({"city": "Paris, Texas", "day": "tomorrow"}))
                 .contains("no forecast")
         );
+    }
+
+    #[test]
+    fn a_week_has_a_line_for_each_day_with_data() {
+        let bed = meteo_bed();
+        bed.net.on_json(
+            "api.open-meteo.com/v1/forecast",
+            json!({"daily": {"time": ["2026-12-27", "2026-12-28", "2026-12-29"], "weather_code": [0, 63, 3],
+                             "temperature_2m_max": [31.2, null, 24.6], "temperature_2m_min": [19.4, 17.0, 17.0],
+                             "precipitation_probability_max": [20, 80, null]}}),
+        );
+        assert_eq!(
+            bed.call("weather_report", json!({"city": "Paris", "day": "week"})),
+            "Paris, France, degrees Celsius.\nSunday 27 December: clear, high 31, low 19, 20% chance of rain\n\
+             Tuesday 29 December: overcast, high 25, low 17"
+        );
+        assert_eq!(sent(&bed, "forecast", "forecast_days"), ["7"]);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use alfred_core::bus::{Event, EventKind, Level, Subscription};
+use alfred_core::keys::{Shortcut, shown};
 use alfred_core::platform::{Grant, Platform};
 use alfred_core::{Core, Services};
 use alfred_ui_kit::{Overlay, primary_button, theme};
@@ -152,6 +153,17 @@ impl Guide {
             if ui.button(text).clicked() {
                 self.core.bus.publish(Event::UserText { text: text.into(), source: "ui".into() });
             }
+        }
+        let key = |which: Shortcut| {
+            let combo = self.core.config.str(which.setting());
+            (which.available() && !combo.is_empty()).then(|| shown(&combo))
+        };
+        if let Some(key) = key(Shortcut::Talk) {
+            ui.add(Label::new(dim(format!("Or hold {key}, say hello, and let go."))).wrap());
+        }
+        if let Some(key) = key(Shortcut::Screen) {
+            let text = format!("{key}: draw around something on the screen, then ask what it is.");
+            ui.add(Label::new(dim(text)).wrap());
         }
     }
     fn body(&mut self, ui: &mut Ui) {
