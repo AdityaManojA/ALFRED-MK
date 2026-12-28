@@ -189,6 +189,11 @@ mod tests {
     fn follows_commands_and_round_trips_the_playlist() {
         let (bed, mut players) = (TestBed::new(), FakePlayers::default());
         let (a, b) = playlist(&bed);
+        // /tmp/x is file:///tmp/x and \\?\C:\x is file:///C:/x
+        let load = |path: &str| {
+            let path = path.trim_start_matches(r"\\?\").replace('\\', "/");
+            format!("load file:///{}", path.trim_start_matches('/'))
+        };
         let file = bed.core.paths.playlist_file();
         let before = std::fs::read(&file).unwrap();
         let mut music = MusicPlayer::new(bed.core.clone());
@@ -199,7 +204,7 @@ mod tests {
 
         music.command(MusicCmd::Play, &mut players);
         assert!(!players.made.borrow()[0].borrow().video);
-        assert_eq!(players.calls(0), [format!("load file://{b}"), "volume 40".into(), "play".into()]);
+        assert_eq!(players.calls(0), [load(&b), "volume 40".into(), "play".into()]);
         assert!(music.poll(&mut players)); // loading
         players.signal(0, Signal::Playing);
         assert!(music.poll(&mut players));
@@ -218,13 +223,13 @@ mod tests {
         music.poll(&mut players);
 
         music.command(MusicCmd::Next, &mut players); // wraps past the missing file
-        assert!(players.calls(0).contains(&format!("load file://{a}")));
+        assert!(players.calls(0).contains(&load(&a)));
         assert_eq!(state(&bed), (true, "One".into(), 40));
         music.command(MusicCmd::Prev, &mut players);
-        assert_eq!(players.calls(0).iter().rev().nth(2), Some(&format!("load file://{b}")));
+        assert_eq!(players.calls(0).iter().rev().nth(2), Some(&load(&b)));
         players.signal(0, Signal::Ended); // the end of a track: the next one
         assert!(music.poll(&mut players));
-        assert_eq!(players.calls(0).iter().rev().nth(2), Some(&format!("load file://{a}")));
+        assert_eq!(players.calls(0).iter().rev().nth(2), Some(&load(&a)));
         music.command(MusicCmd::Volume(25), &mut players);
         assert_eq!(players.last(0), "volume 25");
 

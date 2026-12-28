@@ -75,7 +75,8 @@ mod tests {
             assert_eq!(out, format!("The app icon is now {spoken}."));
             assert_eq!(bed.core.config.str("app_icon"), file);
         }
-        assert!(bed.platform.called()[0].ends_with("Icons/baticon_Arlham_Asylum.png"));
+        let called = bed.platform.called();
+        assert!(std::path::Path::new(&called[0]).ends_with("Icons/baticon_Arlham_Asylum.png"));
     }
 
     #[test]

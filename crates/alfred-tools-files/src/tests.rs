@@ -260,7 +260,8 @@ fn find_largest_and_disk_usage() {
     assert!(e.files(none).contains("no matching"));
     let big = e.files(json!({"action": "largest", "path": "documents", "count": 1}));
     assert!(big.contains("Report Final.pdf (5.0 KB) in deep") && !big.contains("report.txt"));
-    assert!(e.files(json!({"action": "disk_usage"})).contains(" free of "));
+    let disk = e.files(json!({"action": "disk_usage"}));
+    assert!(disk.contains(" free of "), "{disk}");
     assert!(e.files(json!({"action": "launch"})).starts_with("Unknown action"));
 }
 
@@ -417,7 +418,8 @@ fn storage_report_names_the_biggest() {
     let out = e.bed.call("storage_report", json!({}));
     assert!(out.starts_with("Disk: ") && out.contains("Downloads holds 3.0 KB in 2 files."), "{out}");
     assert!(out.contains("Biggest folders: games (3.0 KB)."));
-    assert!(out.contains("games/big.bin (3.0 KB)") && e.shown() == "Storage");
+    let big = Path::new("games").join("big.bin");
+    assert!(out.contains(&format!("{} (3.0 KB)", big.display())) && e.shown() == "Storage", "{out}");
     let missing = e.bed.call("storage_report", json!({"folder": "downloads/missing"}));
     assert_eq!(missing, "I cannot find missing.");
 }

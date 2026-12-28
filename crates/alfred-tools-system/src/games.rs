@@ -259,8 +259,9 @@ mod tests {
         let extra = bed.dir.join("disk2/steamapps");
         std::fs::create_dir_all(&main).unwrap();
         std::fs::create_dir_all(&extra).unwrap();
-        let vdf =
-            format!("\"libraryfolders\"\n{{\n\t\"path\"\t\t\"{}\"\n}}\n", bed.dir.join("disk2").display());
+        // Steam escapes the backslashes of a Windows path
+        let disk2 = bed.dir.join("disk2").to_string_lossy().replace('\\', "\\\\");
+        let vdf = format!("\"libraryfolders\"\n{{\n\t\"path\"\t\t\"{disk2}\"\n}}\n");
         std::fs::write(main.join("libraryfolders.vdf"), vdf).unwrap();
         manifest(&main, 570, "Dota 2", 4, 0, 0);
         manifest(&main, 730, "Counter-Strike 2", 1026, 200, 50);

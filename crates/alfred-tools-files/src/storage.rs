@@ -23,6 +23,9 @@ pub(crate) fn register(reg: &mut Registry) {
 
 pub(crate) fn disk(ctx: &ToolCtx, p: &Path) -> String {
     let p = if p.exists() { p } else { ctx.core.paths.user_home() };
+    // Windows may write C:\ as \\?\C:\, which does not start with the mount point C:\
+    let text = p.to_string_lossy();
+    let p = Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text));
     let disks = sysinfo::Disks::new_with_refreshed_list().ok();
     let found = disks
         .iter()

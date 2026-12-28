@@ -261,9 +261,26 @@ async fn a_conversation_with_a_tool_and_a_confirmation() {
     {
         let link = r.link.state();
         let declared = &link.setups[0].tools;
-        assert!(declared.len() >= 80 && declared.iter().any(|t| t["name"] == "calculate"));
-        // Gmail has no sign-in here
-        assert!(!declared.iter().any(|t| t["name"] == "gmail_manager"));
+        let spec: Value = serde_json::from_str(include_str!("../../../spec/legacy_tools.json")).unwrap();
+        let mut hidden: Vec<_> = spec.as_object().unwrap().keys().map(String::as_str).collect();
+        // Steam may be installed on this computer
+        hidden.retain(|n| *n != "game_updater" && !declared.iter().any(|t| t["name"] == *n));
+        hidden.sort();
+        // Gmail and Spotify have no sign-in here, the others work only on a Mac
+        let want: &[&str] = if cfg!(target_os = "macos") {
+            &["gmail_manager", "spotify_control"]
+        } else {
+            &[
+                "app_task",
+                "audio_core",
+                "browser_task",
+                "gmail_manager",
+                "hud_video",
+                "show_on_screen",
+                "spotify_control",
+            ]
+        };
+        assert_eq!(hidden, want);
         assert!(link.setups[0].system_prompt.contains("no tool of yours does it: Gmail"));
     }
     assert!(r.mic.is_open());

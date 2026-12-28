@@ -690,11 +690,13 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     press(&mut s, Key::Backspace, egui::Modifiers::NONE);
     assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 6));
     // The key labelled Y on a German keyboard lies where Z is on a US one. Windows asks the layout, US in CI.
+    // Not Ctrl+Shift: off macOS Ctrl+Shift+Z is refused, most apps redo with it.
+    let modifiers = egui::Modifiers { ctrl: true, alt: true, ..Default::default() };
     s.press(talk);
     let (key, physical_key) = (Key::Y, Some(Key::Z));
-    s.frame(vec![Input::Key { key, physical_key, pressed: true, repeat: false, modifiers: ctrl_shift }]);
+    s.frame(vec![Input::Key { key, physical_key, pressed: true, repeat: false, modifiers }]);
     s.settle();
-    let kept = if cfg!(any(target_os = "macos", windows)) { "ctrl+shift+z" } else { "ctrl+shift+y" };
+    let kept = if cfg!(any(target_os = "macos", windows)) { "ctrl+alt+z" } else { "ctrl+alt+y" };
     assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), (kept, 8));
     s.press(talk);
     s.click("Close");

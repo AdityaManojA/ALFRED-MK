@@ -81,11 +81,13 @@ fn ask_claude_finds_the_program_or_says_so() {
     bed.proc.missing.lock().push("claude".into());
     assert_eq!(ask(&bed, "x"), "Claude Code is not installed on this PC.");
     assert!(bed.proc.argvs().is_empty());
-    let exe = bed.core.paths.user_home().join(".claude/local/claude");
+    // joined as the program joins it: the fake compares the path as text, separators included
+    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    let exe = bed.core.paths.user_home().join(".claude/local").join(name);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::write(&exe, "").unwrap();
     bed.proc.on(&[&exe.to_string_lossy()], REPLY);
-    assert!(ask(&bed, "x").starts_with("Claude says:"));
+    assert_eq!(ask(&bed, "x"), "Claude says: You have two meetings.");
 }
 
 #[test]

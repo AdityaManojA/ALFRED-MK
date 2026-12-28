@@ -506,6 +506,10 @@ async fn connecting_has_a_time_limit_and_text_typed_meanwhile_is_kept() {
     let r = r.launch().await;
     r.session.send_user_text("hello", "ui");
     r.yields().await;
+    while r.handles().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(1)); // the setup is built on a thread
+        r.yields().await;
+    }
     assert_eq!(r.session.state(), State::Initialising);
     r.link.state().hang = false;
     tokio::time::sleep(std::time::Duration::from_secs_f64(r.t.connect_timeout_s + 0.1)).await;

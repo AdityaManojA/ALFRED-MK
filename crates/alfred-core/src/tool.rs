@@ -628,7 +628,9 @@ mod tests {
         let say = |t: &str| bed.call(t, json!({}));
         assert_eq!((say("hi").as_str(), say("none").as_str()), ("Hi there.", "Done."));
         assert_eq!((say("which").as_str(), say("mute").as_str()), ("Which file?", "mute could not do that."));
-        assert!(say("io").starts_with("Tool 'io' failed: No such file"));
+        // The system words this error, differently on Windows.
+        let missing = std::fs::read("/no/such").unwrap_err();
+        assert_eq!(say("io"), format!("Tool 'io' failed: {missing}"));
         assert_eq!(say("crash"), "Tool 'crash' failed: an internal error.");
         for (name, failed) in
             [("hi", false), ("none", false), ("which", true), ("mute", true), ("crash", true), ("nope", true)]
