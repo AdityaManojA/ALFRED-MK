@@ -10,7 +10,45 @@ use egui::{Button, Context, Key, Ui, vec2};
 use crate::permissions::Health;
 
 const HELP: &str = "Press one, then the keys. Backspace removes it, Esc keeps the old one.";
+const HOLD: &str = if cfg!(target_os = "macos") {
+    "Hold Ctrl or Cmd with a key, or use a function key."
+} else {
+    "Hold Ctrl or Alt with a key, or use a function key."
+};
 const WAITING: &str = "Press the keys";
+
+/// The key by its label. With Ctrl+Alt, Windows names no letter and `key` is only the place again.
+// shortcut: a sign where a US keyboard has a letter is saved as that letter with Ctrl+Alt (AZERTY comma);
+// map the sign codes in `letter_at` too if someone needs it.
+fn labelled(key: Key, place: Key, letter_at: impl Fn(u32) -> Option<Key>) -> Key {
+    let is_letter = |k: Key| matches!(k.name().as_bytes(), [b'A'..=b'Z']);
+    // The scan code of the first key in each row of a US keyboard; the others count up from it.
+    let rows = [(0x10, "QWERTYUIOP[]"), (0x1E, "ASDFGHJKL;'"), (0x2C, "ZXCVBNM,./")];
+    let scan = rows.iter().find_map(|(first, row)| Some(first + row.find(place.symbol_or_name())? as u32));
+    let either = is_letter(key) || is_letter(place);
+    scan.and_then(letter_at).unwrap_or(if either { key } else { place })
+}
+
+/// The letter the keyboard layout in use has at this scan code. Only Windows is asked.
+fn letter_at(scan: u32) -> Option<Key> {
+    #[cfg(windows)]
+    let code = {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
+        }
+        // SAFETY: takes and returns plain numbers. 1 is MAPVK_VSC_TO_VK.
+        unsafe { MapVirtualKeyW(scan, 1) }
+    };
+    #[cfg(not(windows))]
+    let code = {
+        let _ = scan;
+        0
+    };
+    // The codes of the letter keys are the capital letters.
+    let letter = char::from_u32(code).filter(char::is_ascii_uppercase)?;
+    Key::from_name(&letter.to_string())
+}
 
 pub(crate) struct Shortcuts {
     core: Arc<Core>,
@@ -88,7 +126,11 @@ impl Shortcuts {
             i.events.retain(|e| match e {
                 egui::Event::Key { key, physical_key, pressed: down, repeat, modifiers } => {
                     if *down && !repeat {
-                        pressed = Some((physical_key.unwrap_or(*key), *modifiers));
+                        // macOS registers the place of a key, Windows the letter on it.
+                        let place = physical_key.unwrap_or(*key);
+                        let mac = cfg!(target_os = "macos");
+                        pressed =
+                            Some((if mac { place } else { labelled(*key, place, letter_at) }, *modifiers));
                     }
                     false
                 }
@@ -113,7 +155,7 @@ impl Shortcuts {
                 ];
                 let typed: String = parts.iter().filter(|p| p.0).map(|p| p.1).chain([key.name()]).collect();
                 let Some(combo) = canonical(&typed) else {
-                    self.note = "Hold Ctrl or Cmd with a key, or use a function key.".into();
+                    self.note = HOLD.into();
                     return None;
                 };
                 if let Some(why) = clash(&self.core.config, which, &combo) {
@@ -129,5 +171,29 @@ impl Shortcuts {
         self.note.clear();
         self.stop();
         Some((which, combo))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_saved_by_its_label() {
+        let german = |scan| (scan == 0x2C).then_some(Key::Y);
+        // On AZERTY, Q and A change places, M is right of L, and the comma is where a US keyboard has M.
+        let french = |scan| match scan {
+            0x10 => Some(Key::A),
+            0x1E => Some(Key::Q),
+            0x27 => Some(Key::M),
+            _ => None,
+        };
+        assert_eq!(labelled(Key::Z, Key::Z, german), Key::Y, "with Ctrl+Alt only the place arrives");
+        assert_eq!(labelled(Key::Q, Key::Q, french), Key::A);
+        assert_eq!(labelled(Key::Semicolon, Key::Semicolon, french), Key::M);
+        assert_eq!(labelled(Key::Comma, Key::M, french), Key::Comma);
+        assert_eq!(labelled(Key::Exclamationmark, Key::Num1, french), Key::Num1);
+        assert_eq!(labelled(Key::Y, Key::Z, |_| None), Key::Y);
+        assert_eq!(labelled(Key::Space, Key::Space, |_| None), Key::Space);
     }
 }

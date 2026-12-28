@@ -51,7 +51,12 @@ pub struct Cpal;
 const SCRATCH: usize = 4096;
 
 fn failed(e: cpal::Error) -> AlfredError {
-    AlfredError::user(e.to_string())
+    let text = e.to_string();
+    // E_ACCESSDENIED: the microphone is switched off in the Windows privacy settings
+    if cfg!(windows) && text.contains("-2147024891") {
+        return AlfredError::user("allow it in Settings, Privacy, Microphone.");
+    }
+    AlfredError::user(text)
 }
 fn name_of(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned()).filter(|n| !n.is_empty())

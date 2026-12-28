@@ -114,7 +114,8 @@ impl<'a> Tree<'a> {
 
     fn plan(&self) -> Result<Vec<Parent>, Halt> {
         let today = self.ctx.core.clock.now().format("%A, %-d %B %Y").to_string();
-        let first = plan::prompt(self.goal, &today, self.ctx.may_act().is_err());
+        let no_apps = self.ctx.platform.page().is_none() && self.ctx.platform.ax().is_none();
+        let first = plan::prompt(self.goal, &today, self.ctx.may_act().is_err(), no_apps);
         let mut prompt = first.clone();
         for n in 1..=2 {
             // any shape goes to plan::read, which can tell the model what is wrong with it

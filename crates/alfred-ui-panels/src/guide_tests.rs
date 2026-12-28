@@ -255,6 +255,16 @@ fn a_long_sleep_is_not_offline() {
 }
 
 #[test]
+fn a_system_without_permissions_does_not_say_that_all_is_allowed() {
+    let mut s = Stage::all();
+    s.bed.core.config.set(STEP, ALLOW.into()).unwrap();
+    s.settle();
+    assert_eq!(s.drawn.iter().filter(|t| *t == crate::permissions::NO_ROWS).count(), 1, "{:?}", s.drawn);
+    assert!(!s.sees("All that Alfred needs is allowed.") && !s.disabled("Continue"));
+    assert_eq!(s.sees(RESTART), cfg!(target_os = "macos"));
+}
+
+#[test]
 fn in_the_background_the_permissions_are_not_tested_again() {
     for on_guide in [true, false] {
         let mut s = Stage::all();

@@ -17,6 +17,9 @@ public static class U {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -37,15 +40,21 @@ public static class U {
     GetWindowText(h, s, 512);
     return s.ToString().Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
   }
+  // 14 = DWMWA_CLOAKED: a suspended Store app counts as visible, but nobody sees it.
+  static bool Shown(IntPtr h) {
+    int cloaked;
+    return IsWindowVisible(h) && h != GetShellWindow() && Title(h).Length > 0
+      && (DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0 || cloaked == 0);
+  }
   public static List<IntPtr> Titled() {
     var all = new List<IntPtr>();
-    EnumWindows((h, l) => { if (IsWindowVisible(h) && Title(h).Length > 0) all.Add(h); return true; }, IntPtr.Zero);
+    EnumWindows((h, l) => { if (Shown(h)) all.Add(h); return true; }, IntPtr.Zero);
     return all;
   }
 }
 '@;"#;
 
-pub const FRONTMOST: &str = "$h=[U]::GetForegroundWindow();$p=0;[void][U]::GetWindowThreadProcessId($h,[ref]$p);\
+pub const FRONTMOST: &str = "$h=[U]::GetForegroundWindow();if($h -eq [IntPtr]::Zero){exit 1};$p=0;[void][U]::GetWindowThreadProcessId($h,[ref]$p);\
 $n=(Get-Process -Id $p).ProcessName;$n+[char]9+[U]::Title($h)";
 
 pub const WINDOWS: &str = "foreach($h in [U]::Titled()){$r=New-Object U+RECT;[void][U]::GetWindowRect($h,[ref]$r);\
@@ -54,14 +63,24 @@ $p=0;[void][U]::GetWindowThreadProcessId($h,[ref]$p);$n=(Get-Process -Id $p -Err
 
 /// Exit 3: no such window.
 pub const WINDOW: &str = "$h=[IntPtr][long]$env:ALFRED_ID;if(-not [U]::IsWindow($h)){exit 3};";
-pub const MOVE: &str = "[void][U]::ShowWindow($h,9);if(-not [U]::MoveWindow($h,[int]$env:ALFRED_X,\
-[int]$env:ALFRED_Y,[int]$env:ALFRED_W,[int]$env:ALFRED_H,$true)){exit 1}";
+/// The height stops at the taskbar of the screen the window goes to.
+pub const MOVE: &str = "[void][U]::ShowWindow($h,9);\
+$x,$y,$w,$t=[int[]]($env:ALFRED_X,$env:ALFRED_Y,$env:ALFRED_W,$env:ALFRED_H);\
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing;\
+$b=[Windows.Forms.Screen]::FromRectangle((New-Object Drawing.Rectangle $x,$y,$w,$t)).WorkingArea.Bottom;\
+if($y -lt $b){$t=[Math]::Min($t,$b-$y)};\
+if(-not [U]::MoveWindow($h,$x,$y,$w,$t,$true)){exit 1}";
 pub const SHOW: &str = "[void][U]::ShowWindow($h,[int]$env:ALFRED_CMD)";
 pub const CLOSE: &str = "if(-not [U]::PostMessage($h,16,[IntPtr]::Zero,[IntPtr]::Zero)){exit 1}";
 
+/// Windows lets a background process take the foreground only right after a key, so Alt is tapped.
+/// Not for the window in front: there the tap opens its menu, which then takes the next keys.
 pub const FOCUS: &str = "$t=$env:ALFRED_TITLE;foreach($h in [U]::Titled()){\
 if([U]::Title($h).IndexOf($t,[StringComparison]::OrdinalIgnoreCase) -ge 0){\
-[void][U]::ShowWindow($h,9);if([U]::SetForegroundWindow($h)){exit 0};exit 1}};exit 3";
+if([U]::IsIconic($h)){[void][U]::ShowWindow($h,9)};\
+if([U]::GetForegroundWindow() -eq $h){exit 0};\
+[U]::keybd_event(18,0,0,[IntPtr]::Zero);[U]::keybd_event(18,0,2,[IntPtr]::Zero);\
+if([U]::SetForegroundWindow($h)){exit 0};exit 1}};exit 3";
 
 pub const SCREEN: &str = "([U]::GetSystemMetrics(0),[U]::GetSystemMetrics(1)) -join ' '";
 
@@ -117,10 +136,25 @@ pub const CLIP_GET: &str = "Get-Clipboard -Raw";
 pub const CLIP_SET: &str = "[Console]::InputEncoding=New-Object Text.UTF8Encoding $false;\
 $t=[Console]::In.ReadToEnd();if($t){Set-Clipboard -Value $t}else{Set-Clipboard -Value $null}";
 
-/// Named browser first, else (or when it is not installed) the default one.
-pub const OPEN_URL: &str = "if($env:ALFRED_EXE){try{Start-Process $env:ALFRED_EXE -ArgumentList $env:ALFRED_URL;\
-exit 0}catch{}};Start-Process $env:ALFRED_URL";
-pub const OPEN_APP: &str = "Start-Process -FilePath $env:ALFRED_APP";
+/// The named browser, which fails when it is not installed; without a name the default one.
+pub const OPEN_URL: &str = "if($env:ALFRED_EXE){Start-Process $env:ALFRED_EXE -ArgumentList $env:ALFRED_URL}\
+else{Start-Process $env:ALFRED_URL}";
+/// The Start menu entry of that name, with or without "Microsoft" before it, else a program Windows can find, else an entry that begins
+/// with the name as whole words ("Telegram" is "Telegram Desktop", but "Word" is not "WordPad").
+/// "YouTube" is not "YouTube Music": the caller opens the website when this fails.
+pub const OPEN_APP: &str = "$n=$env:ALFRED_NAME;$all=@();try{$all=@(Get-StartApps)}catch{};\
+function open($a){Start-Process ('shell:AppsFolder\\'+$a.AppID);exit 0};\
+foreach($w in $n,('Microsoft '+$n)){\
+$a=$all|Where-Object{$_.Name -eq $w}|Select-Object -First 1;if($a){open $a}};\
+try{Start-Process -FilePath $env:ALFRED_APP;exit 0}catch{};\
+$a=$all|Where-Object{$_.Name.StartsWith($n+' ','OrdinalIgnoreCase') -and $_.Name -ne 'YouTube Music'}|\
+Select-Object -First 1;\
+if($a){open $a};exit 1";
+/// Asks every window of the program to close, as its X does. Exit 3: it has no window.
+/// shortcut: for "explorer" this may reach the desktop too, leave that out if a caller ever closes it.
+pub const QUIT: &str = "$p=@(Get-Process|Where-Object{$_.ProcessName -eq $env:ALFRED_APP -and \
+$_.MainWindowHandle -ne 0});if($p.Count -eq 0){exit 3};$bad=0;\
+foreach($x in $p){taskkill /PID $x.Id|Out-Null;if($LASTEXITCODE){$bad=1}};exit $bad";
 
 pub const DEFAULT_BROWSER: &str = "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\\
 UrlAssociations\\https\\UserChoice').ProgId";
@@ -202,5 +236,7 @@ pub const VOLUME_GET: &str = "[A]::Get()";
 pub const VOLUME_SET: &str = "[A]::Set([int]$env:ALFRED_PERCENT)";
 pub const VOLUME_MUTE: &str = "[A]::Mute($env:ALFRED_MUTED -eq '1')";
 pub const MEDIA_LIST: &str = "[A]::Apps('',-1)";
-/// Exit 3: that app is not playing.
-pub const MEDIA_SET: &str = "if([A]::Apps($env:ALFRED_APP,[int]$env:ALFRED_PERCENT).Count -eq 0){exit 3}";
+/// Lines of "percent<TAB>name". One failure does not stop the others. Exit 3: none of them is playing.
+pub const MEDIA_SET: &str = "$n=0;$bad=0;foreach($l in ($env:ALFRED_VOLUMES -split [char]10)){\
+$v,$a=$l -split [char]9,2;try{$n+=[A]::Apps($a,[int]$v).Count}catch{$bad=1}};\
+if($bad){exit 1};if($n -eq 0){exit 3}";

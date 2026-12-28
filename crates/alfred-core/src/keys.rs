@@ -139,7 +139,14 @@ pub fn clash(config: &Config, which: Shortcut, combo: &str) -> Option<String> {
     // With the right Command key alone the arrows are free: the left one keeps their usual meaning.
     let arrow = ["+up", "+down", "+left", "+right"].iter().any(|a| combo.ends_with(a));
     let taken = TAKEN.contains(&combo) || (!arrow && TAKEN.contains(&either(combo).as_str()));
-    taken.then(|| format!("{} is used by the system or by most apps.", shown(combo)))
+    (taken || (!cfg!(target_os = "macos") && taken_off_mac(combo)))
+        .then(|| format!("{} is used by the system or by most apps.", shown(combo)))
+}
+
+/// Windows and Linux programs do with Ctrl what Mac ones do with Command.
+fn taken_off_mac(combo: &str) -> bool {
+    ["alt+f4", "alt+tab", "alt+space"].contains(&combo)
+        || canonical(&combo.replace("ctrl", "cmd")).is_some_and(|c| TAKEN.contains(&c.as_str()))
 }
 
 #[cfg(all(test, feature = "testkit"))]
@@ -179,6 +186,18 @@ mod tests {
         }
         assert_eq!(shown("rcmd+down"), "Right Cmd + Down");
         assert_eq!(shown("ctrl+shift+f5"), "Ctrl + Shift + F5");
+    }
+
+    #[test]
+    fn ctrl_is_the_command_key_of_other_systems() {
+        for common in ["ctrl+s", "ctrl+z", "ctrl+shift+t", "ctrl+shift+z", "alt+f4", "alt+space"] {
+            assert!(taken_off_mac(common), "{common}");
+        }
+        for free in ["ctrl+shift+a", "ctrl+alt+s", "ctrl+f9", "f9"] {
+            assert!(!taken_off_mac(free), "{free}");
+        }
+        let clash = clash(&TestBed::new().core.config, Shortcut::Talk, "ctrl+s");
+        assert_eq!(clash.is_some(), !cfg!(target_os = "macos"));
     }
 
     #[test]

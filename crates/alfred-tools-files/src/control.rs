@@ -7,7 +7,7 @@ use alfred_core::tool::{Args, Tool, ToolCtx, integer, plain, string};
 use alfred_core::{Registry, Res, bail, store};
 
 use crate::desktop::{copy, listing, move_all, move_path, organize};
-use crate::{existing, name_of, size, storage, text_of, walk};
+use crate::{TRASH, existing, name_of, size, storage, text_of, walk};
 
 const READ_CAP: usize = 3900; // the registry cuts a reply at 4,000; leave room for the note
 const ACTIONS: [&str; 17] = [
@@ -34,9 +34,15 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(
         Tool::new(
             "file_controller",
-            "Works with the user's files and folders by name. write replaces the whole file; append \
-             adds lines at its end. Delete moves to the Trash. To search inside documents use \
-             search_documents.",
+            if cfg!(windows) {
+                "Works with the user's files and folders by name. write replaces the whole file; append \
+                 adds lines at its end. Delete moves to the Recycle Bin. To search inside documents use \
+                 search_documents."
+            } else {
+                "Works with the user's files and folders by name. write replaces the whole file; append \
+                 adds lines at its end. Delete moves to the Trash. To search inside documents use \
+                 search_documents."
+            },
             run,
         )
         .param(
@@ -98,9 +104,9 @@ fn run(a: &Args, ctx: &ToolCtx) -> Res<String> {
             ctx.platform.trash(&text_of(&p))?;
             let n = name_of(&p);
             // shortcut: no OS-neutral "put back"; restoring from the Trash stays manual.
-            let said = format!("{n} is in the Trash. Put it back from there.");
+            let said = format!("{n} is in the {TRASH}. Put it back from there.");
             ctx.core.store.push_undo(&format!("delete {n}"), Box::new(move || said));
-            Ok(format!("Moved {n} to the Trash."))
+            Ok(format!("Moved {n} to the {TRASH}."))
         }
         "rename" => {
             let new = a.str("new_name");
@@ -254,7 +260,7 @@ fn trash_undo(ctx: &ToolCtx, p: PathBuf, label: &str) {
             {
                 return e.say;
             }
-            format!("Moved {n} to the Trash.")
+            format!("Moved {n} to the {TRASH}.")
         }),
     );
 }

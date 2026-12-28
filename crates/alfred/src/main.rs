@@ -60,6 +60,10 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    if !args.is_empty() {
+        attach_console();
+    }
     let code = match args[..] {
         [] => run(),
         ["--check"] => with_boot(real(), |boot, failed| {
@@ -197,6 +201,36 @@ fn say(text: &str) {
     let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
+/// The release build is a window program: started from a terminal it has no output of its own. One that
+/// was given an output, such as a pipe, keeps it.
+#[cfg(windows)]
+fn attach_console() {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    if std::io::stdout().as_raw_handle().is_null() {
+        // SAFETY: takes a number and only fails when the parent has no console.
+        unsafe { AttachConsole(PARENT) };
+    }
+}
+
+/// Without a window and a console this is the only way to say why nothing appears.
+#[cfg(windows)]
+fn message_box(text: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: *const u8, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    const ICON_ERROR: u32 = 0x10;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Alfred"));
+    // SAFETY: both texts end in a zero and live until the call returns; no owner is allowed.
+    unsafe { MessageBoxW(std::ptr::null(), text.as_ptr(), title.as_ptr(), ICON_ERROR) };
+}
+
 fn runtime() -> Res<tokio::runtime::Runtime> {
     let mut rt = tokio::runtime::Builder::new_multi_thread();
     Ok(rt.worker_threads(2).thread_stack_size(1 << 20).thread_name("tokio").enable_all().build()?)
@@ -224,6 +258,20 @@ fn run() -> i32 {
     with_boot(real(), |boot, _| {
         let (core, services, platform, rt) =
             (boot.core.clone(), boot.services.clone(), boot.platform.clone(), boot.rt.clone());
+        #[cfg(windows)]
+        let only_one = {
+            let _inside = rt.enter();
+            // The second try (see the end of this function) waits until the first has let go of the name.
+            let tries = if std::env::var_os("ALFRED_RENDERER").is_some() { 60 } else { 1 };
+            let claimed = (0..tries).find_map(|i| {
+                std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 0 } else { 50 }));
+                alfred_app::instance::claim(alfred_app::instance::pipe_name(), core.bus.clone())
+            });
+            match claimed {
+                Some(task) => task,
+                None => return 0, // the one that runs shows its window
+            }
+        };
         keep_data_root(&core);
         log::info!(
             "Alfred {} starts, data in {}",
@@ -237,13 +285,32 @@ fn run() -> i32 {
         let starter = app.clone();
         overlays.insert(0, Box::new(OnFirstPass(Some(move || starter.start()))));
         let media = alfred_media::surface(&core);
+        #[cfg(windows)]
+        let (log, proc) = (core.paths.log_dir().join("alfred.log"), core.proc.clone());
         let shown = alfred_ui::run(UiDeps { core, platform, media, overlays });
+        // The goodbye takes seconds, and without a window this one cannot answer a new start any more.
+        #[cfg(windows)]
+        only_one.abort();
         app.finish();
         match shown {
             Ok(()) => 0,
             Err(e) => {
                 log::error!("{e}");
                 eprintln!("{e}");
+                #[cfg(windows)]
+                {
+                    // No OpenGL 2 on this PC: once more, drawing with Direct3D.
+                    if std::env::var_os("ALFRED_RENDERER").is_none()
+                        && let Ok(exe) = std::env::current_exe()
+                        && proc.spawn(&alfred_core::proc::Cmd::new([exe]).env("ALFRED_RENDERER", "wgpu")) != 0
+                    {
+                        return 0;
+                    }
+                    message_box(&format!(
+                        "{e}\n\nAlfred could draw neither with OpenGL nor with Direct3D. The log has the details:\n{}",
+                        log.display()
+                    ));
+                }
                 1
             }
         }

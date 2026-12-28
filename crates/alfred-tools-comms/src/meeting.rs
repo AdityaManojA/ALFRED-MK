@@ -114,7 +114,7 @@ impl Recorder {
         let safe: String = title.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
         let safe: String = safe.trim().chars().take(60).collect();
         let safe = if safe.is_empty() { "Meeting" } else { &safe };
-        let folder = ctx.core.paths.user_home().join("Documents").join("Alfred Meetings");
+        let folder = ctx.core.paths.user_folder("Documents").join("Alfred Meetings");
         let stamp = ctx.core.clock.now().format("%Y-%m-%d %H.%M.%S");
         let path = folder.join(format!("{stamp} {safe}.wav"));
         let (tx, rx) = mpsc::channel();

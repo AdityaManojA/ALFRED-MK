@@ -244,7 +244,10 @@ impl ToolCtx {
                 if undoable {
                     let platform = self.platform.clone();
                     let undo = move || match platform.trash(&path.to_string_lossy()) {
-                        Ok(()) => "Moved the saved research to the Trash.".to_owned(),
+                        Ok(()) => format!(
+                            "Moved the saved research to the {}.",
+                            if cfg!(windows) { "Recycle Bin" } else { "Trash" }
+                        ),
                         Err(e) => e.say,
                     };
                     self.core.store.push_undo("save research", Box::new(undo));

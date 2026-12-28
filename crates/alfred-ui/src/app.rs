@@ -221,6 +221,10 @@ impl App {
         }
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
+    /// Out of sight: in the tray, or minimised to the taskbar.
+    fn away(&self, ctx: &Context) -> bool {
+        self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))
+    }
     fn save_place(&self) {
         if let Some(Err(e)) = self.place.map(|p| p.save(&self.core.paths)) {
             log::warn!("the window position was not saved: {e}");
@@ -305,7 +309,7 @@ impl App {
     fn on_action(&mut self, ctx: &Context, action: Action) {
         match action {
             Action::Menu(id) => match id.as_str() {
-                tray::WINDOW if self.hidden => self.show(ctx),
+                tray::WINDOW if self.away(ctx) => self.show(ctx),
                 tray::WINDOW => self.hide(ctx),
                 tray::MUTE => self.toggle_mute(),
                 tray::AWAKE => self.publish(Event::ToggleAwake),
@@ -674,8 +678,9 @@ impl eframe::App for App {
         if let Some(secs) = due.into_iter().flatten().reduce(f64::min) {
             ctx.request_repaint_after(Duration::try_from_secs_f64(secs).unwrap_or(Duration::ZERO));
         }
+        let away = self.away(ctx);
         if let Some(tray) = &mut self.tray {
-            tray.retitle(tray::titles(self.hidden, self.view.is_muted(), state == State::Sleeping));
+            tray.retitle(tray::titles(away, self.view.is_muted(), state == State::Sleeping));
         }
         self.layers.retain_mut(|layer| guarded(layer, |o| o.logic(ctx)).is_some());
     }

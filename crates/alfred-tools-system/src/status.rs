@@ -114,7 +114,21 @@ fn parse_battery(text: &str) -> Option<(u8, bool)> {
     Some((percent, text.contains("'AC Power'")))
 }
 
+/// "percent status" from Win32_Battery; 1, 4 and 5 mean on battery. None without a battery.
+fn parse_windows_battery(text: &str) -> Option<(u8, bool)> {
+    let mut n = text.split_whitespace().map(|n| n.parse::<u8>().ok());
+    let (percent, status) = (n.next()??, n.next()??);
+    Some((percent.min(100), ![1, 4, 5].contains(&status)))
+}
+
 fn battery(ctx: &ToolCtx) -> Option<(u8, bool)> {
+    if cfg!(windows) {
+        let script = "$b = Get-CimInstance Win32_Battery | Select-Object -First 1; \
+                      if ($b) { \"$($b.EstimatedChargeRemaining) $($b.BatteryStatus)\" }";
+        let argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script];
+        let out = ctx.core.proc.run(&Cmd::new(argv).timeout(10.0));
+        return if out.ok() { parse_windows_battery(&out.text()) } else { None };
+    }
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -210,6 +224,9 @@ fn monitor(args: &Args, ctx: &ToolCtx, probe: &Probe) -> Res<String> {
         "status" => health(ctx, probe),
         "throttle" => Ok(NO_PRIORITY.into()),
         "sockets" => Ok(NO_SOCKETS.into()),
+        "permissions" if !cfg!(target_os = "macos") => {
+            Ok("This system has no permissions for me to check.".into())
+        }
         "permissions" => {
             ctx.core.bus.publish(Event::OpenPermissions { row: None });
             let missing = missing_permissions(ctx);
@@ -258,7 +275,7 @@ pub fn register(reg: &mut Registry, probe: Probe) {
             "system_monitor",
             "Inspects system load and runaway processes. status gives the health reading, watch \
              lists processes above the CPU threshold, terminate ends a process by pid after an \
-             on-screen confirmation, permissions checks what macOS lets you do ('check your \
+             on-screen confirmation, permissions checks what this system lets you do ('check your \
              permissions') and opens the Permissions panel.",
             move |args, ctx| monitor(args, ctx, &probe),
         )
@@ -316,6 +333,7 @@ pub mod tests {
     fn reads_health_with_and_without_a_battery() {
         let bed = bed();
         bed.proc.on(&["pmset", "-g", "batt"], PMSET);
+        bed.proc.on(&["powershell"], "81 1\r\n");
         let out = bed.call("system_monitor", json!({"action": "metrics"}));
         assert_eq!(
             out,
@@ -328,9 +346,13 @@ pub mod tests {
         assert!(status.starts_with(&out), "{status}");
         assert!(status.contains("Alfred version") && status.contains("Services not running:"));
         bed.proc.on(&["pmset"], "Now drawing from 'AC Power'\n");
+        bed.proc.on(&["powershell"], "");
         assert!(!bed.call("system_monitor", json!({"action": "status"})).contains("Battery:"));
         assert_eq!(parse_battery("'AC Power'\n -InternalBattery-0\t100%;"), Some((100, true)));
         assert_eq!(parse_battery(" -InternalBattery-0\t%"), None);
+        assert_eq!(parse_windows_battery("80 1\r\n"), Some((80, false)));
+        assert_eq!(parse_windows_battery("100 2"), Some((100, true)));
+        assert_eq!(parse_windows_battery(""), None);
     }
 
     #[test]
@@ -353,6 +375,10 @@ pub mod tests {
         use alfred_core::platform::{Grant, Perm};
         let bed = bed();
         let ask = || bed.call("system_monitor", json!({"action": "permissions"}));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(ask(), "This system has no permissions for me to check.");
+            return;
+        }
         assert!(ask().ends_with("Nothing is refused."));
         *bed.platform.grants.lock() = vec![
             (Perm::Accessibility, Grant::Denied),

@@ -194,6 +194,16 @@ pub trait Platform: Send + Sync {
     fn set_media_volume(&self, app: &str, percent: u8) -> Res<()> {
         no()
     }
+    /// Several players at once. Every one is tried; the last failure is returned.
+    fn set_media_volumes(&self, volumes: &[(String, u8)]) -> Res<()> {
+        let mut done = Ok(());
+        for (app, percent) in volumes {
+            if let Err(e) = self.set_media_volume(app, *percent) {
+                done = Err(e);
+            }
+        }
+        done
+    }
     // ---- input ----
     fn clipboard_get(&self) -> Res<String> {
         no()

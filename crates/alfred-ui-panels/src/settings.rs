@@ -97,7 +97,7 @@ const HELP: [(&str, &str); 38] = [
     ("wellbeing_remarks", "Alfred may suggest a break, or sleep when it is late."),
     ("ui_frosted", "What is behind the window shows through, blurred."),
     ("screen_marks", "Rings and labels on the screen where Alfred points, clicks or types."),
-    ("start_at_login", "Alfred starts by himself when you log in to this Mac."),
+    ("start_at_login", "Alfred starts by himself when you log in to this computer."),
     ("language", "What Alfred speaks. Automatic follows the language you use."),
     ("text_only", "Alfred writes his answers and says nothing aloud."),
     ("voice_interrupt", "Alfred stops when you start to talk. With loud speakers he may hear himself."),
@@ -124,7 +124,7 @@ const HELP: [(&str, &str); 38] = [
         "The lightest model for every job, one helper at a time, shorter jobs, and nothing new is learned.",
     ),
     ("game_mode", "While a game fills the screen, the orb and cards stay at the sides and take no clicks."),
-    ("game_apps", "Apps that count as a game although macOS does not know them as one."),
+    ("game_apps", "Apps that count as a game although your system does not know them as one."),
 ];
 fn help(key: &str) -> &'static str {
     HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
@@ -615,14 +615,20 @@ impl SettingsSheet {
     fn page_window(&mut self, ui: &mut Ui) {
         Self::section(ui, "Window");
         self.toggle(ui, "Frosted background", "ui_frosted");
-        self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
-        self.choice(ui, "Orb beside the pointer", "pointer_orb", &ORB.map(|(t, v)| (t.into(), v.into())));
-        self.toggle(ui, "Capsule at the notch", "notch_capsule");
+        // The marks, the orb and the capsule are drawn on macOS only, and only it asks for permissions.
+        let mac = cfg!(target_os = "macos");
+        if mac {
+            self.toggle(ui, "Show what Alfred is doing on screen", "screen_marks");
+            self.choice(ui, "Orb beside the pointer", "pointer_orb", &ORB.map(|(t, v)| (t.into(), v.into())));
+            self.toggle(ui, "Capsule at the notch", "notch_capsule");
+        }
         self.toggle(ui, "Start at login", "start_at_login");
-        self.toggle(ui, "Keep clear of full screen games", "game_mode");
-        self.text(ui, "Also games", "game_apps", "for example Minecraft, Roblox");
-        if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
-            self.core.bus.publish(Event::OpenPermissions { row: None });
+        if mac {
+            self.toggle(ui, "Keep clear of full screen games", "game_mode");
+            self.text(ui, "Also games", "game_apps", "for example Minecraft, Roblox");
+            if Self::button(ui, "What macOS lets Alfred do", "Permissions", true) {
+                self.core.bus.publish(Event::OpenPermissions { row: None });
+            }
         }
     }
     fn page_data(&mut self, ui: &mut Ui) {

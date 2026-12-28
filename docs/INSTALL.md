@@ -19,7 +19,7 @@ only an earlier Alfred. The sum finds a damaged download; it comes from the same
 | macOS 13.4 or later, Apple silicon | `~/Applications/Alfred.app` | Signed ad hoc: macOS asks for the permissions again after each update (section 8) |
 | macOS, Intel | the same | No wake word and no voice profile: there is no onnxruntime for it. Use a shortcut or the window |
 | Linux, x86_64 | `~/.local/share/alfred`, `~/.local/bin/alfred` | Less testing; the programs of section 3 |
-| Windows, x86_64 | `%LOCALAPPDATA%\Programs\Alfred`, Start menu | Less testing; may need the Microsoft Visual C++ runtime |
+| Windows 10 (version 2004) or later, x86_64 | `%LOCALAPPDATA%\Programs\Alfred`, Start menu | Less testing. Not there: camera, video inside the window (it opens in the browser), work inside browser pages and apps, marks and cards on the screen, orb and capsule |
 
 Settings and memory go to `~/.alfred/data`. An app that was built from a checkout keeps using the checkout's
 data. In a checkout `scripts/install.sh --release` does the same as the line above.
@@ -34,6 +34,8 @@ A version with a dash, such as `1.2.0-beta.1`, becomes a pre-release, which the 
 - **Rust, stable** (edition 2024, so Rust 1.85 or newer). Install it from [rustup.rs](https://rustup.rs).
   Homebrew's `brew install rust` also works.
 - **Xcode Command Line Tools** for `codesign` and `plutil`: run `xcode-select --install` once.
+  On Windows instead: the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with
+  "Desktop development with C++".
 - A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
 - A microphone and speakers.
 
@@ -138,7 +140,8 @@ The data folder is the first of these that applies:
 
 1. the folder in the `ALFRED_ROOT` environment variable;
 2. the folder in `~/.alfred/root.json`, if that folder exists;
-3. the folder in `data_root.txt` inside the app bundle (written by the packaging script: the checkout);
+3. the folder in `data_root.txt` inside the app bundle (written by the packaging script: the checkout), or beside
+   `alfred.exe` on Windows (written by `install.ps1`: `%USERPROFILE%\.alfred\data`);
 4. the checkout, if it has `config/api_keys.json`;
 5. a sibling `Alfred-Mark-*` folder with `config/api_keys.json`, preferring one with `memory/long_term.json`;
 6. otherwise the checkout, or `~/.alfred/data` when the code sits inside an app bundle.
@@ -165,6 +168,8 @@ Turn on **start at login** in Alfred's Settings. Alfred registers itself with ma
 the same place to remove it.
 
 ## 8. Updating
+
+A release on Windows: quit Alfred from the tray icon, then run the install line again. From a checkout on macOS:
 
 ```bash
 cd /path/to/Alfred-Rust
@@ -195,7 +200,15 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
   ~/Applications/Alfred.app/Contents/MacOS/Alfred --check
   ```
 
+  On Windows, in PowerShell (`| Out-Host` makes it wait for the table):
+
+  ```powershell
+  & "$env:LOCALAPPDATA\Programs\Alfred\alfred.exe" --check | Out-Host
+  ```
+
   From the checkout: `cargo run -p alfred -- --check`.
+- **Windows: Alfred seems to be gone.** Closing the window hides him in the tray, perhaps behind the arrow
+  beside the clock. Starting him again from the Start menu brings the window back.
 - **Read the log.** `~/.alfred/logs/alfred.log` holds what Alfred did and what went wrong. Settings
   whose names contain `key`, `secret`, `token` or `password` are never written to it. For browser_task,
   app_task and delegate_task it has every step. `~/.alfred/logs/chat.log` has the conversation and the tool calls.

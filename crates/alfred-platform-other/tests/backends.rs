@@ -43,6 +43,9 @@ fn hostile_values_never_reach_a_windows_script() {
     bed.proc.on(&["powershell"], "");
     w.set_media_volume(HOSTILE, 250).unwrap();
     w.focus_window(HOSTILE);
+    let focus = bed.proc.ran.lock()[1].argv[4].clone();
+    let at = |part| focus.rfind(part).unwrap();
+    assert!(at("GetForegroundWindow() -eq $h){exit 0}") < at("[U]::keybd_event(18,0,0"), "no Alt in front");
     w.trash(HOSTILE).unwrap();
     w.notify(HOSTILE, HOSTILE).unwrap();
     w.clipboard_set(HOSTILE).unwrap();
@@ -52,7 +55,7 @@ fn hostile_values_never_reach_a_windows_script() {
         assert_eq!(cmd.argv[..4], ["powershell", "-NoProfile", "-NonInteractive", "-Command"]);
         assert!(!cmd.argv[4].contains("rm -rf") && !cmd.argv[4].contains("x'; calc"));
     }
-    assert_eq!(env(&bed, 0), [pair("ALFRED_APP", HOSTILE), pair("ALFRED_PERCENT", "100")]);
+    assert_eq!(env(&bed, 0), [pair("ALFRED_VOLUMES", &format!("100\t{HOSTILE}"))]);
     assert_eq!(env(&bed, 2), [pair("ALFRED_PATH", HOSTILE)]);
     assert_eq!(bed.proc.ran.lock()[3].stdin, HOSTILE.as_bytes());
 }
@@ -60,19 +63,20 @@ fn hostile_values_never_reach_a_windows_script() {
 #[test]
 fn windows_processes_power_and_refusals() {
     let (bed, w) = win();
-    for program in ["shutdown", "taskkill"] {
+    for program in ["shutdown", "taskkill", "powershell"] {
         bed.proc.on(&[program], "");
     }
     w.power(Power::Restart).unwrap();
     w.power(Power::Shutdown).unwrap();
-    w.quit_app("Notepad").unwrap();
+    w.quit_app("Notepad.exe").unwrap();
+    assert_eq!(env(&bed, 2), [pair("ALFRED_APP", "Notepad")]);
+    bed.proc.ran.lock().pop();
     w.kill_process(42).unwrap();
     assert_eq!(
         bed.proc.argvs(),
         [
             vec!["shutdown", "/r", "/t", "10"],
             vec!["shutdown", "/s", "/t", "10"],
-            vec!["taskkill", "/IM", "Notepad.exe"],
             vec!["taskkill", "/PID", "42", "/F"],
         ]
     );
@@ -85,8 +89,10 @@ fn windows_processes_power_and_refusals() {
     for name in ["", "-x", "C:\\a.exe", "\\\\host\\share\\a", "c:a", "../a"] {
         assert_eq!(said(w.open_app(name)), "I did not catch which app to open.");
     }
-    assert_eq!(bed.proc.argvs().len(), 4);
-    bed.proc.on_result(&["taskkill"], 128, "", "");
+    assert_eq!(bed.proc.argvs().len(), 3);
+    bed.proc.on_result(&["powershell"], 3, "", "");
+    assert_eq!(said(w.quit_app("Notepad")), "I could not find an open Notepad window.");
+    bed.proc.on_result(&["powershell"], 1, "", "");
     assert_eq!(said(w.quit_app("Notepad")), "I could not close Notepad.");
 }
 
@@ -101,6 +107,23 @@ fn only_real_web_addresses_are_opened() {
     bed.proc.on(&["powershell"], "");
     w.open_url(" steam://openurl/https://x.test/?a=1&b=$(id) ", "Chrome").unwrap();
     assert_eq!(env(&bed, 0)[1], pair("ALFRED_EXE", "chrome"));
+    w.open_url("https://x.test", "Brave Browser").unwrap();
+    assert_eq!(env(&bed, 1)[1], pair("ALFRED_EXE", "brave"));
+    w.open_url("https://x.test", "").unwrap();
+    assert_eq!(env(&bed, 2)[1], pair("ALFRED_EXE", ""));
+    assert_eq!(said(w.open_url("https://x.test", "Safari")), "I cannot open Safari here.");
+}
+
+#[test]
+fn windows_apps_are_named_as_the_user_said_and_files_shown_with_spaces() {
+    let (bed, w) = win();
+    bed.proc.on(&["powershell"], "");
+    assert_eq!(w.open_app(" Settings "), Ok("Settings".into()));
+    assert_eq!(w.open_app("VS Code"), Ok("VS Code".into()));
+    assert_eq!(env(&bed, 0), [pair("ALFRED_APP", "ms-settings:"), pair("ALFRED_NAME", "Settings")]);
+    assert_eq!(env(&bed, 1), [pair("ALFRED_APP", "code"), pair("ALFRED_NAME", "Visual Studio Code")]);
+    w.reveal("C:\\Ann Lee\\a.pdf").unwrap();
+    assert_eq!(bed.proc.spawned.lock()[0].argv, ["explorer", "/select,", "C:\\Ann Lee\\a.pdf"]);
 }
 
 #[test]
@@ -375,7 +398,10 @@ fn windows_untitled_front_window_and_repeated_sound_sessions() {
     let (bed, w) = win();
     bed.proc.on(&["powershell"], "explorer\t\r\n");
     assert_eq!(w.frontmost(), ("explorer".to_owned(), String::new()));
-    bed.proc.on(&["powershell"], "chrome\t80\r\nchrome\t50\r\nSpotify\t30\r\n");
+    let me = std::env::current_exe().unwrap();
+    let me = me.file_stem().unwrap().to_string_lossy();
+    let rows = format!("{me}\t100\r\nchrome\t80\r\nchrome\t50\r\nSpotify\t30\r\n");
+    bed.proc.on(&["powershell"], &rows);
     assert_eq!(w.media_volumes(), [("Chrome".to_owned(), 80), ("Spotify".to_owned(), 30)]);
 }
 

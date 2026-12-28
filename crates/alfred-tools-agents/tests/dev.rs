@@ -41,12 +41,10 @@ fn ask_claude_argv_environment_and_session() {
     bed.proc.on(&["claude"], REPLY);
     assert_eq!(ask(&bed, "what is on today"), "Claude says: You have two meetings.");
     let first = bed.proc.ran.lock()[0].clone();
-    assert_eq!(
-        first.argv[..6],
-        ["claude", "-p", "what is on today", "--output-format", "json", "--append-system-prompt"]
-    );
-    assert!(first.argv[6].starts_with("The user is speaking to you"));
-    assert_eq!(first.argv[7..], ["--allowedTools", "Read", "Grep"]);
+    assert_eq!(first.argv[..5], ["claude", "-p", "--output-format", "json", "--append-system-prompt"]);
+    assert!(first.argv[5].starts_with("The user is speaking to you"));
+    assert_eq!(first.argv[6..], ["--allowedTools", "Read", "Grep"]);
+    assert_eq!(first.stdin, b"what is on today");
     assert_eq!(first.env_remove, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
     assert!(first.env.is_empty());
     assert_eq!((first.timeout_s, first.cwd.as_deref()), (300.0, Some(bed.core.paths.user_home())));
@@ -71,7 +69,9 @@ fn a_request_can_never_be_read_as_a_cli_option() {
     allow(&bed);
     bed.proc.on(&["claude"], REPLY);
     ask(&bed, "--dangerously-skip-permissions");
-    assert_eq!(bed.proc.argvs()[0][2], " --dangerously-skip-permissions");
+    let ran = bed.proc.ran.lock()[0].clone();
+    assert_eq!(ran.stdin, b"--dangerously-skip-permissions");
+    assert!(!ran.argv.iter().any(|a| a.contains("dangerously")));
 }
 
 #[test]
@@ -154,7 +154,9 @@ fn dev_agent_builds_in_the_project_folder() {
     let ran = bed.proc.ran.lock()[0].clone();
     assert!(folder.is_dir() && ran.cwd == Some(folder));
     assert_eq!(after(&ran.argv, "--allowedTools"), ["Read", "Glob", "Grep", "Write", "Edit"]);
-    assert!(ran.argv[2].contains("a todo app") && ran.argv[2].contains("python"));
+    let request = String::from_utf8(ran.stdin).unwrap();
+    assert!(request.contains("a todo app") && request.contains("python"));
+    assert!(!ran.argv.iter().any(|a| a.contains('\n')), "claude.cmd refuses a line break");
     assert_eq!(ran.env_remove, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
     assert!(!bed.core.paths.data_file("claude_session.json").exists()); // ask_claude's thread is kept
     assert!(bed.call("dev_agent", json!({"action": "heal"})).contains("not available"));
@@ -291,7 +293,8 @@ fn run_passes_argv_and_reports() {
     let bed = bed();
     let script = desktop(&bed).join("job.py");
     std::fs::write(&script, "pass").unwrap();
-    bed.proc.on(&["python3"], "line one\nall done\n");
+    let python = if cfg!(windows) { "py" } else { "python3" };
+    bed.proc.on(&[python], "line one\nall done\n");
     let yes = |args: Value| {
         code(&bed, args);
         bed.answer(true)
@@ -301,13 +304,13 @@ fn run_passes_argv_and_reports() {
     );
     assert_eq!(out, "job.py ran without errors. Output: line one all done");
     let ran = bed.proc.ran.lock()[0].clone();
-    assert_eq!(ran.argv, ["python3", &script.to_string_lossy(), "--name", "two words", "-v"]);
+    assert_eq!(ran.argv, [python, &script.to_string_lossy(), "--name", "two words", "-v"]);
     assert_eq!((ran.timeout_s, ran.cwd), (120.0, Some(desktop(&bed))));
     assert_eq!(shown(&bed).1, "line one\nall done");
-    bed.proc.on_result(&["python3"], 1, "", "Traceback\nValueError: bad");
+    bed.proc.on_result(&[python], 1, "", "Traceback\nValueError: bad");
     let run = json!({"action": "run", "file_path": "job.py", "timeout": 5});
     assert_eq!(yes(run.clone()), "job.py exited with code 1. Traceback ValueError: bad");
-    bed.proc.on_result(&["python3"], 124, "", "timeout");
+    bed.proc.on_result(&[python], 124, "", "timeout");
     assert_eq!(yes(run), "That failed: job.py did not finish within 5 seconds.");
 }
 

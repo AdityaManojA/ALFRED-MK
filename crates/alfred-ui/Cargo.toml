@@ -33,6 +33,8 @@ objc2-foundation.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy.workspace = true
+# The second way to draw, for a PC without OpenGL 2: see run() in src/lib.rs.
+eframe = { workspace = true, features = ["wgpu"] }
 
 [dev-dependencies]
 alfred-core = { workspace = true, features = ["testkit"] }

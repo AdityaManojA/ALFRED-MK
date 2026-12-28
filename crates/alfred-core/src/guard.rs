@@ -18,7 +18,7 @@ impl Guard {
         Self { paths }
     }
     /// Expands ~ and desktop, downloads, documents, pictures, music, videos, home (also
-    /// "desktop/sub/file"). Relative paths resolve against ~/Desktop. Never the cwd. Symlinks
+    /// "desktop/sub/file"). Relative paths resolve against the Desktop. Never the cwd. Symlinks
     /// are resolved for the part of the path that exists. With a notes folder chosen, "notes/..." is in it.
     pub fn resolve(&self, path: &str) -> PathBuf {
         self.among_notes(path).unwrap_or_else(|| self.place(path))
@@ -37,9 +37,16 @@ impl Guard {
             "videos" if cfg!(target_os = "macos") => "Movies",
             "videos" => "Videos",
             "home" | "~" => "",
-            _ => return real(&home.join("Desktop").join(text)),
+            _ => return real(&self.paths.user_folder("Desktop").join(text)),
         };
-        real(&home.join(folder).join(rest.trim_start_matches('/')))
+        let rest = rest.trim_start_matches('/');
+        // "~/Desktop/a.txt" means the Desktop the user sees, also when OneDrive holds it
+        let below = rest.split('/').next().unwrap_or_default();
+        if folder.is_empty() && self.paths.folders.iter().any(|f| f.0.eq_ignore_ascii_case(below)) {
+            return self.place(rest);
+        }
+        let base = if folder.is_empty() { home.to_owned() } else { self.paths.user_folder(folder) };
+        real(&base.join(rest))
     }
     /// "I am not allowed to open that." for ~/.ssh, ~/.gnupg, keychains, ~/.alfred/secrets.env,
     /// ~/.alfred/phone_cert and any file named api_keys.<...>, damaged copies included.
@@ -57,20 +64,33 @@ impl Guard {
             self.paths.home_root().join("phone_cert"),
             self.paths.config_file(),
         ];
+        let windows_keys = [
+            "AppData/Roaming/Microsoft/Credentials",
+            "AppData/Roaming/Microsoft/Protect",
+            "AppData/Roaming/Microsoft/Vault",
+            "AppData/Local/Microsoft/Credentials",
+            "AppData/Local/Microsoft/Vault",
+        ];
         let keys = found
             .file_name()
             .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("api_keys."));
-        if keys || closed.iter().any(|d| inside(&found, d)) {
+        if keys
+            || closed.iter().any(|d| inside(&found, d))
+            || (cfg!(windows) && windows_keys.iter().any(|d| inside(&found, &home.join(d))))
+        {
             bail!("I am not allowed to open that.");
         }
         Ok(found)
     }
-    /// As check_read, and inside the user's home or /Volumes/<x>, outside ~/Library, ~/.alfred,
-    /// the data root's config/ and memory/, the notes folder (but its research area) and
-    /// the code root. "I am not allowed to write there."
+    /// As check_read, and inside the user's home, /Volumes/<x> or another drive of a Windows PC, outside
+    /// ~/Library, ~/AppData (on Windows), ~/.alfred, the data root's config/ and memory/, the notes folder (but its
+    /// research area) and the code root. "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> {
         let (found, home) = (self.check_read(path)?, self.paths.user_home());
-        let on_volume = found.strip_prefix("/Volumes").is_ok_and(|p| p.components().count() > 1);
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let on_volume = found.strip_prefix("/Volumes").is_ok_and(|p| p.components().count() > 1)
+            || (cfg!(windows) && on_other_drive(&found, home, &system));
+        let users = inside(&found, home) || self.paths.folders.iter().any(|f| inside(&found, &f.1));
         let data = self.paths.data_root();
         let closed = [
             home.join("Library"),
@@ -79,7 +99,9 @@ impl Guard {
             data.join("memory"),
             self.paths.code_root().to_owned(),
         ];
-        if !(inside(&found, home) || on_volume) || closed.iter().any(|d| inside(&found, d)) {
+        // the ~/Library of Windows, with the programs that start at sign-in
+        let app_data = cfg!(windows) && inside(&found, &home.join("AppData"));
+        if !(users || on_volume) || app_data || closed.iter().any(|d| inside(&found, d)) {
             bail!("I am not allowed to write there.");
         }
         if self.in_notes(&found) && !self.research_folder().is_some_and(|r| inside(&found, &r)) {
@@ -102,10 +124,15 @@ impl Guard {
     pub fn notes_folder(&self, saved: &str) -> Option<PathBuf> {
         // place(), not resolve(): the notes folder is not looked for inside itself
         let found = self.check_open(self.place(Some(saved.trim()).filter(|s| !s.is_empty())?)).ok()?;
-        let home = self.paths.user_home();
-        let whole = found.parent().is_none()
-            || ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))));
+        let whole = found.parent().is_none() || self.is_main_folder(&found);
         (found.is_dir() && !whole).then_some(found)
+    }
+    /// Home, Desktop, Documents or Downloads. With OneDrive both the real one and the one in the home count.
+    fn is_main_folder(&self, found: &Path) -> bool {
+        ["", "Desktop", "Documents", "Downloads"].iter().any(|d| {
+            let (plain, moved) = (self.paths.user_home().join(d), self.paths.user_folder(d));
+            same(found, &real(&plain)) || (moved != plain && same(found, &real(&moved)))
+        })
     }
     /// What Alfred keeps about the user, also in the folder of another Alfred: never a search result.
     pub fn is_own_data(&self, path: &Path) -> bool {
@@ -118,8 +145,9 @@ impl Guard {
     /// Home, Desktop, Documents, Downloads, /, a volume root, and any folder that is or holds
     /// the code root, data root, notes folder, its research area or ~/.alfred: never movable or deletable.
     pub fn is_protected_root(&self, path: &Path) -> bool {
-        let (found, home) = (real(path), self.paths.user_home());
-        ["", "Desktop", "Documents", "Downloads"].iter().any(|d| same(&found, &real(&home.join(d))))
+        let found = real(path);
+        self.is_main_folder(&found)
+            || self.paths.folders.iter().any(|f| inside(&real(&f.1), &found)) // the OneDrive folder
             || found.parent().is_none_or(|p| fold(p) == fold(Path::new("/Volumes")))
             // check_write only refuses what is inside a closed root, not what contains one
             || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
@@ -152,19 +180,42 @@ fn real(path: &Path) -> PathBuf {
     }
     out
 }
-/// macOS and Windows disks ignore case: "~/.SSH" is "~/.ssh" there.
+/// macOS and Windows disks ignore case: "~/.SSH" is "~/.ssh" there. Windows also drops dots and spaces
+/// at the end of a name: "~/.ssh./x" makes "~/.ssh/x". Only for comparing.
 fn fold(path: &Path) -> PathBuf {
     if cfg!(target_os = "linux") {
         return path.to_owned();
     }
-    path.to_string_lossy().to_uppercase().to_lowercase().into()
+    let low = PathBuf::from(path.to_string_lossy().to_uppercase().to_lowercase());
+    if !cfg!(windows) {
+        return low;
+    }
+    low.components()
+        .map(|c| PathBuf::from(c.as_os_str().to_string_lossy().trim_end_matches(['.', ' '])))
+        .collect()
 }
 fn same(a: &Path, b: &Path) -> bool {
     fold(a) == fold(b) || file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 fn inside(path: &Path, root: &Path) -> bool {
     let root = real(root);
-    path.ancestors().any(|p| same(p, &root))
+    let text = fold(&root);
+    path.ancestors().any(|p| fold(p) == text) || really_inside(path, &root)
+}
+/// Below a drive root like "D:\" that is neither the drive of `home` nor the one Windows is on.
+fn on_other_drive(path: &Path, home: &Path, system: &str) -> bool {
+    let letter = |text: &str| {
+        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let (drive, rest) = text.split_once(':').filter(|d| d.0.len() == 1)?;
+        Some((drive.to_ascii_lowercase(), rest.to_owned()))
+    };
+    let Some((drive, rest)) = letter(&path.to_string_lossy()) else { return false };
+    let own = |text: &str| letter(text).is_some_and(|d| d.0 == drive);
+    // "D:x" without a slash is relative to a folder nobody named
+    rest.starts_with(['\\', '/'])
+        && !rest.trim_matches(['\\', '/']).is_empty()
+        && !own(&home.to_string_lossy())
+        && !own(system)
 }
 /// macOS shows one folder under several names that are not links ("/System/Volumes/Data/Users").
 #[cfg(unix)]
@@ -172,9 +223,19 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     path.metadata().ok().map(|m| (m.dev(), m.ino()))
 }
+#[cfg(unix)]
+fn really_inside(path: &Path, root: &Path) -> bool {
+    file_id(root).is_some_and(|id| path.ancestors().any(|p| file_id(p) == Some(id)))
+}
+/// Windows opens one folder under several names too: ".ssh.", "PROGRA~1", "\\?\C:\...".
 #[cfg(not(unix))]
-fn file_id(_path: &Path) -> Option<(u64, u64)> {
-    None
+fn file_id(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+/// Asks the disk once for each path and not for every folder above it: a search checks thousands of files.
+#[cfg(not(unix))]
+fn really_inside(path: &Path, root: &Path) -> bool {
+    file_id(root).is_some_and(|r| path.ancestors().find_map(file_id).is_some_and(|p| p.starts_with(r)))
 }
 
 #[cfg(all(test, feature = "testkit"))]
@@ -209,6 +270,7 @@ mod tests {
             assert_eq!(g.resolve(said), home.join(want), "{said}");
         }
         assert_eq!((g.resolve("home"), g.resolve("~")), (home.clone(), home));
+        #[cfg(unix)] // Windows puts the drive before it
         assert_eq!(g.resolve("/usr/lib/../x"), Path::new("/usr/x"));
     }
 
@@ -234,6 +296,7 @@ mod tests {
             let e = g.check_read(path).unwrap_err();
             assert_eq!(e.say, "I am not allowed to open that.", "{path}");
         }
+        assert_eq!(g.check_read("~/AppData/Roaming/Microsoft/Credentials/x").is_err(), cfg!(windows));
     }
 
     #[test]
@@ -241,7 +304,7 @@ mod tests {
         let (_bed, g, home) = guard();
         assert_eq!(g.check_write("desktop/new.txt").unwrap(), home.join("Desktop/new.txt"));
         assert!(g.check_write("~/app/data/export.csv").is_ok());
-        assert!(g.check_write("/Volumes/Backup/x.txt").is_ok());
+        assert_eq!(g.check_write("/Volumes/Backup/x.txt").is_ok(), cfg!(unix));
         for path in [
             "/etc/hosts",
             "/usr/local/bin/tool",
@@ -256,6 +319,55 @@ mod tests {
             assert_eq!(e.say, "I am not allowed to write there.", "{path}");
         }
         assert!(g.check_write("~/.ssh/authorized_keys").is_err());
+        let startup = "~/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat";
+        assert_eq!(g.check_write(startup).is_err(), cfg!(windows));
+    }
+
+    #[test]
+    fn folders_that_onedrive_holds() {
+        let (bed, mut g, home) = guard();
+        let cloud = home.join("OneDrive");
+        let docs = bed.dir.join("disk/Docs"); // moved out of the home
+        std::fs::create_dir_all(cloud.join("Desktop")).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        g.paths.folders = vec![("Desktop", cloud.join("Desktop")), ("Documents", docs.clone())];
+        for said in ["desktop/a.txt", "a.txt", "~/Desktop/a.txt", "home/desktop/a.txt"] {
+            assert_eq!(g.check_write(said).unwrap(), cloud.join("Desktop/a.txt"), "{said}");
+        }
+        assert_eq!(g.check_write("documents/a.txt").unwrap(), docs.join("a.txt"));
+        assert_eq!(g.resolve("downloads/a.txt"), home.join("Downloads/a.txt"), "not moved");
+        assert!(g.check_write(&bed.dir.join("disk/a.txt").to_string_lossy()).is_err());
+        for whole in [&cloud, &cloud.join("Desktop"), &docs, &home.join("Desktop"), &home] {
+            assert!(g.is_protected_root(whole), "{}", whole.display());
+            assert!(whole == &cloud || g.notes_folder(&whole.to_string_lossy()).is_none());
+        }
+        assert!(!g.is_protected_root(&cloud.join("Desktop/old")));
+    }
+
+    #[test]
+    fn another_drive_is_not_the_one_of_windows_or_the_home() {
+        let other = |path: &str, home: &str| on_other_drive(Path::new(path), Path::new(home), "C:");
+        let home = r"C:\Users\me";
+        for yes in [r"D:\Backup\a.txt", r"e:\a.txt", r"\\?\D:\a.txt"] {
+            assert!(other(yes, home), "{yes}");
+        }
+        for no in [r"D:\", "D:a.txt", r"C:\Windows\x", r"c:\x", r"\\server\share\x", "/etc/hosts"] {
+            assert!(!other(no, home), "{no}");
+        }
+        assert!(!other(r"C:\Windows\x", r"D:\Users\me") && !other(r"D:\x", r"D:\Users\me"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn other_names_of_a_windows_folder_do_not_escape_the_policy() {
+        let (_bed, g, home) = guard();
+        // the test bed has the "\\?\" spelling, where Windows keeps the dot of ".ssh."
+        let home = home.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        assert!(g.check_write("~/.gnupg./x").is_err(), "a closed folder that does not exist yet");
+        assert!(g.check_read(&format!(r"{home}\.ssh.\id_rsa")).is_err());
+        assert!(g.check_write(&format!(r"\\?\{home}\repo\x.rs")).is_err());
+        assert!(g.is_protected_root(Path::new(&format!(r"\\?\{home}\repo"))));
+        assert!(g.check_write(&format!(r"{home}\Documents\x.txt")).is_ok());
     }
 
     #[cfg(unix)]

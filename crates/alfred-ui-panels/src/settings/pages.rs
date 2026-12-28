@@ -23,7 +23,7 @@ pub(super) fn key_in_use(config: &Config) -> &'static str {
     match (config.saved_key(), config.api_key().is_empty()) {
         (Some(_), _) => "In use: the Gemini key saved in Alfred. Change it on the page Gemini key.",
         (None, false) => {
-            "In use: the key in GEMINI_API_KEY of this Mac. One saved on the page Gemini key comes before it."
+            "In use: the key in GEMINI_API_KEY of this computer. One saved on the page Gemini key comes before it."
         }
         (None, true) => "There is no Gemini key yet. Add one on the page Gemini key.",
     }

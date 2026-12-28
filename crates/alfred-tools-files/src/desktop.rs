@@ -9,7 +9,7 @@ use alfred_core::tool::{Args, Tool, ToolCtx, string};
 use alfred_core::{Registry, Res, bail, store};
 use sha2::{Digest, Sha256};
 
-use crate::{existing, name_of, s, size, text_of};
+use crate::{existing, hidden, name_of, s, size, text_of};
 
 const TYPES: [(&str, &str); 6] = [
     ("Images", "jpg jpeg png gif webp bmp tiff svg heic"),
@@ -111,10 +111,11 @@ fn loose(desk: &Path) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(desk) else { return vec![] };
     let mut found: Vec<PathBuf> = read
         .flatten()
+        .filter(|e| !hidden(e))
         .map(|e| e.path())
         .filter(|p| {
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
-            p.is_file() && !name_of(p).starts_with('.') && !ext.is_some_and(|e| LINKS.contains(&e.as_str()))
+            p.is_file() && !ext.is_some_and(|e| LINKS.contains(&e.as_str()))
         })
         .collect();
     found.sort();
@@ -251,10 +252,10 @@ pub(crate) fn listing(ctx: &ToolCtx, p: &Path) -> Res<String> {
     }
     let mut items: Vec<(bool, String, String)> = Vec::new();
     for e in std::fs::read_dir(p)?.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if hidden(&e) {
             continue;
         }
+        let name = e.file_name().to_string_lossy().into_owned();
         let meta = std::fs::metadata(e.path()).ok();
         let line = match &meta {
             Some(m) if m.is_dir() => format!("{name}/"),

@@ -115,10 +115,9 @@ pub(crate) fn run_claude(
         Some(t) => t.iter().map(|t| (*t).to_owned()).collect(),
         None => allowed(ctx, &exe)?,
     };
-    // The prompt is positional: a request like "--settings=..." would be read as an option.
-    let request = if request.starts_with('-') { format!(" {request}") } else { request.to_owned() };
+    // The request goes in on stdin: it is never read as an option, and claude.cmd takes no line breaks.
     let mut argv: Vec<String> =
-        [&exe, "-p", &request, "--output-format", "json", "--append-system-prompt"].map(str::to_owned).into();
+        [&exe, "-p", "--output-format", "json", "--append-system-prompt"].map(str::to_owned).into();
     argv.extend([VOICE_RULES.to_owned(), "--allowedTools".to_owned()]);
     argv.extend(tools);
     let model = ctx.core.config.str("claude_model");
@@ -128,7 +127,7 @@ pub(crate) fn run_claude(
     if !resume.is_empty() {
         argv.extend(["--resume".to_owned(), resume.to_owned()]);
     }
-    let done = run(ctx, &cmd(argv, TIMEOUT_S.into()).cwd(cwd))?;
+    let done = run(ctx, &cmd(argv, TIMEOUT_S.into()).stdin(request).cwd(cwd))?;
     match done.code {
         127 => bail!("Claude Code is not installed on this PC."),
         124 => bail!("Claude did not finish within {} minutes.", TIMEOUT_S / 60),

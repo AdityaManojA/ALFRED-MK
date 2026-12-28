@@ -229,7 +229,12 @@ fn kill_tree(pid: u32) {
         unsafe { libc::killpg(pid, libc::SIGKILL) };
     }
     #[cfg(windows)]
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+    {
+        let mut c = Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid.to_string()]);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+        let _ = c.output();
+    }
 }
 impl Proc for RealProc {
     fn run(&self, cmd: &Cmd) -> ProcResult {

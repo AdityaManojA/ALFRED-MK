@@ -10,6 +10,12 @@ use alfred_core::platform::{Grant, Perm};
 use alfred_core::testkit::TestBed;
 use egui::{Event as Input, Key, Role};
 
+/// Settings whose rows are shown on macOS only.
+const MAC_ONLY: [&str; 5] = ["screen_marks", "pointer_orb", "notch_capsule", "game_mode", "game_apps"];
+fn on_a_page(key: &str) -> bool {
+    cfg!(target_os = "macos") || !MAC_ONLY.contains(&key)
+}
+
 struct Devices(bool);
 impl AudioDevices for Devices {
     fn list(&self, kind: DeviceKind) -> alfred_core::Res<Vec<String>> {
@@ -123,11 +129,13 @@ fn opens_with_every_control_and_closes() {
             s.settle();
         }
     }
-    assert_eq!(
-        (found, root_seen),
-        ([TOGGLES.len(), TEXTS.len(), 5 + MODELS.len() + BACKUP_MODELS.len(), 1], true)
-    );
-    assert_eq!(helped.len(), HELP.len());
+    let count = |keys: &[&str]| keys.iter().filter(|k| on_a_page(k)).count();
+    let lists = 4 + count(&["pointer_orb"]) + MODELS.len() + BACKUP_MODELS.len();
+    assert_eq!((found, root_seen), ([count(&TOGGLES), count(&TEXTS), lists, 1], true));
+    assert_eq!(helped.len(), count(&HELP.map(|h| h.0)));
+    s.press("Window");
+    s.settle();
+    assert_eq!(s.nodes.iter().any(|n| n.label == "Permissions"), cfg!(target_os = "macos"));
     s.escape();
     assert!(!s.overlays[0].visible());
     open(&mut s);
@@ -168,7 +176,7 @@ fn each_toggle_round_trips() {
     });
     open(&mut s);
     let config = s.bed.core.config.clone();
-    for (label, key) in labels {
+    for (label, key) in labels.into_iter().filter(|l| on_a_page(l.1)) {
         turn(&mut s, label);
         let on = |s: &Stage| s.nodes.iter().find(|n| n.label == label && n.on.is_some()).unwrap().on;
         assert_eq!(on(&s), Some(!usual(key)), "{key} is loaded from the file");
@@ -256,6 +264,9 @@ fn voice_and_device_choices_round_trip() {
 
 #[test]
 fn the_orb_has_three_sizes_and_an_off_switch() {
+    if !on_a_page("pointer_orb") {
+        return;
+    }
     let label = "Orb beside the pointer";
     let mut s = sheet(|_| {});
     open(&mut s);
@@ -660,7 +671,11 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     s.press(talk);
     assert_eq!(s.bed.seen(EventKind::RecordingShortcut), [Event::RecordingShortcut { on: true }]);
     press(&mut s, Key::A, egui::Modifiers::NONE);
-    assert!(s.sees("Hold Ctrl or Cmd with a key, or use a function key."));
+    assert!(s.sees(if cfg!(target_os = "macos") {
+        "Hold Ctrl or Cmd with a key, or use a function key."
+    } else {
+        "Hold Ctrl or Alt with a key, or use a function key."
+    }));
     press(&mut s, Key::W, ctrl_shift);
     assert!(s.sees("Ctrl + Shift + W is already: Show or hide Alfred."));
     assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 1));
@@ -674,9 +689,16 @@ fn a_shortcut_is_recorded_checked_and_removed() {
     s.press(talk);
     press(&mut s, Key::Backspace, egui::Modifiers::NONE);
     assert_eq!((config.str("global_hotkey"), recording(&s)), (String::new(), 6));
+    // The key labelled Y on a German keyboard lies where Z is on a US one. Windows asks the layout, US in CI.
+    s.press(talk);
+    let (key, physical_key) = (Key::Y, Some(Key::Z));
+    s.frame(vec![Input::Key { key, physical_key, pressed: true, repeat: false, modifiers: ctrl_shift }]);
+    s.settle();
+    let kept = if cfg!(any(target_os = "macos", windows)) { "ctrl+shift+z" } else { "ctrl+shift+y" };
+    assert_eq!((config.str("global_hotkey").as_str(), recording(&s)), (kept, 8));
     s.press(talk);
     s.click("Close");
-    assert_eq!(recording(&s), 8, "closing the sheet gives the shortcuts back");
+    assert_eq!(recording(&s), 10, "closing the sheet gives the shortcuts back");
 }
 
 #[test]

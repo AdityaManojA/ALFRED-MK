@@ -50,7 +50,8 @@ pub fn register(reg: &mut Registry) {
         )
         .param("volume_percent", integer("Base volume percentage 0 to 100 (for set_volume action)"))
         .scheduling(Scheduling::WhenIdle)
-        .repeat(5),
+        .repeat(5)
+        .platforms(&["macos"]), // the only system with a player
     );
 }
 
@@ -161,6 +162,9 @@ fn spotify_control(args: &Args, ctx: &ToolCtx) -> Res<ToolResult> {
     }
     let core = OWN_SCORE.as_ref().is_some_and(|r| r.is_match(&query.to_lowercase()));
     if act == "restore" || (core && matches!(act, "pause" | "resume")) {
+        if !cfg!(target_os = "macos") {
+            bail!("I have no background music player on this system.");
+        }
         // the legacy tool also steered the app's own score; that lives in audio_core now
         let verb = if act == "pause" { "pause" } else { "play" };
         return Ok(ctx.services.music.need()?.command(verb, 0.0)?.into());

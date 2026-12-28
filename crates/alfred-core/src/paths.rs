@@ -10,23 +10,27 @@ pub struct Paths {
     data: PathBuf,
     home: PathBuf,
     user: PathBuf,
+    /// Where Windows has the user's folders: OneDrive or another disk may hold them.
+    pub(crate) folders: Vec<(&'static str, PathBuf)>,
 }
 
 impl Paths {
     /// code: assets/, Icons/, models/, config/*.png, spec/prompt.txt. data: the user's config/,
     /// memory/, data/. home: ~/.alfred. user: the OS home directory.
     pub fn new(code: PathBuf, data: PathBuf, home: PathBuf, user: PathBuf) -> Self {
-        Self { code, data, home, user }
+        Self { code, data, home, user, folders: vec![] }
     }
     /// Real roots, in the search order of RUST_ARCHITECTURE.md section 5.
     pub fn discover() -> Self {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let user = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
-        let exe = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default();
+        // Not on Windows: canonicalize gives \\?\C:\..., which no path of the user looks like.
+        let exe = std::env::current_exe().and_then(|p| if cfg!(windows) { Ok(p) } else { p.canonicalize() });
+        let exe = exe.unwrap_or_default();
         let (code, bundled) = find_code(var("ALFRED_CODE").as_deref(), &exe, &user);
         let home = user.join(".alfred");
         let data = find_data(var("ALFRED_ROOT").as_deref(), &code, bundled, &home, &user);
-        Self::new(code, data, home, user)
+        Self { folders: known_folders(), ..Self::new(code, data, home, user) }
     }
 
     pub fn code_root(&self) -> &Path {
@@ -40,6 +44,12 @@ impl Paths {
     }
     pub fn user_home(&self) -> &Path {
         &self.user
+    }
+    /// The user's real "Desktop", "Documents", "Downloads", "Pictures", "Music" or "Videos". Any other name,
+    /// and every name outside Windows, is that folder in the home directory.
+    pub fn user_folder(&self, name: &str) -> PathBuf {
+        let known = self.folders.iter().find(|f| f.0 == name);
+        known.map_or_else(|| self.user.join(name), |f| f.1.clone())
     }
     /// Writes ~/.alfred/root.json {"root": ...} atomically. It counts from the next start: Config is
     /// bound to the old folder, and switching the rest now would split the user's data over two.
@@ -124,6 +134,50 @@ impl Paths {
     }
 }
 
+#[cfg(not(windows))]
+fn known_folders() -> Vec<(&'static str, PathBuf)> {
+    vec![]
+}
+#[cfg(windows)]
+fn known_folders() -> Vec<(&'static str, PathBuf)> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(memory: *const c_void);
+    }
+    const DONT_VERIFY: u32 = 0x4000; // a folder on a disk that is not connected is still the right one
+    let ids = [
+        ("Desktop", Guid(0xb4bfcc3a, 0xdb2c, 0x424c, 0xb029_7fe9_9a87_c641_u64.to_be_bytes())),
+        ("Documents", Guid(0xfdd39ad0, 0x238f, 0x46af, 0xadb4_6c85_4803_69c7_u64.to_be_bytes())),
+        ("Downloads", Guid(0x374de290, 0x123f, 0x4565, 0x9164_39c4_925e_467b_u64.to_be_bytes())),
+        ("Pictures", Guid(0x33e28130, 0x4e1e, 0x4676, 0x835a_9839_5c3b_c3bb_u64.to_be_bytes())),
+        ("Music", Guid(0x4bd8d571, 0x6d19, 0x48d3, 0xbe97_4222_2008_0e43_u64.to_be_bytes())),
+        ("Videos", Guid(0x18989b1d, 0x99b5, 0x455b, 0x841c_ab7c_74e4_ddfc_u64.to_be_bytes())),
+    ];
+    let place = |id: &Guid| {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `id` and `text` outlive the call; on success `text` is a string that ends in 0. The
+        // caller frees it with CoTaskMemFree in every case, which accepts null.
+        unsafe {
+            let done = SHGetKnownFolderPath(id, DONT_VERIFY, std::ptr::null_mut(), &mut text);
+            let path = (done == 0 && !text.is_null()).then(|| {
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(text, len)))
+            });
+            CoTaskMemFree(text.cast_const().cast());
+            path.filter(|p| p.is_absolute())
+        }
+    };
+    ids.iter().filter_map(|(name, id)| Some((*name, place(id)?))).collect()
+}
+
 const KEYS: &str = "config/api_keys.json";
 
 fn expand(path: &str, user: &Path) -> PathBuf {
@@ -194,6 +248,13 @@ mod tests {
         if memory {
             touch(&root.join("memory/long_term.json"), "{}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_names_its_user_folders() {
+        let found: Vec<_> = known_folders().into_iter().map(|f| f.0).collect();
+        assert_eq!(found, ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]);
     }
 
     #[test]

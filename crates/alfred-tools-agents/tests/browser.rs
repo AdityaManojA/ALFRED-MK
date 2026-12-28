@@ -120,7 +120,7 @@ fn page_actions_without_a_driver() {
     for action in ["click", "new_tab", "close_tab", "list_tabs", "switch_tab", "get_text", "back"] {
         assert_eq!(
             control(&bed, json!({"action": action, "text": "x"})),
-            "That browser action works on the Mac only so far."
+            "That browser action works on the Mac only so far. For back, forward, reload and tabs use computer_settings."
         );
     }
     assert_eq!(control(&bed, json!({"action": "new_tab", "url": "a.com"})), "Opened https://a.com.");

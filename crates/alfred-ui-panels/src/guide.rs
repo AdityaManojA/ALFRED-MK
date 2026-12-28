@@ -29,14 +29,22 @@ const TRY_IT: usize = 4;
 const NOTES: &str = "Alfred looks things up in your notes. Use a folder you have, such as an Obsidian vault, or let \
                      him make one. Desktop, Documents and Downloads themselves are too wide: choose a folder in them.";
 const WHY_KEY: &str = "Alfred thinks and talks with Google Gemini. Paste your own key here.";
-const WELCOME: &str = "I am Alfred. I listen, talk, point at things on your screen and do jobs on this Mac. Anything \
-                       that sends or deletes waits for your Yes. What should I call you?";
+const WELCOME: &str = if cfg!(target_os = "macos") {
+    "I am Alfred. I listen, talk, point at things on your screen and do jobs on this computer. Anything that sends or \
+     deletes waits for your Yes. What should I call you?"
+} else {
+    "I am Alfred. I listen, talk and do jobs on this computer. Anything that sends or deletes waits for your Yes. What \
+     should I call you?"
+};
 const RESTART: &str =
     "macOS may want to quit and reopen Alfred for Screen Recording. Let it: this guide goes on here.";
 const TRY: &str = "Say \"Alfred\" and then your question, or press one of these. The answer appears below.";
-/// The second one shows a ring on the screen.
-const SAMPLES: [&str; 3] =
-    ["What time is it in Tokyo?", "Where is the Apple menu?", "What can you do for me?"];
+/// On macOS the second one shows a ring on the screen.
+const SAMPLES: [&str; 3] = [
+    "What time is it in Tokyo?",
+    if cfg!(target_os = "macos") { "Where is the Apple menu?" } else { "Open the calculator" },
+    "What can you do for me?",
+];
 
 /// What a step with a list needs around it.
 const LIST_ROOM: f32 = 310.0;
@@ -284,6 +292,7 @@ impl Guide {
         let unknown = names(|g| g == Grant::Unknown);
         let mut text = match (rows, missing.is_empty(), unknown.is_empty()) {
             (None, ..) => "Checking.".to_owned(),
+            (Some(rows), ..) if rows.is_empty() => String::new(), // the list says it
             (_, false, _) => {
                 format!("Not allowed yet: {}. Each one is explained in the list.", missing.join(", "))
             }
@@ -294,8 +303,12 @@ impl Guide {
             text += &format!(" Cannot be checked while that app is closed: {}.", unknown.join(", "));
         }
         let text = text.trim_start();
-        ui.add(Label::new(text).wrap());
-        ui.add(Label::new(dim(RESTART)).wrap());
+        if !text.is_empty() {
+            ui.add(Label::new(text).wrap());
+        }
+        if cfg!(target_os = "macos") {
+            ui.add(Label::new(dim(RESTART)).wrap());
+        }
         self.allow.list(ui, height);
     }
     fn samples(&mut self, ui: &mut Ui) {

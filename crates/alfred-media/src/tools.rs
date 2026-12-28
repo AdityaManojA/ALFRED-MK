@@ -33,14 +33,21 @@ pub(crate) fn register(reg: &mut Registry) {
         )
         .param("locus_confirmed", boolean("True when the user asked for in-app playback."))
         .required(&["action"])
-        .repeat(5),
+        .repeat(5)
+        .platforms(&["macos"]), // the only system with a player, see player.rs
     );
     reg.add(
         Tool::new(
             "youtube_video",
-            "YouTube in the browser. play opens the first result for a query (or a link); summarize \
-             reads a video's transcript and gives the key points; get_info names a video's title and \
-             channel. For a video inside the app window use hud_video.",
+            if cfg!(target_os = "macos") {
+                "YouTube in the browser. play opens the first result for a query (or a link); summarize \
+                 reads a video's transcript and gives the key points; get_info names a video's title and \
+                 channel. For a video inside the app window use hud_video."
+            } else {
+                "YouTube in the browser. play opens the first result for a query (or a link); summarize \
+                 reads a video's transcript and gives the key points; get_info names a video's title and \
+                 channel."
+            },
             youtube_video,
         )
         .param("action", string("play | summarize | get_info | trending (default: play)"))
@@ -536,6 +543,9 @@ mod tests {
 
     #[test]
     fn hud_video_routes_to_the_service() {
+        if !cfg!(target_os = "macos") {
+            return; // the registry refuses it
+        }
         let bed = TestBed::with(register);
         let call = |args| bed.call("hud_video", args);
         assert_eq!(call(json!({"action": "pause"})), "Video is not available right now.");
@@ -566,6 +576,7 @@ mod tests {
         assert!(call(json!({"action": "explode"})).contains("Unknown action"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn hud_video_resolver_failure_is_spoken() {
         let bed = TestBed::with(register);

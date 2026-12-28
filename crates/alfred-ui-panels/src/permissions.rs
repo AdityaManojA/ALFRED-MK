@@ -17,6 +17,12 @@ const SCROLLS: u8 = 3;
 pub(crate) const IMPORTANT: [Perm; 4] = [Perm::Accessibility, Perm::Screen, Perm::Microphone, Perm::Browser];
 /// Config: the missing permissions the user has seen and waved away, as `state()` writes them.
 const DISMISSED: &str = "permission_notice_dismissed";
+pub(crate) const NO_ROWS: &str = if cfg!(windows) {
+    "Windows asks for nothing here. If Alfred cannot hear you, open Windows Settings, Privacy, Microphone, and let \
+     desktop apps use it."
+} else {
+    "This system asks for no permissions."
+};
 const REPAIR: &str = "Repair removes the entry macOS holds for Alfred. The switch goes off, and you turn it on \
                       once more.";
 
@@ -194,7 +200,7 @@ impl PermissionRows {
         let rows = self.health.rows.clone();
         let note = match &rows {
             None => "Checking.",
-            Some(rows) if rows.is_empty() => "This system asks for no permissions.",
+            Some(rows) if rows.is_empty() => NO_ROWS,
             Some(rows) if self.note.is_empty() && rows.iter().any(|r| r.1.is_missing()) => REPAIR,
             _ => &self.note,
         };

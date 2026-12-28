@@ -163,7 +163,9 @@ fn unknown_action_missing_service_and_close() {
             .starts_with("Unknown Spotify action 'dance'.")
     );
     assert_eq!(bed.call("spotify_control", json!({"query": "x"})), "Spotify is not available right now.");
-    assert_eq!(bed.call("audio_core", json!({})), "Music is not available right now.");
+    if cfg!(target_os = "macos") {
+        assert_eq!(bed.call("audio_core", json!({})), "Music is not available right now.");
+    }
     assert_eq!(bed.call("spotify_control", json!({"action": "quit"})), "Spotify closed.");
     assert_eq!(bed.platform.called(), ["quit_app Spotify"]);
 }
@@ -173,6 +175,11 @@ fn background_music_requests_are_passed_on() {
     let bed = tools();
     let got = player(&bed);
     let pause = json!({"action": "pause", "query": "the audio core"});
+    if !cfg!(target_os = "macos") {
+        assert_eq!(bed.call("spotify_control", pause), "I have no background music player on this system.");
+        assert!(got.lock().is_empty());
+        return;
+    }
     assert_eq!(bed.call("spotify_control", pause), "Background music paused.");
     assert_eq!(bed.call("spotify_control", json!({"action": "restore_tron"})), "Background music resumed.");
     assert_eq!(*got.lock(), [MusicCmd::Pause, MusicCmd::Play]);
@@ -192,6 +199,7 @@ fn connect_reports_later() {
     assert_eq!(said.key, "spotify_connect");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn audio_core_synonyms_become_music_commands() {
     use MusicCmd::{Next, Pause, Play, Prev, Toggle};
@@ -214,6 +222,7 @@ fn audio_core_synonyms_become_music_commands() {
     assert!(said.contains("mute_mic") && got.lock().is_empty(), "{said}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn audio_core_volume_toggle_and_status() {
     let bed = TestBed::with(super::register);

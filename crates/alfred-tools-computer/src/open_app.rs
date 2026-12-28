@@ -5,9 +5,15 @@ use alfred_core::tool::string;
 use alfred_core::{Args, Registry, Res, Tool, ToolCtx};
 use regex::Regex;
 
-const DESCRIPTION: &str = "Opens an application, or a website whose address the user gave or everyone \
+const DESCRIPTION: &str = if cfg!(target_os = "macos") {
+    "Opens an application, or a website whose address the user gave or everyone \
     knows (bbc.com). Never make an address up. 'My shop page' or anything that may be open already: \
-    browser_control with switch_tab. Always call a tool; never just say it was opened.";
+    browser_control with switch_tab. Always call a tool; never just say it was opened."
+} else {
+    // browser_control cannot reach open tabs here
+    "Opens an application, or a website whose address the user gave or everyone \
+    knows (bbc.com). Never make an address up. Always call a tool; never just say it was opened."
+};
 
 static URL: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)^(https?://\S+|(www\.)?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?)$").ok());

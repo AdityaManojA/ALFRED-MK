@@ -14,9 +14,9 @@ use crate::{area, dim, heading, keep_order, layer, panel, question_open};
 
 const BAD_KEY: &str = "That does not look like an API key.";
 const FREE_KEY: &str = "https://aistudio.google.com/apikey";
-const PRIVACY: &str = "The key stays in a file on this Mac. While Alfred is awake, what you say and type goes to Google \
+const PRIVACY: &str = "The key stays in a file on this computer. While Alfred is awake, what you say and type goes to Google \
                        Gemini, and so do pictures of your screen or camera when a request needs them. The wake word is \
-                       heard on this Mac only.";
+                       heard on this computer only.";
 const ASKING: &str = "Asking Google.";
 const NOT_SAVED: &str = "I could not save the key. Check that the config folder can be written.";
 

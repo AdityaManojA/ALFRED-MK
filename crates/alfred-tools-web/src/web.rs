@@ -218,7 +218,8 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         assert!(research("research").ends_with("It is saved in your research folder."));
         assert!(folder.join("2026-03-10 fusion.md").is_file());
-        assert_eq!(bed.core.store.undo(), "Moved the saved research to the Trash.");
+        let undone = bed.core.store.undo();
+        assert!(undone.starts_with("Moved the saved research to the "), "{undone}"); // Trash or Recycle Bin
     }
 
     #[test]

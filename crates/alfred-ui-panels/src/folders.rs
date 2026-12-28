@@ -155,7 +155,7 @@ impl Folders {
         (self.pick)(&self.core, title, start, Box::new(done));
     }
     fn use_existing(&mut self) {
-        let start = self.core.paths.user_home().join("Documents");
+        let start = self.core.paths.user_folder("Documents");
         let wrong = "Alfred cannot use that folder for notes. Choose one inside Documents, for example.";
         self.ask("Choose your notes folder", start, wrong, |core, picked| core.guard.choose_notes(&picked));
     }

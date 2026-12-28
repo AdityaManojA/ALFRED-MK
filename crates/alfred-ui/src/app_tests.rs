@@ -608,6 +608,17 @@ fn the_tray_menu_hides_shows_and_forwards() {
 }
 
 #[test]
+fn the_tray_brings_a_minimised_window_back() {
+    let mut rig = Rig::new();
+    let mut raw = RawInput::default();
+    raw.viewports.entry(ViewportId::ROOT).or_default().minimized = Some(true);
+    let app = &mut rig.app;
+    let out = rig.ctx.run_logic(&raw, |ctx| app.on_action(ctx, Action::Menu(tray::WINDOW.into())));
+    assert!(!rig.app.hidden);
+    assert!(out.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::Minimized(false)));
+}
+
+#[test]
 fn hiding_lets_go_of_the_microphone() {
     let mut rig = Rig::with(|bed| bed.core.config.set("push_to_talk_enabled", json!(true)).unwrap());
     let config = rig.bed.core.config.clone();

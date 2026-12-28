@@ -431,6 +431,7 @@ mod tests {
         assert!(bed.seen(EventKind::VideoRequested).is_empty());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_cancelled_hud_video_call_starts_nothing() {
         let bed = TestBed::with(crate::register);

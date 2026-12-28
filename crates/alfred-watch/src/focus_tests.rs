@@ -143,12 +143,82 @@ fn a_distracting_site_is_drift_also_in_the_browser_one_works_in() {
     assert_eq!(f.session().unwrap().drifts, 1);
 }
 
+/// Windows: no callback, and process names for apps.
+#[test]
+fn without_callbacks_the_app_in_front_is_looked_at() {
+    #[derive(Default)]
+    struct Untold(Mutex<(String, String)>);
+    impl Platform for Untold {
+        fn name(&self) -> &'static str {
+            "windows"
+        }
+        fn frontmost(&self) -> (String, String) {
+            self.0.lock().clone()
+        }
+    }
+    let bed = TestBed::new();
+    let os = Arc::new(Untold::default());
+    let front = |app: &str, title: &str| {
+        *os.0.lock() = (app.into(), title.into());
+        bed.time.advance(LOOK_S + 1.0);
+    };
+    front("alfred", "Alfred");
+    let f = FocusSessions::new(bed.core.clone(), bed.services.clone(), os.clone());
+    f.start();
+    assert_eq!(bed.time.armed(), 0);
+    assert!(f.begin(25, "", false).ends_with("I will lock on the next app you switch to."));
+    front("SearchHost", "Search");
+    assert!(f.session().unwrap().app.is_empty());
+    front("WINWORD", "Notes - Reddit - Word");
+    assert_eq!(last(&bed), "Focus is locked on WINWORD.");
+    front("", "");
+    front("Idle", "");
+    front("LockApp", "Windows Default Lock Screen");
+    front("WINWORD", "Notes - Reddit - Word");
+    assert!(!f.session().unwrap().drifting, "only a browser shows sites");
+    front("chrome", "Cat videos - YouTube - Google Chrome");
+    assert!(last(&bed).starts_with("You have drifted to youtube."), "{}", last(&bed));
+    front("WINWORD", "Notes - Word");
+    front("game", "Level 1");
+    front("game", "Level 1"); // past the gap between nudges
+    assert_eq!((last(&bed).contains("game"), f.session().unwrap().drifts), (true, 2));
+    f.stop();
+
+    let again = FocusSessions::new(bed.core.clone(), bed.services.clone(), os.clone());
+    again.start();
+    front("msedge", "News");
+    assert_eq!(last(&bed), "Focus is locked on msedge.");
+    front("chrome", "Docs - Google Chrome");
+    assert_eq!(again.lock_here(), "Locked on chrome, this tab.");
+    front("chrome", "Docs - Google Chrome");
+    assert!(!again.session().unwrap().drifting);
+    front("chrome", "Cat videos - YouTube - Google Chrome");
+    assert!(again.session().unwrap().drifting);
+    again.end();
+    assert_eq!(bed.time.armed(), 0);
+}
+
+#[test]
+fn a_windows_browser_name_is_not_the_tab() {
+    for (title, tab) in [
+        ("Cat videos - YouTube and 3 more pages - Personal - Microsoft\u{200b} Edge", "youtube"),
+        ("Cat videos - YouTube - Personal - Microsoft\u{200b} Edge", "youtube"),
+        ("Cat videos - YouTube — Mozilla Firefox", "youtube"),
+        ("Docs - Google Chrome", "docs"),
+        ("Notes - Word", "word"),
+    ] {
+        assert_eq!(tab_of(title, true), tab, "{title}");
+    }
+    assert_eq!(tab_of("Docs - Google Chrome", false), "google chrome");
+}
+
 #[test]
 fn only_the_site_itself_is_distracting() {
     let sites = "youtube.com, https://www.Netflix.com/browse, x, reddit, ";
     for (title, site) in [
         ("Cat videos - YouTube", Some("youtube.com")),
         ("Netflix", Some("https://www.Netflix.com/browse")),
+        ("YouTube and 3 more pages - Personal - Microsoft\u{200b} Edge", Some("youtube.com")),
         ("(12) Home / X", Some("x")),
         ("Odd question : r/askhistorians", Some("reddit")),
         ("How to embed YouTube videos - MDN", None),

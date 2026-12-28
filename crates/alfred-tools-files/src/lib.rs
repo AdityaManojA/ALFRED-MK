@@ -25,6 +25,22 @@ pub fn install(boot: &mut Boot) -> Res<()> {
     Ok(())
 }
 
+/// What the user finds deleted files in.
+pub(crate) const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+
+/// Starts with a dot or, on Windows, has the hidden attribute, as every desktop.ini has.
+pub(crate) fn hidden(e: &std::fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        if e.metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0) {
+            return true;
+        }
+    }
+    e.file_name().to_string_lossy().starts_with('.')
+}
+
 pub(crate) fn name_of(p: &Path) -> String {
     p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -80,7 +96,7 @@ pub(crate) fn walk(
         for e in entries {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(kind) = e.file_type() else { continue };
-            if name.starts_with('.') || kind.is_symlink() {
+            if hidden(&e) || kind.is_symlink() {
                 continue;
             }
             if kind.is_dir() {

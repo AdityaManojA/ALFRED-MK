@@ -498,13 +498,14 @@ nothing beyond the goal. Reply "done" as soon as the check holds.{free}{last}"#,
         let of = |key| Args::from_value(args.clone()).str(key);
         let what =
             [of("path"), of("name")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
-        let title = format!("Move {what} to the Trash");
+        let bin = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+        let title = format!("Move {what} to the {bin}");
         let (ctx, tools, tool) = (self.ctx.clone(), self.ctx.services.tools.need()?, name.to_owned());
         let detail = "A part of the task you gave me asks for this.";
         after_yes(self.ctx, &format!("delegate:{what}"), &title, detail, move || {
             let out = tools.call(&tool, args, &ctx, SEEN);
             if out.failed { Err(AlfredError::user(out.text)) } else { Ok(out.text) }
         })?;
-        Ok(format!("{what} is in the Trash."))
+        Ok(format!("{what} is in the {bin}."))
     }
 }

@@ -53,7 +53,8 @@ fn locate(ctx: &ToolCtx, description: &str) -> Res<Option<(f64, f64)>> {
     let shot = vision.screen(1)?;
     let want = description.to_lowercase();
     let mut best: Option<(f64, (f64, f64))> = None;
-    for line in vision.ocr(&shot.jpeg)? {
+    // no text recognition on this system: the model still finds it
+    for line in vision.ocr(&shot.jpeg).unwrap_or_default() {
         let text = line.text.trim().to_lowercase();
         let score = match () {
             _ if text.is_empty() => 0.0,
@@ -589,6 +590,30 @@ mod tests {
             say(&bed, json!({"action": "screen_click", "description": "gear icon"}))
                 .contains("could not find")
         );
+        assert_eq!(bed.platform.called(), ["click 720 630 Left 1"]);
+    }
+
+    #[test]
+    fn without_text_recognition_the_model_is_asked() {
+        struct NoOcr;
+        impl Vision for NoOcr {
+            fn screen(&self, _: u32) -> Res<Capture> {
+                Ok(Capture { jpeg: b"JPEG".to_vec(), ..Default::default() })
+            }
+            fn camera(&self) -> Res<Capture> {
+                Err(AlfredError::unsupported())
+            }
+            fn close_camera(&self) -> String {
+                String::new()
+            }
+            fn ocr(&self, _: &[u8]) -> Res<Vec<OcrLine>> {
+                Err(AlfredError::unsupported())
+            }
+        }
+        let bed = TestBed::with(register);
+        bed.services.vision.set(Arc::new(NoOcr));
+        bed.llm.reply(json!([700, 500]));
+        assert_eq!(say(&bed, json!({"action": "screen_click", "description": "save"})), "Clicked save.");
         assert_eq!(bed.platform.called(), ["click 720 630 Left 1"]);
     }
 }

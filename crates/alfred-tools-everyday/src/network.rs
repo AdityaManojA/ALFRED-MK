@@ -54,7 +54,10 @@ fn found(patterns: &[&Option<Regex>], out: &str) -> Option<f64> {
 }
 
 fn ping(ctx: &ToolCtx, host: &str, count: i64) -> Res<String> {
-    static AVG_WIN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"Average\s*=\s*(\d+)\s*ms").ok());
+    // the last "= 11ms": Windows says "Average" in its own language, and some, like Russian, also the unit;
+    // that one counts only at the very end, where a failed ping has "= 4 (100% loss),"
+    static AVG_WIN: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?s).*=\s*(\d+)\s*(?:ms|[^\s\d(),]+\s*$)").ok());
     static AVG: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"min/avg/max.*?=\s*[\d.]+/([\d.]+)/").ok());
     static LOSS: LazyLock<Option<Regex>> =
@@ -69,7 +72,7 @@ fn ping(ctx: &ToolCtx, host: &str, count: i64) -> Res<String> {
         bail!("The ping program is not installed here.");
     }
     let out = out.text();
-    let Some(average) = found(&[&AVG_WIN, &AVG], &out) else {
+    let Some(average) = found(&[&AVG, &AVG_WIN], &out) else {
         return Ok(format!("{host} did not answer the ping."));
     };
     let loss = found(&[&LOSS], &out).map_or_else(|| ".".into(), |l| format!(", {l}% packet loss."));
@@ -138,6 +141,15 @@ round-trip min/avg/max/stddev = 11.2/14.5/19.9/3.1 ms
         let out = run(&bed, json!({"action": "ping", "count": 5000}));
         assert_eq!(out, "Ping to 8.8.8.8: average 11 milliseconds, 0% packet loss.");
         assert_eq!(bed.proc.argvs()[1], ["ping", flag, "10", "8.8.8.8"]);
+        let german = "Antwort von 8.8.8.8: Bytes=32 Zeit=9ms TTL=117\n    Minimum = 9ms, Maximum = 14ms, Mittelwert = 11ms\n";
+        bed.proc.on(&["ping"], german);
+        assert_eq!(run(&bed, json!({"action": "ping"})), "Ping to 8.8.8.8: average 11 milliseconds.");
+        let russian = "(0% \u{fffd}\u{fffd})\r\n    \u{fffd} = 9 \u{fffd}\u{fffd}, \u{fffd} = 11 \u{fffd}\u{fffd}\u{fffd}\u{fffd}\r\n";
+        bed.proc.on(&["ping"], russian);
+        assert_eq!(run(&bed, json!({"action": "ping"})), "Ping to 8.8.8.8: average 11 milliseconds.");
+        let linux = "64 bytes from 8.8.8.8: icmp_seq=1 ttl=117 time=105 ms\nrtt min/avg/max/mdev = 90.1/97.5/105.0/7.4 ms";
+        bed.proc.on(&["ping"], linux);
+        assert_eq!(run(&bed, json!({"action": "ping"})), "Ping to 8.8.8.8: average 97.5 milliseconds.");
     }
 
     #[test]
@@ -171,6 +183,12 @@ round-trip min/avg/max/stddev = 11.2/14.5/19.9/3.1 ms
         bed.proc.on_result(&["ping"], 2, "3 packets transmitted, 0 packets received, 100.0% packet loss", "");
         let out = run(&bed, json!({"action": "ping", "host": "10.0.0.9"}));
         assert_eq!(out, "10.0.0.9 did not answer the ping.");
+        let lost = "Request timed out.\r\n\r\nPing statistics for 10.0.0.9:\r\n    Packets: Sent = 4, Received = 0, Lost = 4 (100% loss),\r\n";
+        bed.proc.on_result(&["ping"], 1, lost, "");
+        assert_eq!(
+            run(&bed, json!({"action": "ping", "host": "10.0.0.9"})),
+            "10.0.0.9 did not answer the ping."
+        );
         bed.proc.on_result(&["ping"], 127, "", "not found");
         assert_eq!(run(&bed, json!({"action": "ping"})), "The ping program is not installed here.");
     }

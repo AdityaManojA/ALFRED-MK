@@ -48,7 +48,7 @@ function Install-Alfred {
 
         if (Test-Path $dest) {
             try { Move-Item $dest (Join-Path $stage 'old') }
-            catch { throw 'The installed Alfred is in use. Quit it, then run this again. Nothing was changed.' }
+            catch { throw 'The installed Alfred is in use. Quit it from its tray icon, close programs that it opened, then run this again. Nothing was changed.' }
         }
         try { Move-Item $new $dest }
         catch {
@@ -60,7 +60,9 @@ function Install-Alfred {
         $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Alfred.lnk'
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
         $shortcut.TargetPath = Join-Path $dest 'alfred.exe'
-        $shortcut.WorkingDirectory = $dest
+        # Not $dest: programs that Alfred opens inherit it, and Windows would not let the next install rename it.
+        $shortcut.WorkingDirectory = $env:USERPROFILE
+        $shortcut.IconLocation = Join-Path $dest 'config\alfred.ico'
         $shortcut.Save()
         Write-Host "Installed $dest. Start Alfred from the Start menu."
     }

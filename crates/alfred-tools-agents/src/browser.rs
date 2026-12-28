@@ -10,7 +10,8 @@ const ENGINES: [(&str, &str); 4] = [
     ("duckduckgo", "https://duckduckgo.com/?q="),
     ("yandex", "https://yandex.com/search/?text="),
 ];
-const MAC_ONLY: &str = "That browser action works on the Mac only so far.";
+const MAC_ONLY: &str = "That browser action works on the Mac only so far. For back, forward, reload and tabs use \
+     computer_settings.";
 
 fn app_name(browser: &str) -> &str {
     match browser {
@@ -234,14 +235,22 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
 }
 
 pub(crate) fn register(reg: &mut Registry) {
-    let tool = Tool::new(
-        "browser_control",
+    let mac = cfg!(target_os = "macos");
+    let about = if mac {
         "One action in the user's own web browser, in the current tab. go_to and search \
          open a new tab: for one already open ('my shop page') use switch_tab with its name. A menu, \
-         section or 'tab' inside the page, and any job of several steps: browser_task.",
-        control,
-    )
-    .param("action", string("go_to | search | click | type | hover | find | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload"))
+         section or 'tab' inside the page, and any job of several steps: browser_task."
+    } else {
+        "Opens a web address or a web search in the user's browser: go_to, search, or new_tab with url. It \
+         cannot read or click a page. Back, forward, reload and tabs: computer_settings."
+    };
+    let actions = if mac {
+        "go_to | search | click | type | hover | find | scroll | fill_form | get_text | get_url | press | list_tabs | switch_tab | new_tab | close_tab | reopen_closed_tab | close_window | back | forward | reload"
+    } else {
+        "go_to | search | new_tab"
+    };
+    let tool = Tool::new("browser_control", about, control)
+    .param("action", string(actions))
     .param("browser", string("chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Only when the user names one"))
     .param("url", string("go_to / new_tab: an address or site name the user gave or everyone knows, never made up"))
     .param("query", string("Search words; for switch_tab and close_tab, words from the title or site of the open tab, never a menu inside the page"))

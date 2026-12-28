@@ -16,6 +16,9 @@ const BROWSERS: &[(&str, &str)] = &[
     ("microsoft edge", "msedge"),
     ("firefox", "firefox"),
     ("brave", "brave"),
+    ("brave browser", "brave"),
+    ("opera", "opera"),
+    ("vivaldi", "vivaldi"),
 ];
 const APPS: &[(&str, &str)] = &[
     ("calculator", "calc"),
@@ -25,6 +28,7 @@ const APPS: &[(&str, &str)] = &[
     ("task manager", "taskmgr"),
     ("paint", "mspaint"),
     ("vscode", "code"),
+    ("vs code", "code"),
     ("visual studio code", "code"),
     ("word", "winword"),
     ("powerpoint", "powerpnt"),
@@ -80,8 +84,8 @@ impl Windows {
             _ => Err(AlfredError::user(failed)),
         }
     }
-    fn explorer(&self, arg: &str) -> Res<()> {
-        match self.core.proc.spawn(&Cmd::new(["explorer", arg])) {
+    fn explorer(&self, args: &[&str]) -> Res<()> {
+        match self.core.proc.spawn(&Cmd::new([&["explorer"], args].concat())) {
             0 => Err(AlfredError::user("I could not open that.")),
             _ => Ok(()),
         }
@@ -123,20 +127,28 @@ impl Platform for Windows {
             Some(known) => known,
             None => app_name(name)?,
         };
-        let failed = format!("I could not open {}.", name.trim());
-        self.act(&[s::OPEN_APP], &[("ALFRED_APP", want)], &failed)?;
-        Ok(want.to_owned())
+        let name = name.trim();
+        // `code` is a batch file, which would flash a console: its Start menu entry comes first.
+        let entry = if want.eq_ignore_ascii_case("code") { "Visual Studio Code" } else { name };
+        let env = [("ALFRED_APP", want), ("ALFRED_NAME", entry)];
+        self.act(&[s::OPEN_APP], &env, &format!("I could not open {name}."))?;
+        Ok(name.to_owned())
     }
     fn open_url(&self, url: &str, browser: &str) -> Res<()> {
-        let env =
-            [("ALFRED_URL", web_address(url)?), ("ALFRED_EXE", lookup(BROWSERS, browser).unwrap_or(""))];
-        self.act(&[s::OPEN_URL], &env, "I could not open the browser.").map(drop)
+        let (url, browser) = (web_address(url)?, browser.trim());
+        let exe = lookup(BROWSERS, browser).unwrap_or("");
+        if exe.is_empty() && !browser.is_empty() {
+            return Err(AlfredError::user(format!("I cannot open {browser} here.")));
+        }
+        let failed = format!("I could not open {}.", if exe.is_empty() { "the browser" } else { browser });
+        self.act(&[s::OPEN_URL], &[("ALFRED_URL", url), ("ALFRED_EXE", exe)], &failed).map(drop)
     }
     fn open_path(&self, path: &str) -> Res<()> {
-        self.explorer(path)
+        self.explorer(&[path])
     }
     fn reveal(&self, path: &str) -> Res<()> {
-        self.explorer(&format!("/select,{path}"))
+        // Two arguments: Explorer does not see the switch when it is inside the quotes of the path.
+        self.explorer(&["/select,", path])
     }
     fn default_browser(&self) -> String {
         let id = self.ask(&[s::DEFAULT_BROWSER]);
@@ -149,13 +161,19 @@ impl Platform for Windows {
         apps
     }
     fn quit_app(&self, name: &str) -> Res<()> {
+        let name = name.trim();
         let failed = format!("I could not close {name}.");
-        // taskkill reads * as a wildcard: "*" would close every program.
-        if name.contains('*') || name.trim().is_empty() {
+        if name.contains('*') || name.is_empty() {
             return Err(AlfredError::user(failed));
         }
-        let image = if name.to_lowercase().ends_with(".exe") { name.into() } else { format!("{name}.exe") };
-        self.program(&["taskkill", "/IM", &image], &failed)
+        let stem = if name.to_lowercase().ends_with(".exe") { &name[..name.len() - 4] } else { name };
+        // Not taskkill /IM: it reports a failure for the helper processes of Spotify, which have no window.
+        match self.script(&[s::QUIT], &[("ALFRED_APP", stem)], "").code {
+            0 => Ok(()),
+            3 => Err(AlfredError::user(format!("I could not find an open {name} window."))),
+            127 => Err(not_installed("powershell")),
+            _ => Err(AlfredError::user(failed)),
+        }
     }
     fn kill_process(&self, pid: i32) -> Res<()> {
         let failed = "I could not stop that process.";
@@ -220,9 +238,12 @@ impl Platform for Windows {
             let (app, v) = line.split_once('\t')?;
             Some((app.to_owned(), v.trim().parse::<u8>().ok()?.min(100)))
         };
+        // Alfred's own voice is a session too.
+        let me = std::env::current_exe().ok();
+        let me = me.as_deref().and_then(|p| p.file_stem()).unwrap_or_default().to_string_lossy();
         // One program can hold several sessions; the name is shown, so it gets a capital.
         let mut apps: Vec<(String, u8)> = vec![];
-        for (app, level) in out.lines().filter_map(row) {
+        for (app, level) in out.lines().filter_map(row).filter(|(app, _)| !app.eq_ignore_ascii_case(&me)) {
             let mut c = app.chars();
             let app: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
             if !apps.iter().any(|(a, _)| *a == app) {
@@ -232,11 +253,17 @@ impl Platform for Windows {
         apps
     }
     fn set_media_volume(&self, app: &str, percent: u8) -> Res<()> {
-        let percent = percent.min(100).to_string();
-        let env = [("ALFRED_APP", app), ("ALFRED_PERCENT", &*percent)];
-        match self.script(&[s::AUDIO, s::MEDIA_SET], &env, "").code {
+        self.set_media_volumes(&[(app.to_owned(), percent)])
+    }
+    /// All in one process: each start of PowerShell costs a second or two.
+    fn set_media_volumes(&self, volumes: &[(String, u8)]) -> Res<()> {
+        let lines: Vec<_> = volumes.iter().map(|(app, v)| format!("{}\t{app}", v.min(&100))).collect();
+        match self.script(&[s::AUDIO, s::MEDIA_SET], &[("ALFRED_VOLUMES", &*lines.join("\n"))], "").code {
             0 => Ok(()),
-            3 => Err(AlfredError::user(format!("{app} is not playing anything."))),
+            3 => {
+                let apps: Vec<_> = volumes.iter().map(|(app, _)| app.as_str()).collect();
+                Err(AlfredError::user(format!("{} is not playing anything.", apps.join(", "))))
+            }
             127 => Err(not_installed("powershell")),
             _ => Err(AlfredError::user("I could not reach the sound device.")),
         }
@@ -338,7 +365,7 @@ impl Platform for Windows {
         }
     }
     fn trash(&self, path: &str) -> Res<()> {
-        let failed = "I could not move that to the Trash.";
+        let failed = "I could not move that to the Recycle Bin.";
         self.act(&[s::RECYCLE], &[("ALFRED_PATH", path)], failed).map(drop)
     }
 

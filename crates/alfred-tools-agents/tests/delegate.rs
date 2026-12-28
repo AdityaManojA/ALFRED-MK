@@ -514,19 +514,21 @@ fn look_only_and_read_only_change_nothing() {
         assert!(said.failed && said.text.contains("Look only is on"), "{worker}: {}", said.text);
         assert!(rig.used.lock().is_empty() && rig.goals(Asks::Browser).is_empty(), "{worker}");
         assert!(rig.asked.lock()[0].contains("The user has \"Look only\" on"));
+        assert!(!rig.asked.lock()[0].contains("This computer has no browser"));
     }
 }
 
 #[test]
 fn a_file_goes_to_the_trash_only_after_a_yes() {
+    let bin = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
     for yes in [true, false] {
-        let rig = Rig::new(two(child("a", "files")), false, |p| {
+        let rig = Rig::new(two(child("a", "files")), false, move |p| {
             match (goal(p).as_str(), p.contains("1. {")) {
                 ("a", false) => {
                     json!({"do": "use", "tool": "file_controller", "args": {"action": "delete", "path": "old.txt"}})
                 }
                 ("a", true) => {
-                    json!({"do": "done", "say": "It is gone.", "proof": "old.txt is in the Trash"})
+                    json!({"do": "done", "say": "It is gone.", "proof": format!("old.txt is in the {bin}")})
                 }
                 _ => fine(p),
             }
@@ -540,7 +542,7 @@ fn a_file_goes_to_the_trash_only_after_a_yes() {
         rig.bed.core.bus.subscribe(&[EventKind::ConfirmRequested], Arc::new(click)).forever();
         let said = rig.go();
         assert_eq!((said.failed, rig.used.lock().len()), (!yes, usize::from(yes)), "{}", said.text);
-        assert!(yes || said.text.contains("You did not say Yes to: Move old.txt to the Trash."));
+        assert!(yes || said.text.contains(&format!("You did not say Yes to: Move old.txt to the {bin}.")));
     }
 }
 
@@ -549,6 +551,7 @@ fn a_plan_of_one_part_is_enough() {
     let rig = Rig::new(plan(&[("Only", &[child("a", "think")])]), false, fine);
     let said = rig.go();
     assert_eq!(said.text, "It is done.\n1. Only: - a: result of a");
+    assert!(rig.asked.lock()[0].contains("This computer has no browser and no app worker"));
     assert_eq!(*rig.tiers.lock(), [Tier::Plan, Tier::LightSteps, Tier::LightSteps], "a step and the check");
 }
 

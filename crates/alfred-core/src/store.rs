@@ -15,8 +15,8 @@ use crate::{AlfredError, Res};
 
 pub const MAX_UNDO: usize = 10;
 
-/// mkdir parents; write "<name>.tmp-<pid>-<n>" beside it; fsync; rename. PermissionDenied is
-/// retried 5 times, 50 ms apart. Leaves no temp file behind. Keeps the target's file mode.
+/// mkdir parents; write "<name>.tmp-<pid>-<n>" beside it; fsync; rename. PermissionDenied, and
+/// a file in use on Windows, is retried 5 times, 50 ms apart. Leaves no temp file behind. Keeps the target's file mode.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Res<()> {
     static N: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().ok_or_else(|| AlfredError::internal("no file name"))?;
@@ -36,8 +36,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Res<()> {
         drop(f);
         for attempt in 0.. {
             match std::fs::rename(&tmp, path) {
-                // Windows: a reader has the target open
-                Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 5 => {
+                // Windows: a reader has the target open, or a virus scanner the new file (32, sharing violation)
+                Err(e)
+                    if attempt < 5
+                        && (e.kind() == ErrorKind::PermissionDenied
+                            || (cfg!(windows) && e.raw_os_error() == Some(32))) =>
+                {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 other => return other,

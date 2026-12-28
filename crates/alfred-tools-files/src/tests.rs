@@ -10,6 +10,8 @@ use alfred_core::tool::ToolCtx;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use crate::TRASH;
+
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n000000000000";
 
 struct Env {
@@ -94,9 +96,9 @@ fn delete_goes_to_the_trash_and_never_unlinks() {
     let e = env();
     let doomed = e.put("Desktop/old.txt", "x");
     let out = e.files(json!({"action": "delete", "name": "old.txt"}));
-    assert_eq!(out, "Moved old.txt to the Trash.");
+    assert_eq!(out, format!("Moved old.txt to the {TRASH}."));
     assert!(e.called("trash", &doomed) && doomed.exists());
-    assert!(e.undo().contains("Trash"));
+    assert!(e.undo().contains(TRASH));
     *e.bed.platform.fail.lock() = Some(alfred_core::AlfredError::user("I could not move that to the Trash."));
     let out = e.files(json!({"action": "delete", "name": "old.txt"}));
     assert_eq!(out, "I could not move that to the Trash.");
@@ -133,8 +135,9 @@ fn protected_roots_secrets_and_escapes_are_refused() {
     let keys = e.put("Documents/api_keys.json", "{}");
     let ssh = e.put(".ssh/id", "KEY");
     let secrets = e.put(".alfred/secrets.env", "KEY=1");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&ssh, e.desk("link")).unwrap();
-    for target in [keys, ssh.clone(), secrets, e.desk("link")] {
+    for target in [keys, ssh, secrets].into_iter().chain(cfg!(unix).then(|| e.desk("link"))) {
         for action in ["read", "open", "copy", "delete"] {
             let args = json!({"action": action, "path": target, "destination": "desktop"});
             assert_eq!(e.files(args), "I am not allowed to open that.", "{action} {target:?}");
@@ -142,12 +145,16 @@ fn protected_roots_secrets_and_escapes_are_refused() {
     }
     assert_eq!(e.process(json!({"file_path": "~/.ssh/id"})), "I am not allowed to open that.");
     // a link out of the home folder is not a way out
-    std::os::unix::fs::symlink(&e.bed.dir, e.desk("out")).unwrap();
-    let args = json!({"action": "write", "path": "desktop/out/x.txt", "content": "x"});
-    assert_eq!(e.files(args), no_write);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&e.bed.dir, e.desk("out")).unwrap();
+        let args = json!({"action": "write", "path": "desktop/out/x.txt", "content": "x"});
+        assert_eq!(e.files(args), no_write);
+    }
     assert!(e.bed.platform.called().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_copy_leaves_secrets_behind() {
     let e = env();
@@ -172,6 +179,7 @@ fn a_folder_never_goes_inside_itself_however_it_is_spelled() {
     assert!(!e.home.join("Documents/proj/in").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_that_fails_half_way_can_be_undone_and_a_pipe_is_not_written() {
     use std::os::unix::fs::PermissionsExt;
@@ -180,7 +188,7 @@ fn a_copy_that_fails_half_way_can_be_undone_and_a_pipe_is_not_written() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let args = json!({"action": "copy", "path": "documents/proj", "destination": "desktop"});
     assert!(e.files(args).starts_with("Tool 'file_controller' failed"));
-    assert_eq!(e.undo(), "Moved proj to the Trash.");
+    assert_eq!(e.undo(), format!("Moved proj to the {TRASH}."));
     let socket = e.desk("s");
     let _held = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let args = json!({"action": "write", "path": socket, "content": "x"});
@@ -202,7 +210,7 @@ fn create_write_append_and_undo() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
     e.undo();
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "one");
-    assert_eq!(e.undo(), "Moved todo.txt to the Trash.");
+    assert_eq!(e.undo(), format!("Moved todo.txt to the {TRASH}."));
     assert!(e.called("trash", &f));
 }
 
@@ -261,6 +269,23 @@ fn fill_desktop(e: &Env) {
         e.put(&format!("Desktop/{name}"), name);
     }
     std::fs::create_dir(e.desk("Keep")).unwrap();
+}
+
+/// Every Windows Desktop has a hidden desktop.ini.
+#[test]
+fn hidden_files_stay_on_the_desktop() {
+    let e = env();
+    e.put("Desktop/.hidden", "x");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut ini = std::fs::OpenOptions::new();
+        let mut ini = ini.write(true).create_new(true).attributes(0x2).open(e.desk("desktop.ini")).unwrap();
+        ini.write_all(b"x").unwrap();
+    }
+    assert_eq!(e.files(json!({"action": "list"})), "Desktop is empty.");
+    let said = e.files(json!({"action": "organize_desktop"}));
+    assert_eq!(said, "There are no loose files on the Desktop to move.");
 }
 
 #[test]

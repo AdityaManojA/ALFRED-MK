@@ -30,9 +30,12 @@ impl MediaDucker {
         let volume = |v: Value| v.as_f64().map(|v| json!(v.clamp(0.0, 100.0) as u8));
         Ok(raw.into_iter().filter_map(|(app, v)| Some((app, volume(v)?))).collect())
     }
-    fn set(&self, app: &str, percent: u8) {
-        if let Err(e) = self.platform.set_media_volume(app, percent) {
-            log::warn!("duck.volume_failed app={app} error={e}");
+    fn set(&self, volumes: &[(String, u8)]) {
+        if volumes.is_empty() {
+            return;
+        }
+        if let Err(e) = self.platform.set_media_volumes(volumes) {
+            log::warn!("duck.volume_failed error={e}");
         }
     }
     fn lower(&self) -> Res<bool> {
@@ -48,11 +51,12 @@ impl MediaDucker {
             .map(|(app, now)| (app, now, (percent(&state[app.as_str()]) * DUCK_PERCENT / 100) as u8))
             .collect();
         atomic_write_json(&self.file(), &Value::Object(state.clone()), 2)?;
-        for (app, now, target) in targets {
-            if target < *now {
-                self.set(app, target);
-            }
-        }
+        let lower: Vec<_> = targets
+            .into_iter()
+            .filter(|(_, now, target)| target < *now)
+            .map(|(app, _, target)| (app.clone(), target))
+            .collect();
+        self.set(&lower);
         Ok(true)
     }
     fn raise(&self) -> Res<()> {
@@ -63,11 +67,12 @@ impl MediaDucker {
         let saved = self.saved()?;
         // Only players still running: setting a closed one would launch it.
         let running = if saved.is_empty() { vec![] } else { self.platform.media_volumes() };
-        for (app, volume) in &saved {
-            if running.iter().any(|(a, _)| a == app) {
-                self.set(app, percent(volume) as u8);
-            }
-        }
+        let back: Vec<_> = saved
+            .iter()
+            .filter(|(app, _)| running.iter().any(|(a, _)| a == *app))
+            .map(|(app, v)| (app.clone(), percent(v) as u8))
+            .collect();
+        self.set(&back);
         Ok(std::fs::remove_file(path)?)
     }
 }

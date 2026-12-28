@@ -1,7 +1,7 @@
 //! code_helper, dev_agent.
 use std::path::{Path, PathBuf};
 
-use alfred_core::proc::Cmd;
+use alfred_core::proc::{Cmd, Proc};
 use alfred_core::services::{Ask, llm_failed};
 use alfred_core::store::atomic_write;
 use alfred_core::tool::{boolean, integer, string};
@@ -11,9 +11,17 @@ use crate::claude::{TIMEOUT_S, run_claude};
 
 const BUILD_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "Write", "Edit"]; // no Bash: nothing runs
 const MAX_EDIT_CHARS: usize = 60_000;
+const BOM: char = '\u{feff}';
 
-fn interpreter(suffix: &str) -> Option<&'static [&'static str]> {
+fn interpreter(suffix: &str, windows: bool, proc: &dyn Proc) -> Option<&'static [&'static str]> {
     Some(match suffix {
+        // python.org installs py and python, the Microsoft Store may install only python
+        "py" if windows => {
+            let all: [&[&str]; 3] = [&["py"], &["python"], &["python3"]];
+            all.into_iter().find(|p| proc.which(p[0]).is_some()).unwrap_or(all[0])
+        }
+        // Windows refuses scripts by default; the user has said Yes to this one
+        "ps1" if windows => &["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
         "py" => &["python3"],
         "js" => &["node"],
         "ts" => &["ts-node"],
@@ -48,8 +56,8 @@ fn extension(language: &str) -> &'static str {
 }
 
 /// Words as a POSIX shell would split them, with no shell (Python's shlex.split). None for an
-/// open quote or a trailing backslash.
-fn split_args(line: &str) -> Option<Vec<String>> {
+/// open quote or a trailing backslash. On Windows a backslash belongs to the path it is in.
+fn split_args(line: &str, windows: bool) -> Option<Vec<String>> {
     let (mut words, mut word) = (vec![], None::<String>);
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -59,7 +67,7 @@ fn split_args(line: &str) -> Option<Vec<String>> {
         }
         let out = word.get_or_insert_default();
         match c {
-            '\\' => out.push(chars.next()?),
+            '\\' if !windows => out.push(chars.next()?),
             '\'' => loop {
                 match chars.next()? {
                     '\'' => break,
@@ -71,7 +79,7 @@ fn split_args(line: &str) -> Option<Vec<String>> {
                     '"' => break,
                     '\\' => {
                         let next = chars.next()?;
-                        if !matches!(next, '"' | '\\') {
+                        if next != '"' && (windows || next != '\\') {
                             out.push('\\');
                         }
                         out.push(next);
@@ -126,9 +134,16 @@ fn copy_aside(ctx: &ToolCtx, path: &Path) -> Res<PathBuf> {
     Ok(backup)
 }
 
+/// Windows PowerShell reads a script as UTF-8 only when it starts with a byte order mark.
+fn mark(path: &Path, code: String, windows: bool) -> String {
+    let script = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1"));
+    if windows && script && !code.starts_with(BOM) { format!("{BOM}{code}") } else { code }
+}
+
 /// Write generated code; an existing file is replaced only after the on-screen Yes, and undo restores it.
 fn save(ctx: &ToolCtx, path: PathBuf, code: String) -> Res<String> {
     let exists = path.exists();
+    let code = mark(&path, code, cfg!(windows));
     let (name, shown) = (name_of(&path), path.display().to_string());
     let (held, target) = (ctx.clone(), path);
     let write = move || {
@@ -173,7 +188,9 @@ fn existing(args: &Args, ctx: &ToolCtx) -> Res<PathBuf> {
 }
 
 fn read_text(path: &Path) -> Res<String> {
-    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.strip_prefix(BOM).unwrap_or(&text).to_owned())
 }
 
 fn write_new(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -241,11 +258,13 @@ fn explain(args: &Args, ctx: &ToolCtx) -> Res<String> {
 fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let path = existing(args, ctx)?;
     let suffix = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let Some(interpreter) = interpreter(&suffix) else {
+    let Some(interpreter) = interpreter(&suffix, cfg!(windows), &*ctx.core.proc) else {
         let kind = path.extension().map(|e| format!(".{}", e.to_string_lossy()));
         bail!("I do not know how to run {} files.", kind.as_deref().unwrap_or("that kind of"));
     };
-    let Some(extra) = split_args(&args.str("args")) else { bail!("I could not read those arguments.") };
+    let Some(extra) = split_args(&args.str("args"), cfg!(windows)) else {
+        bail!("I could not read those arguments.")
+    };
     let limit = args.int("timeout", 30)?.clamp(1, 120);
     let script = std::fs::read(&path)?;
     let text = String::from_utf8_lossy(&script);
@@ -260,9 +279,17 @@ fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
     let title = format!("Run {name}");
     let held = ctx.clone();
     let mut argv: Vec<String> = interpreter.iter().map(|s| (*s).to_owned()).collect();
+    if cfg!(windows)
+        && let Some(full) = ctx.core.proc.which(&argv[0])
+    {
+        argv[0] = full; // a bare "ts-node" does not start ts-node.cmd
+    }
     argv.push(path.to_string_lossy().into_owned());
     argv.extend(extra);
     let mut cmd = Cmd::new(argv).timeout(limit as f64);
+    if cfg!(windows) {
+        cmd = cmd.env("PYTHONIOENCODING", "utf-8"); // into a pipe Python writes the ANSI code page
+    }
     if let Some(folder) = path.parent() {
         cmd = cmd.cwd(folder);
     }
@@ -272,7 +299,9 @@ fn run(args: &Args, ctx: &ToolCtx) -> Res<String> {
         }
         let done = held.core.proc.run(&cmd);
         match done.code {
-            127 => bail!("{} is not installed.", interpreter[0]),
+            127 => {
+                bail!("{} is not installed.", if interpreter[0] == "py" { "Python" } else { interpreter[0] })
+            }
             124 => bail!("{name} did not finish within {limit} seconds."),
             _ => {}
         }
@@ -346,7 +375,7 @@ fn dev_agent(args: &Args, ctx: &ToolCtx) -> Res<String> {
         "" => "project",
         n => n,
     };
-    let folder = ctx.core.paths.user_home().join("Documents").join("Alfred Projects").join(name);
+    let folder = ctx.core.paths.user_folder("Documents").join("Alfred Projects").join(name);
     let folder = ctx.core.guard.check_write(&folder.to_string_lossy())?;
     std::fs::create_dir_all(&folder)?;
     let language = args.str_or("language", "python");
@@ -403,7 +432,8 @@ pub(crate) fn register(reg: &mut Registry) {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_args, unfence};
+    use super::{interpreter, mark, read_text, split_args, unfence};
+    use alfred_core::testkit::{FakeProc, TestBed};
 
     #[test]
     fn only_a_fence_around_the_whole_reply_is_removed() {
@@ -419,13 +449,40 @@ mod tests {
 
     #[test]
     fn arguments_split_like_a_shell_without_one() {
-        let split = |s| split_args(s).unwrap();
+        let split = |s| split_args(s, false).unwrap();
         assert_eq!(split(r#"--name "two words" -v"#), ["--name", "two words", "-v"]);
         assert_eq!(split(r#"'a b'c\ d "e\"f\n" """#), ["a bc d", r#"e"f\n"#, ""]);
         assert_eq!(split("$(rm) ; x|y"), ["$(rm)", ";", "x|y"]);
         assert!(split("  ").is_empty());
         for bad in ["\"open", "'open", "end\\"] {
-            assert_eq!(split_args(bad), None, "{bad}");
+            assert_eq!(split_args(bad, false), None, "{bad}");
         }
+        let windows =
+            split_args(r#"C:\Users\me\a.csv "D:\my files\b.csv" "\\nas\c" "say \"hi\"" end\"#, true);
+        let want = [r"C:\Users\me\a.csv", r"D:\my files\b.csv", r"\\nas\c", r#"say "hi""#, r"end\"];
+        assert_eq!(windows.unwrap(), want);
+    }
+
+    #[test]
+    fn a_powershell_script_is_marked_as_utf_8_on_windows_only() {
+        let bed = TestBed::new();
+        let path = bed.dir.join("a.PS1");
+        let marked = mark(&path, "'–'".into(), true);
+        assert_eq!(marked, "\u{feff}'–'");
+        assert_eq!(mark(&path, marked.clone(), true), marked);
+        std::fs::write(&path, &marked).unwrap();
+        assert_eq!(read_text(&path).unwrap(), "'–'");
+        assert_eq!(mark(&path, "x".into(), false), "x");
+        assert_eq!(mark(&bed.dir.join("a.py"), "x".into(), true), "x");
+    }
+
+    #[test]
+    fn windows_has_its_own_names_for_the_interpreters() {
+        let proc = FakeProc::default();
+        let first = |suffix, windows| interpreter(suffix, windows, &proc).unwrap();
+        assert_eq!((first("py", false), first("py", true)), (&["python3"][..], &["py"][..]));
+        assert_eq!((first("ps1", false).len(), first("ps1", true).len()), (2, 5));
+        proc.missing.lock().push("py".into());
+        assert_eq!(first("py", true), ["python"]);
     }
 }

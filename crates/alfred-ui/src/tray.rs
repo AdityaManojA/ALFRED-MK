@@ -1,5 +1,7 @@
 //! The tray icon and, on macOS, the application menu.
 use std::sync::Arc;
+#[cfg(any(not(target_os = "macos"), test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alfred_core::keys::Shortcut;
 use alfred_core::{AlfredError, Core, Res};
@@ -96,17 +98,30 @@ impl Tray {
     }
 }
 
+/// Whether this is a click that toggles the window. A double click ends in a second Up, which must not
+/// toggle it back; `double` remembers that one is under way.
+#[cfg(any(not(target_os = "macos"), test))]
+fn toggles(event: &tray_icon::TrayIconEvent, double: &AtomicBool) -> bool {
+    use tray_icon::{MouseButton::Left, MouseButtonState, TrayIconEvent::*};
+    match event {
+        DoubleClick { button: Left, .. } => double.store(true, Ordering::Relaxed),
+        Click { button: Left, button_state: MouseButtonState::Down, .. } => {
+            double.store(false, Ordering::Relaxed)
+        }
+        Click { button: Left, .. } => return !double.swap(false, Ordering::Relaxed),
+        _ => {}
+    }
+    false
+}
+
 /// `f` gets the id of every menu item clicked.
 pub(crate) fn on_click(f: impl Fn(&str) + Send + Sync + 'static) {
     let f = Arc::new(f);
     #[cfg(not(target_os = "macos"))]
     {
-        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-        let f = f.clone();
-        TrayIconEvent::set_event_handler(Some(move |e| {
-            let (button, button_state) = (MouseButton::Left, MouseButtonState::Up);
-            if matches!(e, TrayIconEvent::Click { button: b, button_state: s, .. } if b == button && s == button_state)
-            {
+        let (f, double) = (f.clone(), AtomicBool::new(false));
+        tray_icon::TrayIconEvent::set_event_handler(Some(move |e| {
+            if toggles(&e, &double) {
                 f(WINDOW)
             }
         }));
@@ -147,6 +162,25 @@ mod tests {
     fn titles_follow_the_window_the_mic_and_sleep() {
         assert_eq!(titles(true, false, false), ["Show window", "Mute microphone", "Sleep"]);
         assert_eq!(titles(false, true, true), ["Hide window", "Unmute microphone", "Wake"]);
+    }
+
+    #[test]
+    fn a_double_click_toggles_the_window_once() {
+        use tray_icon::{MouseButton, MouseButtonState::*, Rect, TrayIconEvent};
+        let (id, position, button) = (tray_icon::TrayIconId::new("t"), Default::default(), MouseButton::Left);
+        let rect = Rect::default();
+        let click = |button_state| TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button,
+            button_state,
+            activation_token: None,
+        };
+        let double = TrayIconEvent::DoubleClick { id: id.clone(), position, rect, button };
+        let flag = AtomicBool::new(false);
+        let events = [click(Down), click(Up), double, click(Up), click(Down), click(Up)];
+        assert_eq!(events.map(|e| toggles(&e, &flag)), [false, true, false, false, false, true]);
     }
 
     #[cfg(target_os = "macos")]

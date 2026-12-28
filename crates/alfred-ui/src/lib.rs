@@ -49,12 +49,16 @@ pub fn run(deps: UiDeps) -> Res<()> {
         let (width, height) = icon.dimensions();
         viewport = viewport.with_icon(egui::IconData { rgba: icon.into_raw(), width, height });
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        centered: place.is_none(),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+    let renderer = eframe::Renderer::Glow;
+    // A virtual machine, a remote desktop or the basic display driver has no OpenGL 2. The program then
+    // starts itself once more with this set (crates/alfred/src/main.rs) and draws with Direct3D.
+    #[cfg(windows)]
+    let renderer = match std::env::var_os("ALFRED_RENDERER") {
+        Some(_) => eframe::Renderer::Wgpu,
+        None => renderer,
     };
+    let options =
+        eframe::NativeOptions { viewport, centered: place.is_none(), renderer, ..Default::default() };
     // Set once the shutdown is under way or was asked for: a second request would force the exit.
     let ending = Arc::new(AtomicBool::new(false));
     let flag = ending.clone();
@@ -147,7 +151,28 @@ fn screens(deps: &UiDeps) -> Vec<egui::Rect> {
         mac::screens()
     };
     // shortcut: only the main screen; elsewhere a window left on a second one opens centred.
-    #[cfg(not(target_os = "macos"))]
+    // Asked directly on Windows: the platform starts PowerShell for it, and the window would wait for that.
+    #[cfg(windows)]
+    let found = {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+            fn GetSystemMetrics(index: i32) -> i32;
+            fn GetDpiForSystem() -> u32;
+        }
+        let _ = deps;
+        // SAFETY: all take and return plain numbers. 0 and 1 are SM_CXSCREEN and SM_CYSCREEN.
+        let (w, h, dpi) = unsafe {
+            // Must come before any question about sizes, or the window may be blurry. -4 is per monitor aware
+            // V2, what winit sets later; where it is refused (before Windows 10 1703) winit takes V1.
+            SetProcessDpiAwarenessContext(-4);
+            (GetSystemMetrics(0), GetSystemMetrics(1), GetDpiForSystem())
+        };
+        // 96 if the process does not know about scaling: the size is in points then already.
+        let size = egui::vec2(w as f32, h as f32) * 96.0 / dpi.max(96) as f32;
+        vec![egui::Rect::from_min_size(egui::Pos2::ZERO, size)]
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
     let found = {
         let (w, h) = deps.platform.screen_size();
         vec![egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))]

@@ -72,7 +72,7 @@ fn frame(place: &str, sw: i32, sh: i32) -> (i32, i32, i32, i32) {
 }
 
 fn screen(ctx: &ToolCtx) -> Res<(i32, i32)> {
-    // shortcut: full screen size, so the menu bar or taskbar strip is not subtracted;
+    // shortcut: full screen size, so the menu bar, or a panel on Linux, is not subtracted;
     // upgrade when Platform exposes the work area.
     let (sw, sh) = ctx.platform.screen_size();
     if sw == 0 || sh == 0 {

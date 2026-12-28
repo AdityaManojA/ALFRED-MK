@@ -85,7 +85,7 @@ pub(crate) const TABLE: &[Row] = &[
     both("save", Hot(&["mod", "s"])),
     both("enter", Press("enter")),
     both("escape", Press("escape")),
-    pair("screenshot", Hot(&["mod", "shift", "3"]), Hot(&["win", "shift", "s"])),
+    pair("screenshot", Hot(&["mod", "shift", "3"]), Hot(&["win", "printscreen"])),
     pair("open_settings", Open("System Settings"), Hot(&["win", "i"])),
     pair("open_run", Hot(&["mod", "space"]), Hot(&["win", "r"])),
 ];

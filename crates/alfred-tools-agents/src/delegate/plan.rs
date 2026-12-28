@@ -105,13 +105,15 @@ pub(crate) fn read(answer: &Value) -> Result<Vec<Parent>, String> {
     Ok(plan)
 }
 
-/// `look_only`: the user has that switch on.
-pub(crate) fn prompt(goal: &str, today: &str, look_only: bool) -> String {
-    let limit = if look_only {
-        "\nThe user has \"Look only\" on: use no browser and no app worker, and change no files."
-    } else {
-        ""
-    };
+/// `look_only`: the user has that switch on. `no_apps`: nothing here can work in a browser or an app.
+pub(crate) fn prompt(goal: &str, today: &str, look_only: bool, no_apps: bool) -> String {
+    let mut limit = String::new();
+    if look_only {
+        limit += "\nThe user has \"Look only\" on: use no browser and no app worker, and change no files.";
+    }
+    if no_apps {
+        limit += "\nThis computer has no browser and no app worker: use only research, files and think.";
+    }
     format!(
         r#"Divide a task of the user into parts for helpers. Reply with ONE JSON object:
 {{"parents":[{{"goal":"...","done_when":"...","children":[{{"goal":"...","done_when":"...","worker":"research"}}]}}]}}
