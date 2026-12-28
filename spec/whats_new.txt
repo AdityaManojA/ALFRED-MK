@@ -1,3 +1,10 @@
+## 12.0.2, December 2026
+- A key copied in the browser can be pasted into the key field, and the link to get a key opens the browser.
+- Settings, Connections: fields for the Gmail address, the app password and the Spotify id.
+- Linux (Kubuntu, Plasma on Wayland): a menu entry with an icon, one Alfred at a time, and the close button and tray work.
+- Linux: windows, clipboard, screenshots, typing, dark mode, wallpaper and brightness work on Plasma without X11 tools.
+- Linux: the real Desktop and Documents folders in any language, USB sticks can be written, and the battery is reported.
+
 ## 12.0.1, December 2026
 - Windows: Alfred starts on a PC without the Visual C++ runtime, and draws with Direct3D where OpenGL is missing.
 - Windows: the real Desktop and Documents folders are used when OneDrive holds them, and files on other drives can be written.
