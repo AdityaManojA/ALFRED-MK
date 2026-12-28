@@ -9,6 +9,27 @@ use crate::{Res, bail};
 
 pub use areas::{Area, AreaFolder, NEW_NOTES};
 
+/// In the home on Linux: settings, programs, and the files that a sign-in or a new terminal runs as commands.
+const LINUX_OWN: [&str; 17] = [
+    ".config",
+    ".local",
+    ".profile",
+    ".bashrc",
+    ".bash_aliases",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".xprofile",
+    ".xsession",
+    ".xsessionrc",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".zlogin",
+    ".zlogout",
+    ".xinitrc",
+];
+
 #[derive(Clone)]
 pub struct Guard {
     paths: Paths,
@@ -42,13 +63,16 @@ impl Guard {
         let rest = rest.trim_start_matches('/');
         // "~/Desktop/a.txt" means the Desktop the user sees, also when OneDrive holds it
         let below = rest.split('/').next().unwrap_or_default();
-        if folder.is_empty() && self.paths.folders.iter().any(|f| f.0.eq_ignore_ascii_case(below)) {
+        // on Linux "~/music" can be there beside "~/Music", and is another folder
+        let other = |name: &str| cfg!(target_os = "linux") && name != below && home.join(below).exists();
+        let known = |name: &str| name.eq_ignore_ascii_case(below) && !other(name);
+        if folder.is_empty() && self.paths.folders.iter().any(|f| known(f.0)) {
             return self.place(rest);
         }
         let base = if folder.is_empty() { home.to_owned() } else { self.paths.user_folder(folder) };
         real(&base.join(rest))
     }
-    /// "I am not allowed to open that." for ~/.ssh, ~/.gnupg, keychains, ~/.alfred/secrets.env,
+    /// "I am not allowed to open that." for ~/.ssh, ~/.gnupg, keychains and wallets, ~/.alfred/secrets.env,
     /// ~/.alfred/phone_cert and any file named api_keys.<...>, damaged copies included.
     pub fn check_read(&self, path: &str) -> Res<PathBuf> {
         self.check_open(self.resolve(path))
@@ -71,24 +95,28 @@ impl Guard {
             "AppData/Local/Microsoft/Credentials",
             "AppData/Local/Microsoft/Vault",
         ];
+        let linux_keys = [".local/share/kwalletd", ".local/share/keyrings"];
         let keys = found
             .file_name()
             .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("api_keys."));
         if keys
             || closed.iter().any(|d| inside(&found, d))
             || (cfg!(windows) && windows_keys.iter().any(|d| inside(&found, &home.join(d))))
+            || (cfg!(target_os = "linux") && linux_keys.iter().any(|d| inside(&found, &home.join(d))))
         {
             bail!("I am not allowed to open that.");
         }
         Ok(found)
     }
-    /// As check_read, and inside the user's home, /Volumes/<x> or another drive of a Windows PC, outside
-    /// ~/Library, ~/AppData (on Windows), ~/.alfred, the data root's config/ and memory/, the notes folder (but its
-    /// research area) and the code root. "I am not allowed to write there."
+    /// As check_read, and inside the user's home, /Volumes/<x>, a disk that Linux mounted for the user or another
+    /// drive of a Windows PC, outside ~/Library, ~/AppData (on Windows), LINUX_OWN (on Linux),
+    /// ~/.alfred, the data root's config/ and memory/, the notes folder (but its research area) and the code root.
+    /// "I am not allowed to write there."
     pub fn check_write(&self, path: &str) -> Res<PathBuf> {
         let (found, home) = (self.check_read(path)?, self.paths.user_home());
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let on_volume = found.strip_prefix("/Volumes").is_ok_and(|p| p.components().count() > 1)
+            || (cfg!(target_os = "linux") && below_media(&found).is_some_and(|n| n > 2))
             || (cfg!(windows) && on_other_drive(&found, home, &system));
         let users = inside(&found, home) || self.paths.folders.iter().any(|f| inside(&found, &f.1));
         let data = self.paths.data_root();
@@ -99,9 +127,10 @@ impl Guard {
             data.join("memory"),
             self.paths.code_root().to_owned(),
         ];
-        // the ~/Library of Windows, with the programs that start at sign-in
+        // the ~/Library of Windows and of Linux, with the programs that start at sign-in
         let app_data = cfg!(windows) && inside(&found, &home.join("AppData"));
-        if !(users || on_volume) || app_data || closed.iter().any(|d| inside(&found, d)) {
+        let linux_own = cfg!(target_os = "linux") && LINUX_OWN.iter().any(|d| inside(&found, &home.join(d)));
+        if !(users || on_volume) || app_data || linux_own || closed.iter().any(|d| inside(&found, d)) {
             bail!("I am not allowed to write there.");
         }
         if self.in_notes(&found) && !self.research_folder().is_some_and(|r| inside(&found, &r)) {
@@ -149,6 +178,7 @@ impl Guard {
         self.is_main_folder(&found)
             || self.paths.folders.iter().any(|f| inside(&real(&f.1), &found)) // the OneDrive folder
             || found.parent().is_none_or(|p| fold(p) == fold(Path::new("/Volumes")))
+            || (cfg!(target_os = "linux") && below_media(&found).is_some_and(|n| n < 3))
             // check_write only refuses what is inside a closed root, not what contains one
             || [self.paths.code_root(), &self.paths.data_root(), self.paths.home_root()]
                 .iter()
@@ -201,6 +231,10 @@ fn inside(path: &Path, root: &Path) -> bool {
     let root = real(root);
     let text = fold(&root);
     path.ancestors().any(|p| fold(p) == text) || really_inside(path, &root)
+}
+/// How many names `path` has below the folder where Linux mounts a USB stick: /media/<user>/<label> has 2.
+fn below_media(path: &Path) -> Option<usize> {
+    ["/run/media", "/media"].iter().find_map(|d| Some(path.strip_prefix(d).ok()?.components().count()))
 }
 /// Below a drive root like "D:\" that is neither the drive of `home` nor the one Windows is on.
 fn on_other_drive(path: &Path, home: &Path, system: &str) -> bool {
@@ -297,6 +331,9 @@ mod tests {
             assert_eq!(e.say, "I am not allowed to open that.", "{path}");
         }
         assert_eq!(g.check_read("~/AppData/Roaming/Microsoft/Credentials/x").is_err(), cfg!(windows));
+        for wallet in ["~/.local/share/kwalletd/kdewallet.kwl", "~/.local/share/keyrings/login.keyring"] {
+            assert_eq!(g.check_read(wallet).is_err(), cfg!(target_os = "linux"), "{wallet}");
+        }
     }
 
     #[test]
@@ -321,6 +358,38 @@ mod tests {
         assert!(g.check_write("~/.ssh/authorized_keys").is_err());
         let startup = "~/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat";
         assert_eq!(g.check_write(startup).is_err(), cfg!(windows));
+        for startup in
+            ["~/.config/autostart/x.desktop", "~/.local/bin/x", "~/.profile", "~/.bashrc", "~/.bash_aliases"]
+        {
+            assert_eq!(g.check_write(startup).is_err(), cfg!(target_os = "linux"), "{startup}");
+        }
+    }
+
+    #[test]
+    fn a_usb_stick_on_linux() {
+        let (_bed, g, _) = guard();
+        for (path, names) in [("/media", 0), ("/media/eva/STICK", 2), ("/run/media/eva/STICK/a.txt", 3)] {
+            assert_eq!(below_media(Path::new(path)), Some(names), "{path}");
+        }
+        assert_eq!(below_media(Path::new("/mediathek/a")), None);
+        let linux = cfg!(target_os = "linux");
+        for stick in ["/media/no-such-user/STICK", "/run/media/no-such-user/STICK"] {
+            assert_eq!(g.check_write(&format!("{stick}/a.txt")).is_ok(), linux, "{stick}");
+            assert!(g.check_write(stick).is_err() && g.check_write(&format!("{stick}/../x")).is_err());
+            assert_eq!(g.is_protected_root(Path::new(stick)), linux);
+            assert!(!g.is_protected_root(&Path::new(stick).join("old")));
+        }
+    }
+
+    #[test]
+    fn a_folder_of_linux_that_differs_only_in_case_is_its_own() {
+        let (_bed, mut g, home) = guard();
+        g.paths.folders = vec![("Music", home.join("Musik"))];
+        assert_eq!(g.resolve("~/music/a.mp3"), home.join("Musik/a.mp3"));
+        std::fs::create_dir_all(home.join("music")).unwrap();
+        let own = if cfg!(target_os = "linux") { "music" } else { "Musik" };
+        assert_eq!(g.resolve("~/music/a.mp3"), home.join(own).join("a.mp3"));
+        assert_eq!(g.resolve("~/Music/a.mp3"), home.join("Musik/a.mp3"));
     }
 
     #[test]

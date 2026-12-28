@@ -2,7 +2,7 @@
 use alfred_core::platform::{Button, Platform, Power, Toggle, WinState, WindowInfo};
 use alfred_core::testkit::TestBed;
 use alfred_core::{AlfredError, Res};
-use alfred_platform_other::{linux, windows};
+use alfred_platform_other::{Desk, linux_on, windows};
 use std::sync::Arc;
 
 const HOSTILE: &str = "a\"b'; rm -rf ~ $(id) `id` %x";
@@ -17,7 +17,7 @@ fn win() -> (TestBed, Arc<dyn Platform>) {
 }
 fn tux() -> (TestBed, Arc<dyn Platform>) {
     let bed = TestBed::new();
-    let p = linux(&bed.core);
+    let p = linux_on(&bed.core, Desk::default());
     (bed, p)
 }
 fn env(bed: &TestBed, i: usize) -> Vec<(String, String)> {
@@ -30,7 +30,7 @@ fn pair(k: &str, v: &str) -> (String, String) {
 #[test]
 fn building_starts_nothing() {
     let (bed, w) = win();
-    let x = linux(&bed.core);
+    let x = linux_on(&bed.core, Desk::default());
     assert_eq!((w.name(), x.name(), w.can_move_windows()), ("windows", "linux", true));
     assert!(x.on_frontmost_changed(Arc::new(|_, _| {})).undo.is_none());
     assert!(w.mic_muted().is_none() && x.mic_muted().is_none());
@@ -99,7 +99,7 @@ fn windows_processes_power_and_refusals() {
 #[test]
 fn only_real_web_addresses_are_opened() {
     let (bed, w) = win();
-    let x = linux(&bed.core);
+    let x = linux_on(&bed.core, Desk::default());
     for url in ["", "C:\\a.exe", "/etc/passwd", "file:///x", "FILE:x", "example.com", "http://a b", "-a:b"] {
         assert_eq!(said(w.open_url(url, "")), "That is not a web address.", "{url}");
         assert_eq!(said(x.open_url(url, "")), "That is not a web address.", "{url}");
@@ -212,13 +212,19 @@ fn paste_restores_the_old_clipboard_later() {
 #[test]
 fn linux_sound() {
     let (bed, x) = tux();
+    let me = std::env::current_exe().unwrap();
+    let me = me.file_stem().unwrap(); // his own voice is not another player
     bed.proc.on(&["pactl"], "");
     bed.proc.on(&["pactl", "get-sink-volume"], "Volume: front-left: 42000 /  64% / -11 dB");
     bed.proc.on(
         &["pactl", "list"],
         "Sink Input #7\n\tVolume: front-left: 52428 /  80% / -5 dB\n\tProperties:\n\
          \t\tapplication.name = \"Spotify\"\nSink Input #9\n\tVolume: mono: 6553 /  10%\n\
-         \tProperties:\n\t\tapplication.name = \"Firefox\"\n",
+         \tProperties:\n\t\tapplication.name = \"Firefox\"\n\
+         Sink Input #11\n\tVolume: mono: 65536 / 100%\n\
+         \tProperties:\n\t\tapplication.name = \"PipeWire ALSA [ME]\"\n"
+            .replace("ME", &me.to_string_lossy())
+            .as_str(),
     );
     assert_eq!(x.get_volume(), Some(64));
     x.set_volume(150).unwrap();
@@ -226,6 +232,7 @@ fn linux_sound() {
     assert_eq!(x.media_volumes(), [("Spotify".to_owned(), 80), ("Firefox".to_owned(), 10)]);
     x.set_media_volume("firefox", 35).unwrap();
     let ran = bed.proc.argvs();
+    assert!(env(&bed, 0).contains(&pair("LC_ALL", "C.UTF-8")));
     assert_eq!(ran[1], ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "100%"]);
     assert_eq!(ran[2], ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"]);
     assert_eq!(ran.last().unwrap(), &["pactl", "set-sink-input-volume", "9", "35%"]);
@@ -349,7 +356,14 @@ fn linux_open_app_url_and_autostart() {
     x.open_app("Visual Studio Code").unwrap();
     x.open_url("https://example.com", "Chrome").unwrap();
     x.open_url("https://example.com", "").unwrap();
+    bed.proc.on_result(&["busctl"], 1, "", "no file manager");
     x.reveal("/t/a.txt").unwrap();
+    x.reveal(&bed.dir.to_string_lossy()).unwrap();
+    assert!(bed.proc.argvs()[0].ends_with(&["ass".into(), "1".into(), "file:///t/a.txt".into(), "".into()]));
+    for browser in ["Safari", "Opera"] {
+        bed.proc.missing.lock().push("opera".into());
+        assert_eq!(said(x.open_url("https://a.test", browser)), format!("I could not find {browser}."));
+    }
     let spawned: Vec<_> = bed.proc.spawned.lock().iter().map(|c| c.argv.clone()).collect();
     assert_eq!(
         spawned,
@@ -359,6 +373,7 @@ fn linux_open_app_url_and_autostart() {
             vec!["google-chrome", "https://example.com"],
             vec!["xdg-open", "https://example.com"],
             vec!["xdg-open", "/t"],
+            vec!["xdg-open", &bed.dir.to_string_lossy()],
         ]
     );
     assert_eq!(x.default_browser(), "Google Chrome");
@@ -368,7 +383,8 @@ fn linux_open_app_url_and_autostart() {
     assert!(!x.autostart_enabled());
     x.set_autostart(true).unwrap();
     let text = std::fs::read_to_string(&entry).unwrap();
-    assert!(text.contains("Exec=env \"ALFRED_ROOT=") && text.contains("Terminal=false"));
+    let fixed = std::env::var_os("ALFRED_ROOT").is_some(); // else the folder of the Settings counts
+    assert!(text.contains("ALFRED_ROOT=") == fixed && text.contains("Terminal=false"), "{text}");
     std::fs::write(entry.with_file_name("jarvis.desktop"), "old").unwrap();
     x.set_autostart(false).unwrap();
     assert!(!x.autostart_enabled() && !entry.with_file_name("jarvis.desktop").exists());
@@ -385,7 +401,7 @@ fn an_apostrophe_is_part_of_a_web_address() {
 #[test]
 fn power_programs_are_not_apps() {
     let (bed, w) = win();
-    let x = linux(&bed.core);
+    let x = linux_on(&bed.core, Desk::default());
     for name in ["reboot", "Poweroff", "shutdown.exe", "halt", "logoff"] {
         assert_eq!(said(w.open_app(name)), "I will not open that as an app.");
         assert_eq!(said(x.open_app(name)), "I will not open that as an app.");

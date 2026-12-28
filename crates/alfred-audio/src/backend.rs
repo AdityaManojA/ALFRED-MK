@@ -139,6 +139,11 @@ where
 
 impl Backend for Cpal {
     fn names(&self, kind: DeviceKind) -> Res<Vec<String>> {
+        if cfg!(target_os = "linux") {
+            // shortcut: ALSA's names are not the devices of PipeWire and mostly do not open, so only the
+            // default is offered; use cpal's pulseaudio feature when a list is needed
+            return Ok(vec![]);
+        }
         Ok(all(kind)?.iter().filter_map(name_of).collect())
     }
     fn default_name(&self, kind: DeviceKind) -> Option<String> {

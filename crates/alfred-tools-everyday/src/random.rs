@@ -113,25 +113,33 @@ fn make_password(a: &Args, ctx: &ToolCtx, timer: &OnceLock<TimerSlot>) -> Res<St
     let length = a.int("length", 20)?.clamp(12, 32) as usize;
     let pw = new_password(length, a.bool("symbols", true));
     // the backend's own error text could quote what was being copied
-    if ctx.platform.clipboard_set(&pw).is_err() {
-        bail!("I could not reach the clipboard.");
-    }
+    let linux = ctx.platform.name() == "linux";
+    let unlisted = match ctx.platform.clipboard_set_secret(&pw) {
+        Ok(unlisted) => unlisted,
+        Err(_) if linux => {
+            bail!("I could not reach the clipboard. Installing the package wl-clipboard may help.")
+        }
+        Err(_) => bail!("I could not reach the clipboard."),
+    };
     let (core, platform) = (ctx.core.clone(), ctx.platform.clone());
     timer.get_or_init(|| TimerSlot::new(ctx.core.timers.clone())).arm(f64::from(CLEAR_AFTER_S), move || {
         core.workers.spawn(
             "clear-clipboard",
             Box::new(move || {
                 // only if it still holds the password: never wipe a later copy
-                if platform.clipboard_get().is_ok_and(|now| now == pw) {
-                    let _ = platform.clipboard_set("");
-                }
+                let _ = platform.clipboard_clear(&pw);
             }),
         );
     });
     Ok(format!(
         "A new password of {length} characters is on the clipboard. I have not kept it: paste it \
          and save it in the password manager now. The clipboard is cleared in {CLEAR_AFTER_S} \
-         seconds."
+         seconds.{}",
+        if linux && !unlisted {
+            " The desktop's clipboard history may keep a copy: delete it there."
+        } else {
+            ""
+        }
     ))
 }
 
@@ -222,6 +230,28 @@ mod tests {
         *bed.platform.clipboard.lock() = "something the user copied later".into();
         bed.time.advance(90.0);
         assert_eq!(*bed.platform.clipboard.lock(), "something the user copied later");
+    }
+
+    #[test]
+    fn linux_hears_about_the_history_and_what_to_install() {
+        struct Linux(Option<bool>);
+        impl alfred_core::platform::Platform for Linux {
+            fn name(&self) -> &'static str {
+                "linux"
+            }
+            fn clipboard_set_secret(&self, _: &str) -> alfred_core::Res<bool> {
+                self.0.ok_or_else(AlfredError::unsupported)
+            }
+        }
+        for (unlisted, want) in
+            [(Some(false), "history may keep a copy"), (Some(true), "90 seconds."), (None, "wl-clipboard")]
+        {
+            let bed = TestBed::with(super::register);
+            let mut ctx = bed.ctx();
+            ctx.platform = std::sync::Arc::new(Linux(unlisted));
+            let said = bed.registry.call("make_password", json!({}), &ctx, 4_000).text;
+            assert!(said.contains(want) && said.contains("history") == (unlisted == Some(false)), "{said}");
+        }
     }
 
     #[test]

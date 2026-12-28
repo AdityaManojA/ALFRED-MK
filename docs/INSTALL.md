@@ -18,11 +18,18 @@ only an earlier Alfred. The sum finds a damaged download; it comes from the same
 |---|---|---|
 | macOS 13.4 or later, Apple silicon | `~/Applications/Alfred.app` | Signed ad hoc: macOS asks for the permissions again after each update (section 8) |
 | macOS, Intel | the same | No wake word and no voice profile: there is no onnxruntime for it. Use a shortcut or the window |
-| Linux, x86_64 | `~/.local/share/alfred`, `~/.local/bin/alfred` | Less testing; the programs of section 3 |
+| Linux, x86_64 | `~/.local/share/alfred`, `~/.local/bin/alfred`, the application menu | Less testing; made for Kubuntu 26.10 (see below) |
 | Windows 10 (version 2004) or later, x86_64 | `%LOCALAPPDATA%\Programs\Alfred`, Start menu | Less testing. Not there: camera, video inside the window (it opens in the browser), work inside browser pages and apps, marks and cards on the screen, orb and capsule |
 
 Settings and memory go to `~/.alfred/data`. An app that was built from a checkout keeps using the checkout's
 data. In a checkout `scripts/install.sh --release` does the same as the line above.
+
+**Kubuntu** (Plasma on Wayland): run the install line in Konsole, then start **Alfred** from the application
+menu. `~/.local/bin/alfred` starts the same program; the short `alfred` works in a terminal from the next login on.
+Starting him while he runs shows his window. The menu entry is `~/.local/share/applications/alfred.desktop`.
+The first time he presses a key or clicks in another app, Plasma asks whether he may control the computer: allow it.
+Keys, windows, the clipboard, brightness and screenshots work through Plasma itself; `xdotool`, `wmctrl`,
+`wl-clipboard`, `brightnessctl` and `grim` are not needed.
 
 **Publishing a release:** set `version` in `Cargo.toml`, then push the tag `v<version>`. The workflow
 `release` builds the four archives with `scripts/package_release.sh` and attaches them with their sums.
@@ -30,7 +37,7 @@ A version with a dash, such as `1.2.0-beta.1`, becomes a pre-release, which the 
 
 ## 1. What you need
 
-- **macOS 13.4 or later** for the app (the onnxruntime library needs it). Windows and Linux build from source (section 3), with less testing.
+- **macOS 13.4 or later** for the app (the onnxruntime library needs it). Windows and Linux have a release too, or build from source (section 3), with less testing.
 - **Rust, stable** (edition 2024, so Rust 1.85 or newer). Install it from [rustup.rs](https://rustup.rs).
   Homebrew's `brew install rust` also works.
 - **Xcode Command Line Tools** for `codesign` and `plutil`: run `xcode-select --install` once.
@@ -81,9 +88,11 @@ On Ubuntu or Debian, install the build libraries first:
 sudo apt-get install libasound2-dev libssl-dev pkg-config
 ```
 
-At run time Linux uses these when present: `pactl` (volume), `notify-send` (notifications),
-`wmctrl` and `xdotool` (windows, keys), `xclip` or `wl-clipboard` (clipboard) and `brightnessctl`
-(screen brightness).
+A build from the checkout adds no entry to the application menu.
+
+At run time Linux uses programs of the desktop, such as `pactl` (volume) and `notify-send` (notifications); Kubuntu
+has both. On Wayland `wmctrl`, `xdotool` and `xclip` do not help: they reach X11 windows only. When a tool needs a
+program that is missing, Alfred names it.
 
 Without the app bundle, macOS credits the permissions to the program that started Alfred
 (Terminal, iTerm, or your IDE). With the app, they belong to `Alfred`.
@@ -141,7 +150,8 @@ The data folder is the first of these that applies:
 1. the folder in the `ALFRED_ROOT` environment variable;
 2. the folder in `~/.alfred/root.json`, if that folder exists;
 3. the folder in `data_root.txt` inside the app bundle (written by the packaging script: the checkout), or beside
-   `alfred.exe` on Windows (written by `install.ps1`: `%USERPROFILE%\.alfred\data`);
+   `alfred.exe` on Windows (written by `install.ps1`: `%USERPROFILE%\.alfred\data`) and beside `alfred` on Linux
+   (written by `install.sh`: `~/.alfred/data`);
 4. the checkout, if it has `config/api_keys.json`;
 5. a sibling `Alfred-Mark-*` folder with `config/api_keys.json`, preferring one with `memory/long_term.json`;
 6. otherwise the checkout, or `~/.alfred/data` when the code sits inside an app bundle.
@@ -164,12 +174,13 @@ instead of being overwritten.
 
 ## 7. Start at login
 
-Turn on **start at login** in Alfred's Settings. Alfred registers itself with macOS. Turn it off in
-the same place to remove it.
+Turn on **start at login** in Alfred's Settings. Alfred registers itself with macOS; on Linux
+it writes `~/.config/autostart/alfred.desktop`. Turn it off in the same place to remove it.
 
 ## 8. Updating
 
-A release on Windows: quit Alfred from the tray icon, then run the install line again. From a checkout on macOS:
+A release on Windows or Linux: choose Quit in the menu of the tray icon, run the install line again and start
+Alfred. If the old one still runs, starting Alfred only shows the old one. From a checkout on macOS:
 
 ```bash
 cd /path/to/Alfred-Rust
@@ -206,9 +217,9 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
   & "$env:LOCALAPPDATA\Programs\Alfred\alfred.exe" --check | Out-Host
   ```
 
-  From the checkout: `cargo run -p alfred -- --check`.
-- **Windows: Alfred seems to be gone.** Closing the window hides him in the tray, perhaps behind the arrow
-  beside the clock. Starting him again from the Start menu brings the window back.
+  On Linux: `~/.local/bin/alfred --check`. From the checkout: `cargo run -p alfred -- --check`.
+- **Windows, Linux: Alfred seems to be gone.** Closing the window hides him in the tray, perhaps behind the arrow
+  beside the clock. Starting him again from the Start menu or the application menu brings the window back.
 - **Read the log.** `~/.alfred/logs/alfred.log` holds what Alfred did and what went wrong. Settings
   whose names contain `key`, `secret`, `token` or `password` are never written to it. For browser_task,
   app_task and delegate_task it has every step. `~/.alfred/logs/chat.log` has the conversation and the tool calls.
@@ -230,7 +241,7 @@ ALFRED_SIGN_ID="Apple Development: Your Name (TEAMID)" scripts/install.sh
 - **Alfred will not change a file in the notes folder.** That is on purpose: he only reads there, except in the
   research area that you create or choose in Settings > Data. Settings >
   Data > Clear notes folder ends it.
-- **Alfred does not connect.** Check the key in Settings, and that the Mac is online.
+- **Alfred does not connect.** Check the key in Settings, and that the computer is online.
 - **Alfred cannot hear you.** Check Microphone in the Permissions panel (section 5) and the microphone chosen in
   Settings.
 - **An action says it is not allowed.** The Permissions panel opens on the row to fix. If its switch is already

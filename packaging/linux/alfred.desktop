@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Alfred
+GenericName=Voice Assistant
+Exec=alfred
+Icon=alfred
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=alfred

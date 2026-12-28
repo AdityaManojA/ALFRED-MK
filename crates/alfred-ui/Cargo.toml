@@ -31,6 +31,11 @@ objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Both come with eframe already; named here for the choice of XWayland and to raise the window.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+x11rb = "0.13"
+
 [target.'cfg(windows)'.dependencies]
 window-vibrancy.workspace = true
 # The second way to draw, for a PC without OpenGL 2: see run() in src/lib.rs.

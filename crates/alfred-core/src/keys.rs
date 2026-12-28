@@ -63,6 +63,12 @@ const TAKEN: [&str; 52] = [
     "cmd+l", "cmd+enter", "cmd+backquote", "shift+cmd+z", "shift+cmd+t", "shift+cmd+n", "shift+cmd+up",
     "shift+cmd+down", "shift+cmd+left", "shift+cmd+right", "alt+up", "alt+down", "alt+left", "alt+right",
 ];
+/// Plasma keeps these to itself: they never reach Alfred, although registering them succeeds.
+#[rustfmt::skip]
+const PLASMA: [&str; 17] = [
+    "ctrl+f1", "ctrl+f2", "ctrl+f3", "ctrl+f4", "ctrl+f7", "ctrl+f9", "ctrl+f10", "cmd+f1", "cmd+f2", "cmd+f3",
+    "cmd+f4", "cmd+f7", "cmd+f9", "cmd+f10", "ctrl+alt+t", "alt+f2", "alt+f3",
+];
 const SIGNS: [&str; 11] = [
     "equal",
     "minus",
@@ -139,7 +145,8 @@ pub fn clash(config: &Config, which: Shortcut, combo: &str) -> Option<String> {
     // With the right Command key alone the arrows are free: the left one keeps their usual meaning.
     let arrow = ["+up", "+down", "+left", "+right"].iter().any(|a| combo.ends_with(a));
     let taken = TAKEN.contains(&combo) || (!arrow && TAKEN.contains(&either(combo).as_str()));
-    (taken || (!cfg!(target_os = "macos") && taken_off_mac(combo)))
+    let plasma = cfg!(target_os = "linux") && PLASMA.contains(&either(combo).as_str());
+    (taken || plasma || (!cfg!(target_os = "macos") && taken_off_mac(combo)))
         .then(|| format!("{} is used by the system or by most apps.", shown(combo)))
 }
 
@@ -198,6 +205,16 @@ mod tests {
         }
         let clash = clash(&TestBed::new().core.config, Shortcut::Talk, "ctrl+s");
         assert_eq!(clash.is_some(), !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn what_plasma_keeps_is_refused_on_linux_only() {
+        let bed = TestBed::new();
+        for combo in PLASMA {
+            assert_eq!(canonical(combo).as_deref(), Some(combo));
+            let clash = clash(&bed.core.config, Shortcut::Talk, combo);
+            assert!(clash.is_some() || !cfg!(target_os = "linux"), "{combo}");
+        }
     }
 
     #[test]

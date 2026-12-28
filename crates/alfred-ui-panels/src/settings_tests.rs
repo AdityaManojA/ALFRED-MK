@@ -13,7 +13,8 @@ use egui::{Event as Input, Key, Role};
 /// Settings whose rows are shown on macOS only.
 const MAC_ONLY: [&str; 5] = ["screen_marks", "pointer_orb", "notch_capsule", "game_mode", "game_apps"];
 fn on_a_page(key: &str) -> bool {
-    cfg!(target_os = "macos") || !MAC_ONLY.contains(&key)
+    let blur = key != "ui_frosted" || cfg!(any(target_os = "macos", windows));
+    blur && (cfg!(target_os = "macos") || !MAC_ONLY.contains(&key))
 }
 
 struct Devices(bool);
@@ -131,7 +132,7 @@ fn opens_with_every_control_and_closes() {
     }
     let count = |keys: &[&str]| keys.iter().filter(|k| on_a_page(k)).count();
     let lists = 4 + count(&["pointer_orb"]) + MODELS.len() + BACKUP_MODELS.len();
-    assert_eq!((found, root_seen), ([count(&TOGGLES), count(&TEXTS), lists, 1], true));
+    assert_eq!((found, root_seen), ([count(&TOGGLES), count(&TEXTS), lists, 2], true));
     assert_eq!(helped.len(), count(&HELP.map(|h| h.0)));
     s.press("Window");
     s.settle();
@@ -745,6 +746,7 @@ fn every_setting_is_on_a_page() {
     all.extend(BACKUP_MODELS.map(|b| b.0));
     all.sort_unstable();
     let mut wanted: Vec<String> = alfred_core::config::defaults().keys().cloned().collect();
+    wanted.extend(["gmail_user", "spotify_client_id"].map(String::from)); // not in the file until typed
     wanted.sort_unstable();
     assert_eq!(all, wanted, "each once, and none forgotten");
 }

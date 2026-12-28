@@ -228,6 +228,15 @@ impl Config {
             if changed.is_empty() {
                 return Ok(());
             }
+            #[cfg(unix)]
+            if cfg!(target_os = "linux") {
+                use std::os::unix::fs::PermissionsExt;
+                if !self.path.exists() {
+                    crate::store::atomic_write(&self.path, b"{}")?; // private before a key is in it
+                }
+                // a disk without file modes refuses this, and must not keep the key from being saved
+                let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+            }
             atomic_write_json(&self.path, &data, 4)?;
         }
         let listeners = self.listeners.read().clone();
@@ -380,6 +389,19 @@ mod tests {
         assert_eq!((cfg.num("camera_index"), cfg.str("camera_index")), (Some(0.0), "0".into()));
         assert_eq!(cfg.assistant_name(), "Alfred");
         assert!(!cfg.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_key_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, cfg, _) = setup();
+        let mode = || cfg.path().metadata().unwrap().permissions().mode() & 0o777;
+        cfg.set("user_name", "Bruce".into()).unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::set_permissions(cfg.path(), fs::Permissions::from_mode(0o664)).unwrap();
+        cfg.set("user_name", "Alfred".into()).unwrap();
+        assert_eq!(mode(), 0o600, "one that was open before");
     }
 
     #[test]

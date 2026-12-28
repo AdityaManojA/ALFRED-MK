@@ -121,7 +121,7 @@ impl Spotify {
     fn connect_with(&self, timeout_s: f64, prepare: impl FnOnce(&str) -> Res<Waiter>) -> Res<String> {
         let client_id = self.creds().0;
         if client_id.is_empty() {
-            bail!("Add your Spotify client ID in settings first.");
+            bail!("Add your Spotify client ID in Settings, Connections first.");
         }
         let mut redirect = self.core.config.str("spotify_redirect_uri");
         if redirect.is_empty() {

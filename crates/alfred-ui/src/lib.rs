@@ -12,6 +12,8 @@ mod tap;
 mod tray;
 mod video;
 mod window;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,8 +59,17 @@ pub fn run(deps: UiDeps) -> Res<()> {
         Some(_) => eframe::Renderer::Wgpu,
         None => renderer,
     };
-    let options =
+    #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+    let mut options =
         eframe::NativeOptions { viewport, centered: place.is_none(), renderer, ..Default::default() };
+    // WAYLAND_DISPLAY stays set: the programs Alfred starts inherit it.
+    #[cfg(target_os = "linux")]
+    if x11::reachable() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_x11();
+        }));
+    }
     // Set once the shutdown is under way or was asked for: a second request would force the exit.
     let ending = Arc::new(AtomicBool::new(false));
     let flag = ending.clone();
@@ -174,7 +185,11 @@ fn screens(deps: &UiDeps) -> Vec<egui::Rect> {
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let found = {
-        let (w, h) = deps.platform.screen_size();
+        // Unknown without xdotool: any place will do then, and KWin keeps the window on a screen.
+        let (w, h) = match deps.platform.screen_size() {
+            (0, 0) => (100_000, 100_000),
+            size => size,
+        };
         vec![egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))]
     };
     found

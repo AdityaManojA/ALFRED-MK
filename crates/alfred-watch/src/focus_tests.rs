@@ -199,6 +199,38 @@ fn without_callbacks_the_app_in_front_is_looked_at() {
 }
 
 #[test]
+fn a_desktop_that_shows_no_app_gets_only_the_time() {
+    struct Blind;
+    impl Platform for Blind {
+        fn name(&self) -> &'static str {
+            "linux"
+        }
+    }
+    let bed = TestBed::new();
+    let f = FocusSessions::new(bed.core.clone(), bed.services.clone(), Arc::new(Blind));
+    f.start();
+    assert!(f.begin(25, "", false).ends_with("so I only keep the time."));
+    assert_eq!((f.lock_here().as_str(), f.describe().as_str()), (BLIND, "25 minutes left."));
+    bed.time.advance(25.0 * 60.0 + 1.0);
+    assert_eq!(last(&bed), "The focus session is over: 25 minutes.");
+    let l = ledger(&bed);
+    assert_eq!((l.n("clean_streak"), l.n("total_sessions")), (0.0, 1.0));
+}
+
+#[test]
+fn linux_apps_are_known_by_their_menu_names() {
+    assert!(["Plasma", "KRunner", "plasmashell", "krunner"].into_iter().all(no_app) && !no_app("Kate"));
+    let bed = TestBed::new();
+    bed.core.config.set("distracting_sites", "youtube.com".into()).unwrap();
+    let f = make(&bed);
+    f.begin(25, "", false);
+    let s = f.session().unwrap();
+    for app in ["Falkon", "Firefox Web Browser", "Chromium Web Browser", "Brave Web Browser"] {
+        assert!(f.reads_titles(&s, app), "{app}");
+    }
+}
+
+#[test]
 fn a_windows_browser_name_is_not_the_tab() {
     for (title, tab) in [
         ("Cat videos - YouTube and 3 more pages - Personal - Microsoft\u{200b} Edge", "youtube"),

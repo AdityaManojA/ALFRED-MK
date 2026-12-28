@@ -10,7 +10,8 @@ pub struct Paths {
     data: PathBuf,
     home: PathBuf,
     user: PathBuf,
-    /// Where Windows has the user's folders: OneDrive or another disk may hold them.
+    /// Where Windows and Linux have the user's folders: OneDrive or another disk may hold them, and Linux
+    /// names them in the user's language.
     pub(crate) folders: Vec<(&'static str, PathBuf)>,
 }
 
@@ -46,7 +47,7 @@ impl Paths {
         &self.user
     }
     /// The user's real "Desktop", "Documents", "Downloads", "Pictures", "Music" or "Videos". Any other name,
-    /// and every name outside Windows, is that folder in the home directory.
+    /// and every name on macOS, is that folder in the home directory.
     pub fn user_folder(&self, name: &str) -> PathBuf {
         let known = self.folders.iter().find(|f| f.0 == name);
         known.map_or_else(|| self.user.join(name), |f| f.1.clone())
@@ -136,7 +137,40 @@ impl Paths {
 
 #[cfg(not(windows))]
 fn known_folders() -> Vec<(&'static str, PathBuf)> {
-    vec![]
+    if !cfg!(target_os = "linux") {
+        return vec![];
+    }
+    let user = std::env::home_dir().unwrap_or_default();
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let file = config.unwrap_or_else(|| user.join(".config")).join("user-dirs.dirs");
+    user_dirs(&std::fs::read_to_string(file).unwrap_or_default(), &user)
+}
+/// The folders in the text of user-dirs.dirs: XDG_DESKTOP_DIR="$HOME/Schreibtisch". The home itself there means
+/// "switched off"; neither it nor a folder that holds it may count as a folder to save in.
+#[cfg(not(windows))]
+fn user_dirs(text: &str, user: &Path) -> Vec<(&'static str, PathBuf)> {
+    let keys = [
+        ("Desktop", "XDG_DESKTOP_DIR"),
+        ("Documents", "XDG_DOCUMENTS_DIR"),
+        ("Downloads", "XDG_DOWNLOAD_DIR"),
+        ("Pictures", "XDG_PICTURES_DIR"),
+        ("Music", "XDG_MUSIC_DIR"),
+        ("Videos", "XDG_VIDEOS_DIR"),
+    ];
+    let place = |line: &str, key: &str| {
+        let value = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim();
+        let value = value.strip_prefix('"')?.strip_suffix('"')?;
+        let (base, rest) = value.strip_prefix("$HOME/").map_or((Path::new(""), value), |rest| (user, rest));
+        let (mut plain, mut chars) = (String::new(), rest.chars());
+        while let Some(c) = chars.next() {
+            plain.extend(if c == '\\' { chars.next() } else { Some(c) }); // the file escapes " $ ` and \
+        }
+        Some(base.join(plain)).filter(|p| p.is_absolute() && !user.starts_with(p))
+    };
+    // the last line counts, as in xdg-user-dir
+    keys.iter()
+        .filter_map(|(name, key)| Some((*name, text.lines().rev().find_map(|l| place(l, key))?)))
+        .collect()
 }
 #[cfg(windows)]
 fn known_folders() -> Vec<(&'static str, PathBuf)> {
@@ -255,6 +289,24 @@ mod tests {
     fn windows_names_its_user_folders() {
         let found: Vec<_> = known_folders().into_iter().map(|f| f.0).collect();
         assert_eq!(found, ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_names_its_user_folders_in_a_file() {
+        let text = r#"# written by xdg-user-dirs-update
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DESKTOP_DIR="$HOME/Schreibtisch"
+#XDG_MUSIC_DIR="$HOME/Musik"
+XDG_DOWNLOAD_DIR="/daten/Meine \"Downloads\""
+XDG_DOCUMENTS_DIR="$HOME/"
+XDG_PICTURES_DIR="Bilder"
+XDG_VIDEOS_DIR="/home"
+"#;
+        let found = user_dirs(text, Path::new("/home/eva"));
+        let want = [("Desktop", "/home/eva/Schreibtisch"), ("Downloads", "/daten/Meine \"Downloads\"")];
+        assert_eq!(found, want.map(|(name, path)| (name, PathBuf::from(path))));
+        assert!(user_dirs("", Path::new("/home/eva")).is_empty());
     }
 
     #[test]

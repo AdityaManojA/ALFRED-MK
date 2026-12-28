@@ -186,9 +186,12 @@ fn a_copy_that_fails_half_way_can_be_undone_and_a_pipe_is_not_written() {
     let e = env();
     let locked = e.put("Documents/proj/z.txt", "z");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let args = json!({"action": "copy", "path": "documents/proj", "destination": "desktop"});
-    assert!(e.files(args).starts_with("Tool 'file_controller' failed"));
-    assert_eq!(e.undo(), format!("Moved proj to the {TRASH}."));
+    // root, as in a CI container, reads it all the same
+    if std::fs::read(&locked).is_err() {
+        let args = json!({"action": "copy", "path": "documents/proj", "destination": "desktop"});
+        assert!(e.files(args).starts_with("Tool 'file_controller' failed"));
+        assert_eq!(e.undo(), format!("Moved proj to the {TRASH}."));
+    }
     let socket = e.desk("s");
     let _held = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let args = json!({"action": "write", "path": socket, "content": "x"});

@@ -1,7 +1,7 @@
 //! snippets: {title: text}.
 use alfred_core::store::JsonExt;
 use alfred_core::tool::{boolean, plain, string};
-use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, json};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx, json};
 
 pub fn register(reg: &mut Registry) {
     reg.add(
@@ -18,10 +18,6 @@ pub fn register(reg: &mut Registry) {
         .param("from_clipboard", boolean("save: take the text from the clipboard instead."))
         .required(&["action"]),
     );
-}
-
-fn unreachable_clipboard<E>(_: E) -> AlfredError {
-    AlfredError::user("I could not reach the clipboard.")
 }
 
 fn snippets(args: &Args, ctx: &ToolCtx) -> Res<String> {
@@ -43,7 +39,7 @@ fn snippets(args: &Args, ctx: &ToolCtx) -> Res<String> {
     }
     if action == "save" {
         let text = if args.bool("from_clipboard", false) {
-            ctx.platform.clipboard_get().map_err(unreachable_clipboard)?
+            ctx.platform.clipboard_get()?
         } else {
             // Saved exactly as given, so not through args.str(), which trims.
             args.raw("text").map_or_else(String::new, |v| v.as_str().map_or_else(|| plain(v), str::to_owned))
@@ -71,7 +67,7 @@ fn snippets(args: &Args, ctx: &ToolCtx) -> Res<String> {
         // A hand-edited file may hold a number: copy it as text, not as an empty clipboard.
         let text =
             data.get(hit).map(|v| v.as_str().map_or_else(|| plain(v), str::to_owned)).unwrap_or_default();
-        ctx.platform.clipboard_set(&text).map_err(unreachable_clipboard)?;
+        ctx.platform.clipboard_set(&text)?;
         return Ok(format!("'{hit}' is on the clipboard, ready to paste."));
     }
     if *hit != title {
@@ -86,8 +82,8 @@ fn snippets(args: &Args, ctx: &ToolCtx) -> Res<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alfred_core::Value;
     use alfred_core::testkit::TestBed;
+    use alfred_core::{AlfredError, Value};
 
     fn load(bed: &TestBed) -> Value {
         bed.core.store.load("snippets", json!({})).unwrap()
@@ -151,11 +147,8 @@ mod tests {
             call(json!({"action": "copy", "title": "address"})),
             "No single match for 'address'. Saved texts: home address, work address."
         );
-        *bed.platform.fail.lock() = Some(AlfredError::user("no clipboard"));
-        assert_eq!(
-            call(json!({"action": "copy", "title": "home address"})),
-            "I could not reach the clipboard."
-        );
+        *bed.platform.fail.lock() = Some(AlfredError::user("I need wl-clipboard for that."));
+        assert_eq!(call(json!({"action": "copy", "title": "home address"})), "I need wl-clipboard for that.");
         // The fake clipboard cannot fail on reading, only on writing.
     }
 }

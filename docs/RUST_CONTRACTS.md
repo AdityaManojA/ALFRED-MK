@@ -184,7 +184,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.43"
 pdf-extract = "0.12"
 scraper = "0.29"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland", "clipboard", "links"] }
 egui = { version = "0.38.1", default-features = false }
 raw-window-handle = "0.6"
 window-vibrancy = "0.9"
@@ -2937,6 +2937,14 @@ pub trait Platform: Send + Sync {
     }
     fn clipboard_set(&self, text: &str) -> Res<()> {
         no()
+    }
+    /// As clipboard_set, for a password. True when the clipboard history of the desktop was told to leave it out.
+    fn clipboard_set_secret(&self, text: &str) -> Res<bool> {
+        self.clipboard_set(text).map(|()| false)
+    }
+    /// Empties the clipboard if it still holds `text`.
+    fn clipboard_clear(&self, text: &str) -> Res<()> {
+        if self.clipboard_get()? == text { self.clipboard_set("") } else { Ok(()) }
     }
     /// Clipboard paste into the focused app; the old clipboard text comes back 0.5 s later.
     fn paste_text(&self, text: &str) -> Res<()> {

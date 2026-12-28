@@ -98,6 +98,9 @@ fn schedule_task(args: &Args, ctx: &ToolCtx) -> Res<String> {
         if (app.is_empty() && tab.is_empty()) || paste.is_empty() {
             bail!("A macro needs a target app and the text to paste.");
         }
+        if ctx.platform.name() == "linux" && ctx.platform.frontmost().0.is_empty() {
+            bail!("I cannot type into other apps on this system. I can set a reminder or a job instead.");
+        }
         let payload = json!({"target_app": app, "target_tab": tab, "paste_text": paste,
                              "hit_run": args.bool("hit_run", true)});
         scheduler.add("scheduled macro", when, recurrence, "macro", payload)?;

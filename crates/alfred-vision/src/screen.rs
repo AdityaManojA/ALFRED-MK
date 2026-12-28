@@ -7,7 +7,8 @@ use alfred_core::marks::Area;
 use alfred_core::platform::{Grant, Perm};
 use alfred_core::proc::{Cmd, Proc};
 use alfred_core::services::Capture;
-use alfred_core::{AlfredError, user};
+use alfred_core::store::JsonExt;
+use alfred_core::{AlfredError, Value, user};
 
 use crate::{VisionService, fit_jpeg};
 
@@ -43,13 +44,14 @@ fn scratch(v: &VisionService, ext: &str) -> Res<Scratch> {
     let n = v.shots.fetch_add(1, Ordering::Relaxed);
     Ok(Scratch(folder.join(format!("screen-{}-{n}.{ext}", std::process::id()))))
 }
-/// Runs `cmd`, which writes `file`.
-fn shoot(v: &VisionService, cmd: &Cmd, file: &Scratch) -> Option<Vec<u8>> {
+/// Runs `cmd`, which writes `file`; only `part` (x, y, width, height in pixels) of the picture is kept.
+fn shoot(v: &VisionService, cmd: &Cmd, file: &Scratch, part: Option<[u32; 4]>) -> Option<Vec<u8>> {
     let done = v.proc.run(cmd);
     let jpeg = std::fs::read(&file.0)
         .ok()
         .filter(|_| done.ok())
         .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|all| if let Some([x, y, w, h]) = part { all.crop_imm(x, y, w, h) } else { all })
         .and_then(fit_jpeg);
     if jpeg.is_none() {
         log::warn!("screen capture failed: exit={}", done.code);
@@ -73,7 +75,7 @@ pub fn area(v: &VisionService, at: Area) -> Res<Capture> {
     let file = scratch(v, "jpg")?;
     let place = format!("{},{},{},{}", at.x.round(), at.y.round(), at.w.round(), at.h.round());
     let cmd = Cmd::new(["screencapture", "-x", "-R", &place, "-t", "jpg", &file.0.to_string_lossy()]);
-    let jpeg = shoot(v, &cmd, &file).ok_or_else(|| refusal(v))?;
+    let jpeg = shoot(v, &cmd, &file, None).ok_or_else(|| refusal(v))?;
     Ok(Capture { jpeg, note: NOTE.into(), context: window(v) })
 }
 
@@ -86,9 +88,17 @@ pub fn capture(v: &VisionService, monitor: u32) -> Res<Capture> {
     if monitor != 1 {
         tries.push(1); // an unknown monitor makes screencapture fail
     }
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"));
+    let part = if os == "linux" && kde && v.proc.which("spectacle").is_some() {
+        let screens = v.proc.run(&Cmd::new(["kscreen-doctor", "-j"])).text();
+        main_part(&screens, v.platform.screen_size())
+    } else {
+        None
+    };
     for monitor in tries {
-        let cmd = command(os, v.proc.as_ref(), monitor, &file.0).ok_or_else(AlfredError::unsupported)?;
-        if let Some(jpeg) = shoot(v, &cmd, &file) {
+        let cmd = command(os, kde, part.is_some(), v.proc.as_ref(), monitor, &file.0)
+            .ok_or_else(AlfredError::unsupported)?;
+        if let Some(jpeg) = shoot(v, &cmd, &file, part) {
             let context = format!("{} | Monitor: {monitor}", window(v));
             return Ok(Capture { jpeg, note: NOTE.into(), context });
         }
@@ -129,7 +139,9 @@ pub fn same(one: &[u8], other: &[u8]) -> bool {
     // to the edges of the JPEG blocks it is in
     let bar = if cfg!(target_os = "macos") { (a.height() / 25).next_multiple_of(16) } else { 0 };
     let clock = a.width() * 7 / 8 / 16 * 16;
-    let bottom = if cfg!(windows) { a.height() * 11 / 12 / 16 * 16 } else { a.height() }; // the taskbar clock
+    // the clock of the taskbar, or of Plasma's panel
+    let bottom =
+        if cfg!(any(windows, target_os = "linux")) { a.height() * 11 / 12 / 16 * 16 } else { a.height() };
     let near =
         |a: &image::Rgb<u8>, b: &image::Rgb<u8>| a.0.iter().zip(b.0).all(|(x, y)| x.abs_diff(y) <= NOISE);
     a.dimensions() == b.dimensions()
@@ -144,8 +156,30 @@ fn window(v: &VisionService) -> String {
     format!("[WINDOW_CONTEXT] App: {} | Title: {}", or(app, "Unknown"), or(title, "None"))
 }
 
-/// The command that writes a picture of the screen to `file`; None when this system has none.
-fn command(os: &str, proc: &dyn Proc, monitor: u32, file: &Path) -> Option<Cmd> {
+/// The pixels of the main screen, `size` points large, in Spectacle's picture of all screens. `screens` is the
+/// answer of `kscreen-doctor -j`. None with one screen, or when that is not known.
+fn main_part(screens: &str, size: (i32, i32)) -> Option<[u32; 4]> {
+    let v: Value = screens.get(screens.find('{')?..)?.parse().ok()?;
+    let on = v.get("outputs")?.as_array()?.iter().filter(|o| o.b("enabled") && o.n("scale") > 0.0);
+    let on: Vec<_> = on.collect();
+    if on.len() < 2 || size.0 <= 0 || size.1 <= 0 {
+        return None;
+    }
+    let main = on.iter().min_by_key(|o| match o.n("priority") as i64 {
+        0 => i64::MAX, // not in the order
+        n => n,
+    })?;
+    // KWin draws them all at the largest scale, from the corner of the whole layout
+    let scale = on.iter().map(|o| o.n("scale")).fold(1.0, f64::max);
+    let from =
+        |side: &str| main["pos"].n(side) - on.iter().map(|o| o["pos"].n(side)).fold(f64::INFINITY, f64::min);
+    let px = |points: f64| (points * scale).round() as u32;
+    Some([px(from("x")), px(from("y")), px(size.0.into()), px(size.1.into())])
+}
+
+/// The command that writes a picture of the screen to `file`; None when this system has none. `all`: of every
+/// screen of Plasma, to be cut.
+fn command(os: &str, kde: bool, all: bool, proc: &dyn Proc, monitor: u32, file: &Path) -> Option<Cmd> {
     let path = file.to_string_lossy();
     match os {
         "macos" => {
@@ -160,8 +194,16 @@ fn command(os: &str, proc: &dyn Proc, monitor: u32, file: &Path) -> Option<Cmd> 
                 .env("ALFRED_SHOT", &path),
         ),
         "linux" => {
-            let all: [&[&str]; 3] = [&["grim"], &["gnome-screenshot", "-f"], &["import", "-window", "root"]];
-            let argv = all.into_iter().find(|a| proc.which(a[0]).is_some())?;
+            // KWin refuses grim. -i: a Spectacle that is open already would take over and answer too early.
+            // -m is the screen under the pointer, while a click counts from the main one: with more screens, -f.
+            let ways: [&[&str]; 4] = [
+                &["spectacle", "-i", "-b", "-n", if all { "-f" } else { "-m" }, "-o"],
+                &["grim"],
+                &["gnome-screenshot", "-f"],
+                &["import", "-window", "root"],
+            ];
+            let usable = |a: &&&[&str]| (kde || a[0] != "spectacle") && proc.which(a[0]).is_some();
+            let argv = ways.iter().find(usable)?;
             Some(Cmd::new(argv.iter().copied().chain([&*path])))
         }
         _ => None,
@@ -174,6 +216,7 @@ mod tests {
 
     use super::*;
     use crate::tests::{ProcFn, service};
+    use alfred_core::json;
     use alfred_core::proc::ProcResult;
     use alfred_core::services::Vision;
     use alfred_core::testkit::{FakeProc, TestBed};
@@ -183,17 +226,32 @@ mod tests {
     #[test]
     fn each_system_gets_its_own_argv() {
         let (proc, file) = (FakeProc::default(), Path::new("/t/a b.jpg"));
-        let argv = |os| command(os, &proc, 2, file).map(|c| c.argv.join(" "));
+        let argv = |os| command(os, false, false, &proc, 2, file).map(|c| c.argv.join(" "));
         assert_eq!(argv("macos").unwrap(), "screencapture -x -D 2 -t jpg /t/a b.jpg");
         assert_eq!(argv("linux").unwrap(), "grim /t/a b.jpg");
+        let plasma = command("linux", true, false, &proc, 1, file).unwrap();
+        assert_eq!(plasma.argv.join(" "), "spectacle -i -b -n -m -o /t/a b.jpg");
+        let plasma = command("linux", true, true, &proc, 1, file).unwrap();
+        assert_eq!(plasma.argv.join(" "), "spectacle -i -b -n -f -o /t/a b.jpg");
         proc.missing.lock().push("grim".into());
         assert_eq!(argv("linux").unwrap(), "gnome-screenshot -f /t/a b.jpg");
         proc.missing.lock().extend(["gnome-screenshot".into(), "import".into()]);
         assert_eq!((argv("linux"), argv("plan9")), (None, None));
-        let shot = command("windows", &proc, 1, file).unwrap();
+        let shot = command("windows", false, false, &proc, 1, file).unwrap();
         assert_eq!(shot.env[0].1, "/t/a b.jpg");
         let script = String::from_utf8(shot.stdin).unwrap();
         assert!(script.lines().nth(1).unwrap().contains("SetProcessDPIAware()"), "before Screen is read");
+    }
+
+    #[test]
+    fn the_main_screen_is_cut_out_of_a_picture_of_all() {
+        let screen = |on: bool, priority: u32, scale: f64, x: i32| json!({"enabled": on, "priority": priority, "scale": scale, "pos": {"x": x, "y": 0}});
+        let part = |all: Value, size| main_part(&json!({"outputs": all}).to_string(), size);
+        let (left, laptop) = (screen(true, 2, 1.0, 0), screen(true, 1, 1.5, 1920));
+        assert_eq!(part(json!([left, laptop]), (1280, 800)), Some([2880, 0, 1920, 1200]));
+        assert_eq!(part(json!([laptop, screen(false, 0, 1.0, 0)]), (1280, 800)), None);
+        assert_eq!(part(json!([left, laptop]), (0, 0)), None);
+        assert_eq!(main_part("", (1, 1)), None);
     }
 
     #[cfg(target_os = "macos")]
@@ -268,7 +326,7 @@ mod tests {
         assert!(!same(&before, &shot(300, 200, 42)), "one letter shorter");
         assert!(!same(&before, &shot(305, 206, 50)));
         assert_eq!(same(&shot(560, 1, 50), &shot(560, 1, 42)), cfg!(target_os = "macos"));
-        assert_eq!(same(&shot(560, 380, 50), &shot(560, 380, 42)), cfg!(windows));
+        assert_eq!(same(&shot(560, 380, 50), &shot(560, 380, 42)), cfg!(any(windows, target_os = "linux")));
         assert!(!same(&shot(300, 1, 50), &shot(300, 1, 42)), "a tab or an icon beside the clock");
         assert!(!same(&before, b"no picture"));
         let small = fit_jpeg(DynamicImage::new_rgb8(320, 200)).unwrap();

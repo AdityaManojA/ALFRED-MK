@@ -93,7 +93,7 @@ fn locate(ctx: &ToolCtx, description: &str) -> Res<Option<(f64, f64)>> {
     })
 }
 
-fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
+pub(crate) fn screenshot(ctx: &ToolCtx, path: &str) -> Res<String> {
     let shot = ctx.services.vision.need()?.screen(1)?;
     let name = format!("alfred_screenshot_{}.jpg", ctx.core.clock.now().format("%Y%m%d_%H%M%S"));
     let default = format!("desktop/{name}");
@@ -224,7 +224,7 @@ fn control(args: &Args, ctx: &ToolCtx) -> Res<String> {
         "copy" => match p.clipboard_get() {
             Ok(t) if t.trim().is_empty() => "The clipboard is empty.".into(),
             Ok(t) => t,
-            Err(_) => bail!("I could not reach the clipboard."),
+            Err(e) => return Err(e),
         },
         "paste" => {
             if text.is_empty() {

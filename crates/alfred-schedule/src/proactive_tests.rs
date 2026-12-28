@@ -218,6 +218,12 @@ fn the_real_sampler_reads_like_psutil() {
 }
 
 #[test]
+fn only_the_processors_own_sensors_count_on_linux() {
+    assert!(["coretemp Package id 0", "k10temp Tctl"].into_iter().all(of_the_processor));
+    assert!(!["nvme Composite", "amdgpu edge", "iwlwifi_1 temp1"].into_iter().any(of_the_processor));
+}
+
+#[test]
 fn a_panicking_sample_does_not_end_the_alerts() {
     let bed = TestBed::new();
     bed.core.config.set("system_alerts", true.into()).unwrap();

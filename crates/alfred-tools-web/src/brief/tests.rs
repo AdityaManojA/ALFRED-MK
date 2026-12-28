@@ -228,6 +228,18 @@ fn system_only_when_asked() {
 }
 
 #[test]
+fn the_linux_battery_is_read_from_its_folder() {
+    let bed = bed_at(8);
+    let folder = bed.dir.join("power_supply");
+    assert_eq!(linux_battery(&folder), None);
+    for (supply, charge) in [("hidpp_battery_0", "5"), ("BAT1", "20"), ("BAT0", "64")] {
+        std::fs::create_dir_all(folder.join(supply)).unwrap();
+        std::fs::write(folder.join(supply).join("capacity"), format!("{charge}\n")).unwrap();
+    }
+    assert_eq!(linux_battery(&folder), Some(64));
+}
+
+#[test]
 fn failed_weather_is_left_out() {
     let bed = bed_at(8);
     bed.net.on_error("geocoding-api.open-meteo.com", "I could not reach geocoding-api.open-meteo.com.");

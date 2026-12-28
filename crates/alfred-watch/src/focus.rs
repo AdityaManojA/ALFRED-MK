@@ -28,7 +28,7 @@ const RECHECK_S: f64 = 300.0;
 /// shortcut: where the system reports no app switches (Windows) every app is read this often, one PowerShell each
 /// time; end that when the platform can report them.
 const LOOK_S: f64 = 10.0;
-const BROWSERS: [&str; 12] = [
+const BROWSERS: [&str; 24] = [
     "safari",
     "google chrome",
     "brave browser",
@@ -42,23 +42,38 @@ const BROWSERS: [&str; 12] = [
     "chrome",
     "msedge",
     "brave",
+    // names in the Linux menu
+    "falkon",
+    "firefox web browser",
+    "chromium web browser",
+    "brave web browser",
+    // window classes, for an app without a menu entry; the doubled ones are snaps
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "chromium_chromium",
+    "firefox_firefox",
+    "brave-browser",
+    "microsoft-edge",
+    "vivaldi-stable",
 ];
 const IDLE: &str = "No focus session is running.";
+const BLIND: &str = "I cannot see which app is in front here, so I only keep the time.";
 const STATE: &str = "focus_state";
 
 /// The site part of a window title ("Video - YouTube" -> "youtube"): page titles change
-/// inside one tab, their last segment rarely does. On Windows the browser puts its own name after it.
-fn tab_of(title: &str, windows: bool) -> String {
+/// inside one tab, their last segment rarely does. On Windows and Linux the browser puts its own name after it.
+fn tab_of(title: &str, named: bool) -> String {
     // Edge also adds the number of tabs and the profile, and a zero-width space in its name
     static BROWSER: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(( and \d+ more pages?)?( - [^-]+)? - microsoft\x{200b}? edge| - (google chrome|brave|opera|vivaldi)| [—-] mozilla firefox)$",
+            r"(?i)(( and \d+ more pages?)?( - [^-]+)? - microsoft\x{200b}? edge| - (google chrome|chromium|brave|opera|vivaldi|falkon)| [—-] mozilla firefox)$",
         )
         .ok()
     });
     static SEP: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\s+[-|·—–:]\s+").ok());
     let mut title = title.trim();
-    if windows && let Some(name) = BROWSER.as_ref().and_then(|r| r.find(title)) {
+    if named && let Some(name) = BROWSER.as_ref().and_then(|r| r.find(title)) {
         title = &title[..name.start()];
     }
     let last = SEP.as_ref().and_then(|r| r.split(title).last());
@@ -93,8 +108,8 @@ fn is_self(app: &str) -> bool {
     a.contains("alfred") || a.starts_with("python")
 }
 
-/// Nothing in front, or a part of Windows that is no app: the lock screen, Start, search. By their exact process
-/// names, since the Mac has an app called IDLE.
+/// Nothing in front, or a part of Windows or Plasma that is no app: the lock screen, Start, search, the panel. By
+/// their exact names, since the Mac has an app called IDLE.
 fn no_app(app: &str) -> bool {
     matches!(
         app,
@@ -104,6 +119,13 @@ fn no_app(app: &str) -> bool {
             | "SearchApp"
             | "StartMenuExperienceHost"
             | "ShellExperienceHost"
+            | "Plasma"
+            | "plasmashell"
+            | "org.kde.plasmashell"
+            | "KRunner"
+            | "krunner"
+            | "org.kde.krunner"
+            | "kscreenlocker_greet"
     )
 }
 
@@ -405,13 +427,19 @@ impl FocusSessions {
         s.end_drift(now);
         let (planned, drifts) = (s.planned_s as i64, s.drifts);
         let on_target = (planned - s.drift_s as i64).max(0);
+        // no app was ever seen, so nothing is known about drifts
+        let unseen = self.linux() && s.app.is_empty();
         let day = self.core.clock.now().format("%Y-%m-%d").to_string();
         self.close();
         let ledger = self.core.paths.data_file("focus_ledger.json");
         let streak = self.core.store.change_file(&ledger, json!({}), 2, "", |d| {
             let int = |v: &Value, key: &str| v.n(key) as i64;
             // saturating: the file may be hand-edited or damaged
-            let streak = if drifts > 0 { 0 } else { int(d, "clean_streak").saturating_add(1) };
+            let streak = match int(d, "clean_streak") {
+                _ if drifts > 0 => 0,
+                before if unseen => before,
+                before => before.saturating_add(1),
+            };
             d["clean_streak"] = json!(streak);
             d["best_clean_streak"] = json!(int(d, "best_clean_streak").max(streak));
             for (key, add) in [
@@ -437,9 +465,12 @@ impl FocusSessions {
             0
         });
         let on = if s.label.is_empty() { String::new() } else { format!(" on {}", s.label) };
+        let length = left_text((planned as f64 / 60.0).round_ties_even() as i64);
+        if unseen {
+            return self.say(format!("The focus session{on} is over: {length}."), "focus_end", 600.0);
+        }
         let mut text = format!(
-            "The focus session{on} is over: {}, {} on target, {}.",
-            left_text((planned as f64 / 60.0).round_ties_even() as i64),
+            "The focus session{on} is over: {length}, {} on target, {}.",
             (on_target as f64 / 60.0).round_ties_even() as i64,
             plural(drifts, "drift"),
         );
@@ -469,6 +500,20 @@ impl FocusSessions {
     /// This system does not say when another app comes to the front.
     fn untold(&self) -> bool {
         self.inner.lock().front.as_ref().is_some_and(|g| g.undo.is_none())
+    }
+
+    fn linux(&self) -> bool {
+        self.platform.name() == "linux"
+    }
+
+    /// A Linux desktop that neither says which app is in front nor tells when that changes.
+    fn blind(&self, app: &str) -> bool {
+        self.linux() && app.is_empty() && self.untold()
+    }
+
+    /// The browser adds its own name to the window title.
+    fn named(&self) -> bool {
+        self.linux() || self.untold()
     }
 
     /// A tab that the user locked on is watched for what it is, not for what it says.
@@ -503,13 +548,13 @@ impl FocusSessions {
         } else if s.app.is_empty() {
             // deferred lock: the first real app is the target
             s.app = app.to_owned();
-            s.tab = if s.lock_tab { tab_of(title, self.untold()) } else { String::new() };
+            s.tab = if s.lock_tab { tab_of(title, self.named()) } else { String::new() };
             locked = true;
             true
         } else {
             site.is_none()
                 && app.to_lowercase() == s.app.to_lowercase()
-                && (s.tab.is_empty() || tab_of(title, self.untold()) == s.tab)
+                && (s.tab.is_empty() || tab_of(title, self.named()) == s.tab)
         };
         if on {
             s.end_drift(now);
@@ -551,8 +596,9 @@ impl FocusSessions {
         let mut s = self.open(&label, mins as f64 * 60.0, self.now());
         s.lock_tab = lock_tab;
         let (app, title) = self.platform.frontmost();
+        let blind = self.blind(&app);
         if !no_app(&app) && !is_self(&app) {
-            s.tab = if lock_tab { tab_of(&title, self.untold()) } else { String::new() };
+            s.tab = if lock_tab { tab_of(&title, self.named()) } else { String::new() };
             let now = self.now();
             self.look_later(&mut s, &app, now);
             s.app = app;
@@ -561,7 +607,9 @@ impl FocusSessions {
         self.save(Some(&s));
         self.arm();
         let on = if label.is_empty() { String::new() } else { format!(" on {label}") };
-        let target = if s.app.is_empty() {
+        let target = if blind {
+            BLIND.to_owned()
+        } else if s.app.is_empty() {
             "I will lock on the next app you switch to.".to_owned()
         } else {
             format!("Locked on {}.", s.app)
@@ -572,11 +620,14 @@ impl FocusSessions {
     pub(crate) fn lock_here(&self) -> String {
         self.command(|s, now| {
             let (app, title) = self.platform.frontmost();
+            if self.blind(&app) {
+                return BLIND.into();
+            }
             if no_app(&app) || is_self(&app) {
                 return "Switch to the window you want to stay in and ask again.".into();
             }
             s.end_drift(now);
-            (s.lock_tab, s.tab) = (true, tab_of(&title, self.untold()));
+            (s.lock_tab, s.tab) = (true, tab_of(&title, self.named()));
             s.app = app;
             self.put(s);
             format!("Locked on {}, this tab.", s.app)
@@ -675,7 +726,11 @@ impl FocusSessions {
         let Some(s) = self.session() else { return IDLE.into() };
         let on = if s.label.is_empty() { String::new() } else { format!(" on {}", s.label) };
         let paused = if s.paused_left.is_some() { ", paused" } else { "" };
-        format!("{} left{on}{paused}. {} so far.", left_text(minutes(s.left(now))), plural(s.drifts, "drift"))
+        let left = left_text(minutes(s.left(now)));
+        if self.linux() && s.app.is_empty() {
+            return format!("{left} left{on}{paused}."); // no app was seen, so no drift either
+        }
+        format!("{left} left{on}{paused}. {} so far.", plural(s.drifts, "drift"))
     }
 }
 

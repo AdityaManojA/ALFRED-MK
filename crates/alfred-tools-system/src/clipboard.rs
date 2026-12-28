@@ -2,7 +2,7 @@
 use alfred_core::store::JsonExt;
 use alfred_core::text::head;
 use alfred_core::tool::{boolean, integer, string};
-use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, bail, json};
+use alfred_core::{Args, Registry, Res, Tool, ToolCtx, Value, json};
 use md5::{Digest, Md5};
 use regex::Regex;
 
@@ -90,17 +90,14 @@ fn remember(text: &str, ctx: &ToolCtx) -> Res<bool> {
     Ok(true)
 }
 
-fn set_clipboard(ctx: &ToolCtx, text: &str) -> Res<()> {
-    if ctx.platform.clipboard_set(text).is_err() {
-        bail!("I could not reach the clipboard.")
-    }
-    Ok(())
-}
-
 /// History after taking in whatever is on the clipboard now (there is no listener).
 fn sync(ctx: &ToolCtx) -> Res<Vec<Value>> {
-    let current = ctx.platform.clipboard_get().unwrap_or_default();
     let items = history(ctx)?;
+    let current = match ctx.platform.clipboard_get() {
+        // "empty" would hide why, such as a missing program
+        Err(e) if items.is_empty() && ctx.platform.name() == "linux" => return Err(e),
+        read => read.unwrap_or_default(),
+    };
     let newest = items.first().is_some_and(|i| i.s("text") == current);
     if !current.trim().is_empty() && !newest && remember(&current, ctx)? {
         return history(ctx);
@@ -137,7 +134,7 @@ fn manager(args: &Args, ctx: &ToolCtx) -> Res<String> {
             if text.trim().is_empty() {
                 return Ok("What should I copy?".into());
             }
-            set_clipboard(ctx, &text)?;
+            ctx.platform.clipboard_set(&text)?;
             if remember(&text, ctx)? { "Copied.".into() } else { format!("Copied. {SECRET_NOTE}") }
         }
         "recent" | "get_recent" | "list" => {
@@ -185,7 +182,7 @@ fn manager(args: &Args, ctx: &ToolCtx) -> Res<String> {
             if paste {
                 ctx.may_act()?;
             }
-            set_clipboard(ctx, item.s("text"))?;
+            ctx.platform.clipboard_set(item.s("text"))?;
             if paste {
                 ctx.platform.paste_text(item.s("text"))?;
                 format!("Pasted item {n}.")
@@ -404,8 +401,8 @@ mod tests {
         assert!(stored(&bed).is_empty());
         assert_eq!(bed.core.store.undo(), "Undone: clear the clipboard history");
         assert_eq!(stored(&bed)[0].s("text"), "keep me");
-        *bed.platform.fail.lock() = Some(AlfredError::user("x"));
-        assert_eq!(manager(&bed, json!({"action": "paste"})), "I could not reach the clipboard.");
-        assert_eq!(manager(&bed, json!({"action": "copy", "text": "y"})), "I could not reach the clipboard.");
+        *bed.platform.fail.lock() = Some(AlfredError::user("I need wl-clipboard for that."));
+        assert_eq!(manager(&bed, json!({"action": "paste"})), "I need wl-clipboard for that.");
+        assert_eq!(manager(&bed, json!({"action": "copy", "text": "y"})), "I need wl-clipboard for that.");
     }
 }

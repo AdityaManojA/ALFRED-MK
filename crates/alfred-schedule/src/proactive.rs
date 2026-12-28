@@ -65,11 +65,17 @@ pub(crate) fn system_sampler() -> impl Fn() -> Reading + Send + Sync {
             temp: parts
                 .iter()
                 .flat_map(|p| p.iter())
+                .filter(|c| !cfg!(target_os = "linux") || of_the_processor(c.label()))
                 .filter_map(|c| c.temperature())
                 .map(f64::from)
                 .reduce(f64::max),
         }
     }
+}
+
+/// Linux lists the sensors of every chip, the disk and the graphics card too; the label starts with its name.
+fn of_the_processor(label: &str) -> bool {
+    ["coretemp", "k10temp", "zenpower"].iter().any(|chip| label.starts_with(chip))
 }
 
 #[derive(Default)]

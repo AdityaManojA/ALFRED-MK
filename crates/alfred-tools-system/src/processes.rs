@@ -25,6 +25,19 @@ const PROTECTED: &[&str] = &[
     "svchost",
     "dwm",
     "explorer",
+    // Plasma; Linux cuts a name after 15 characters
+    "kwin_wayland",
+    "kwin_wayland_wr",
+    "startplasma-way",
+    "plasmashell",
+    "ksmserver",
+    "sddm",
+    "sddm-helper",
+    "dbus-daemon",
+    "dbus-broker",
+    "xwayland",
+    "pipewire",
+    "wireplumber",
 ];
 const NO_RESTART: &str = "Restarting, pausing and resuming a process are not supported. I can end one.";
 

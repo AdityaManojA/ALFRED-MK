@@ -74,7 +74,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.43"
 pdf-extract = "0.12"
 scraper = "0.29"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland", "clipboard", "links"] }
 egui = { version = "0.38.1", default-features = false }
 raw-window-handle = "0.6"
 window-vibrancy = "0.9"

@@ -51,7 +51,7 @@ const USAGE: &str = "Usage: alfred [--check | --tools | --overlay-demo | --notch
              screen mode without a human: draw a line through these points of the desktop, take the
              picture of the place into FILE (JPEG), ask a question, close (2 s). No connection.
   --shortcut KEYS
-             how a shortcut such as rcmd+down is read, what clashes, and whether macOS takes it
+             how a shortcut such as rcmd+down is read, what clashes, and whether the system takes it
   --import-memory FILE
              add the facts of an older Alfred's memory/long_term.json that this one lacks, and print
              their names. Quit Alfred first. ALFRED_ROOT=FOLDER names the data folder to add them to.
@@ -258,14 +258,14 @@ fn run() -> i32 {
     with_boot(real(), |boot, _| {
         let (core, services, platform, rt) =
             (boot.core.clone(), boot.services.clone(), boot.platform.clone(), boot.rt.clone());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let only_one = {
             let _inside = rt.enter();
             // The second try (see the end of this function) waits until the first has let go of the name.
-            let tries = if std::env::var_os("ALFRED_RENDERER").is_some() { 60 } else { 1 };
+            let tries = if cfg!(windows) && std::env::var_os("ALFRED_RENDERER").is_some() { 60 } else { 1 };
             let claimed = (0..tries).find_map(|i| {
                 std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 0 } else { 50 }));
-                alfred_app::instance::claim(alfred_app::instance::pipe_name(), core.bus.clone())
+                alfred_app::instance::claim(alfred_app::instance::name(), core.bus.clone())
             });
             match claimed {
                 Some(task) => task,
@@ -285,11 +285,11 @@ fn run() -> i32 {
         let starter = app.clone();
         overlays.insert(0, Box::new(OnFirstPass(Some(move || starter.start()))));
         let media = alfred_media::surface(&core);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let (log, proc) = (core.paths.log_dir().join("alfred.log"), core.proc.clone());
         let shown = alfred_ui::run(UiDeps { core, platform, media, overlays });
         // The goodbye takes seconds, and without a window this one cannot answer a new start any more.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         only_one.abort();
         app.finish();
         match shown {
@@ -297,6 +297,11 @@ fn run() -> i32 {
             Err(e) => {
                 log::error!("{e}");
                 eprintln!("{e}");
+                #[cfg(target_os = "linux")]
+                alfred_app::lifecycle::show_failure(
+                    &*proc,
+                    &format!("{e}\n\nThe log has the details:\n{}", log.display()),
+                );
                 #[cfg(windows)]
                 {
                     // No OpenGL 2 on this PC: once more, drawing with Direct3D.

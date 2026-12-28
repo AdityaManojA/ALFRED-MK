@@ -30,14 +30,16 @@ pub fn app_for(platform: &str) -> Option<&'static str> {
     APPS.iter().find(|(_, names)| names.iter().any(has)).map(|(app, _)| *app)
 }
 
-/// True for the app's own name, or when the system cannot say which app is in front.
-fn is_app(front: &str, app: &str) -> bool {
-    front.is_empty() || front.to_lowercase().contains(&app.to_lowercase())
+/// True for the app's own name, or when the system cannot say which app is in front. Not on Linux: there it
+/// may never be able to say, and the keys would go to any window.
+fn is_app(front: &str, app: &str, linux: bool) -> bool {
+    (front.is_empty() && !linux) || front.to_lowercase().contains(&app.to_lowercase())
 }
 
 /// Waits for the app to come to the front.
 fn in_front(platform: &dyn Platform, clock: &dyn Clock, app: &'static str) -> bool {
-    let ours = move |name: &str| is_app(name, app);
+    let linux = platform.name() == "linux";
+    let ours = move |name: &str| is_app(name, app, linux);
     if ours(&platform.frontmost().0) {
         return true;
     }
@@ -75,7 +77,7 @@ pub fn type_and_send(
     for (beats, act) in steps {
         clock.wait(STEP_S * beats, &Cancel::default());
         // The user may have clicked elsewhere: never type into another app.
-        if !is_app(&platform.frontmost().0, app) {
+        if !is_app(&platform.frontmost().0, app, platform.name() == "linux") {
             return Ok(format!("{app} lost focus, so I stopped. The message was not sent."));
         }
         act()?;
@@ -95,6 +97,11 @@ fn send_message(args: &Args, ctx: &ToolCtx) -> Res<String> {
         bail!("I need a contact and a message.");
     }
     ctx.may_act()?;
+    if ctx.platform.name() == "linux" && ctx.platform.frontmost().0.is_empty() {
+        bail!(
+            "I cannot see which app is in front here, so I cannot type a message safely. Nothing was sent."
+        );
+    }
     let later = ctx.clone();
     Ok(ctx.confirm(
         "send_message",

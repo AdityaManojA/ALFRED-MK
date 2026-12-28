@@ -77,8 +77,15 @@ impl Tray {
             // macOS draws a template from its shape alone, white or black to suit the menu bar.
             .with_icon_as_template(true);
         // The macOS menu bar takes a shape, not a picture: always the transparent bat there.
+        // Plasma remembers "always shown" by the id, and shows the black bat as it is: unseen on a dark panel.
+        let linux = cfg!(target_os = "linux");
+        if linux {
+            icon = icon.with_id("alfred");
+        }
         let image = if cfg!(target_os = "macos") {
             image::open(core.paths.icon("Trasparent.png")).ok().map(|i| i.thumbnail(64, 64).to_rgba8())
+        } else if linux && core.config.str("app_icon").is_empty() {
+            image::open(core.paths.icon("baticon_Default.png")).ok().map(|i| i.thumbnail(64, 64).to_rgba8())
         } else {
             app_icon(core, 64)
         };

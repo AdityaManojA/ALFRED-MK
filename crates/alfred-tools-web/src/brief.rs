@@ -254,8 +254,19 @@ fn news(ctx: &ToolCtx) -> Res<String> {
     Ok(items.first().map(|i| format!("In the news: {}", i.title.trim_end_matches('.'))).unwrap_or_default())
 }
 
+/// The charge of the first BAT* in the folder; a desktop has none.
+fn linux_battery(folder: &std::path::Path) -> Option<u8> {
+    let mut supplies: Vec<_> = std::fs::read_dir(folder).ok()?.flatten().collect();
+    supplies.retain(|e| e.file_name().to_string_lossy().starts_with("BAT"));
+    let first = supplies.iter().map(|e| e.path()).min()?;
+    std::fs::read_to_string(first.join("capacity")).ok()?.trim().parse().ok()
+}
+
 /// "... 80%; discharging ..." from pmset; a desktop Mac has no such line.
 fn battery(ctx: &ToolCtx) -> Option<u8> {
+    if cfg!(target_os = "linux") {
+        return linux_battery(std::path::Path::new("/sys/class/power_supply"));
+    }
     if !cfg!(target_os = "macos") {
         return None;
     }

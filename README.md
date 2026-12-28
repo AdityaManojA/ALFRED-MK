@@ -40,7 +40,7 @@ window; it keeps the tools and the files of the Python versions.
   text only, and talking over him (off by default; best with headphones).
 - **Window.** A minimal grey frosted window with a chat log, panels for results, images, video
   and the music player, and a Yes/No banner for anything destructive. Closing the window hides
-  it to the menu bar icon (on Windows, the tray icon).
+  it to the menu bar icon (on Windows and Linux, the tray icon).
 - **Tools.** 87 tools, grouped as in the architecture document:
 
 | Group | Tools |
@@ -62,8 +62,9 @@ window; it keeps the tools and the files of the Python versions.
 | System and clipboard | `system_status`, `system_monitor`, `process_manager`, `update_app_icon`, `game_updater`, `clipboard_manager`, `clipboard_history`, `protocol_engine` |
 
 Ask in your own words; the names above are what the model calls. Some tools exist only where
-they work: window moving works on macOS and Windows, and on Linux with `wmctrl`; the browser page
-driver, the native-app driver, the camera and video inside the window are macOS only.
+they work: window moving works on macOS, Windows and KDE Plasma, and on other Linux desktops under
+X11 with `wmctrl`; the browser page driver, the native-app driver, the camera and video inside the
+window are macOS only.
 
 - **Marks on the screen** (macOS). While Alfred works in an app or a page he rings what he is about
   to use and says it in a caption. Ask "where is the export button" and he points at it. The marks
@@ -99,6 +100,7 @@ driver, the native-app driver, the camera and video inside the window are macOS 
   and runs the guide again; while something is left, a line at the bottom of the window says so. Quiet sound effects are in Settings, off by default.
 - **Safety.** Destructive actions (restart, shutdown, killing a process, sending a message,
   deleting outside the Trash or Recycle Bin) wait for a click on Yes or No. The model cannot answer for you.
+  On Linux `send_message` and scheduled macros are refused while Alfred cannot see which app is in front.
 
 ## Quick start
 
@@ -197,7 +199,7 @@ Alfred works without these; the tools that need one say so when it is missing.
 ## Platforms
 
 macOS is the platform Alfred is built and used on. CI runs the tests, the installer and the app on
-Windows, and checks that the code compiles on Linux; neither has had real use yet, so expect rough edges there.
+Windows and on Ubuntu 26.10 (the base of Kubuntu 26.10); neither has had much real use yet, so expect rough edges there.
 
 ## Documentation
 

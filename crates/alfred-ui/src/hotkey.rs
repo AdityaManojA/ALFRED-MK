@@ -95,6 +95,11 @@ impl Registrar for System {
 }
 /// Main thread, with the event loop running. None is logged.
 pub(crate) fn system(core: &Core, shared: &Arc<Shared>) -> Option<Box<dyn Registrar>> {
+    // Without an X server the crate would say yes to everything and never hear a key.
+    #[cfg(target_os = "linux")]
+    if !crate::x11::reachable() {
+        return None;
+    }
     let manager = GlobalHotKeyManager::new().map_err(|e| log::warn!("no global hotkeys: {e}")).ok()?;
     let own = shared.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
@@ -251,7 +256,7 @@ impl Hotkeys {
     pub(crate) fn retry(&mut self, config: &Config) {
         if !self.registrar.as_ref().is_none_or(|r| r.refresh()) {
             self.apply(config, false);
-        } else if self.missing {
+        } else if self.missing && self.registrar.is_some() {
             self.add(config, false);
         }
     }
@@ -591,8 +596,12 @@ mod tests {
             assert!(h.current.is_empty());
         }
         let bed = TestBed::new();
-        hotkeys(&bed, "", false, true);
+        let (mut h, _) = hotkeys(&bed, "", false, true);
         assert!(bed.seen(EventKind::Toast).is_empty());
+        bed.core.config.set("global_hotkey", json!("f9")).unwrap();
+        h.start(None, &bed.core.config);
+        h.retry(&bed.core.config); // nothing to try again with: told once
+        assert_eq!(bed.seen(EventKind::Toast).len(), 1);
     }
 
     #[test]

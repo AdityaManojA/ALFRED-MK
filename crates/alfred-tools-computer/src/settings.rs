@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use alfred_core::bus::{Event, State};
 use alfred_core::platform::Platform;
+use alfred_core::proc::Cmd;
 use alfred_core::tool::string;
 use alfred_core::{AlfredError, Args, Registry, Res, Tool, ToolCtx, bail};
 
-use crate::actions::{Act, MIC, STEP, TABLE, detect, suggest};
-use crate::{no_question_open, windows};
+use crate::actions::{Act, MIC, PLASMA, STEP, TABLE, detect, suggest};
+use crate::{control, no_question_open, windows};
 
 const DESCRIPTION: &str = "One computer control command. 'Mute', 'mute me' = mute_mic; 'mute the sound' = \
     mute. restart, shutdown and toggle_wifi only put a confirmation on screen. Volume, brightness and dark \
@@ -25,8 +26,13 @@ const ACTION: &str = "volume_up | volume_down | volume_set | mute | unmute | mut
 pub(crate) fn register(reg: &mut Registry) {
     reg.add(
         Tool::new("computer_settings", DESCRIPTION, |args: &Args, ctx: &ToolCtx| {
-            // the fake platform behaves like a Mac
-            run(args, ctx, matches!(ctx.platform.name(), "mac" | "fake"))
+            let plasma = || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+            let keys = match ctx.platform.name() {
+                "mac" | "fake" => Keys::Mac, // the fake platform behaves like a Mac
+                "linux" if plasma() => Keys::Plasma,
+                _ => Keys::Other,
+            };
+            run(args, ctx, keys)
         })
         .param("action", string(ACTION))
         .param("description", string("Only when no action name above fits."))
@@ -35,13 +41,43 @@ pub(crate) fn register(reg: &mut Registry) {
     );
 }
 
-fn table_act(action: &str, mac: bool) -> Option<Act> {
-    TABLE.iter().find(|r| r.0 == action).and_then(|r| if mac { r.1 } else { r.2 })
+/// Which column of the action table holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Keys {
+    Mac,
+    Plasma,
+    Other,
+}
+
+fn table_act(action: &str, keys: Keys) -> Option<Act> {
+    if keys == Keys::Plasma
+        && let Some((_, act)) = PLASMA.iter().find(|r| r.0 == action)
+    {
+        return Some(*act);
+    }
+    TABLE.iter().find(|r| r.0 == action).and_then(|r| if keys == Keys::Mac { r.1 } else { r.2 })
+}
+
+fn kwin(ctx: &ToolCtx, shortcut: &str) -> Res<()> {
+    let argv = [
+        "dbus-send",
+        "--session",
+        "--print-reply",
+        "--dest=org.kde.kglobalaccel",
+        "/component/kwin",
+        "org.kde.kglobalaccel.Component.invokeShortcut",
+        &format!("string:{shortcut}"),
+    ];
+    if !ctx.core.proc.run(&Cmd::new(argv).timeout(5.0)).ok() {
+        bail!("The desktop did not take that command.");
+    }
+    Ok(())
 }
 
 /// Makes the platform call of one table entry. Some(new state) for a toggle.
-fn call(p: &dyn Platform, action: &str, mac: bool) -> Res<Option<bool>> {
-    let Some(act) = table_act(action, mac) else {
+fn call(ctx: &ToolCtx, action: &str, keys: Keys) -> Res<Option<bool>> {
+    let p = ctx.platform.as_ref();
+    let Some(act) = table_act(action, keys) else {
         return Err(AlfredError::unsupported());
     };
     match act {
@@ -51,6 +87,7 @@ fn call(p: &dyn Platform, action: &str, mac: bool) -> Res<Option<bool>> {
         Act::Mute(m) => p.set_output_muted(m),
         Act::Bright(d) => p.brightness(d),
         Act::Power(a) => p.power(a),
+        Act::Kwin(shortcut) => kwin(ctx, shortcut),
         Act::Toggle(t) => return p.toggle(t).map(Some),
     }
     .map(|()| None)
@@ -137,7 +174,7 @@ fn gated(action: &str) -> Option<(&'static str, &'static str, &'static str, &'st
     }
 }
 
-pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
+pub(crate) fn run(args: &Args, ctx: &ToolCtx, keys: Keys) -> Res<String> {
     let (asked_action, asked_text) = (args.str("action"), args.str("description"));
     let asked = if asked_action.is_empty() { &asked_text } else { &asked_action };
     let mut found = detect(&asked_action);
@@ -161,9 +198,9 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
 
     if let Some((title, detail, on_windows, done)) = gated(action) {
         let extra = if p.name() == "windows" { on_windows } else { "" };
-        let platform = ctx.platform.clone();
+        let later = ctx.clone();
         return Ok(ctx.confirm(action, title, &format!("{detail}{extra}"), move || {
-            let state = call(platform.as_ref(), action, mac)?;
+            let state = call(&later, action, keys)?;
             Ok(match state {
                 Some(on) if done.is_empty() => format!("WiFi is now {}.", on_off(on)),
                 _ => done.into(),
@@ -231,6 +268,7 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
             p.open_path(&ctx.core.paths.user_home().to_string_lossy())?;
             return Ok("Opened the home folder.".into());
         }
+        "screenshot" if keys == Keys::Plasma => return control::screenshot(ctx, ""),
         _ => {}
     }
     let place = match action {
@@ -239,14 +277,16 @@ pub(crate) fn run(args: &Args, ctx: &ToolCtx, mac: bool) -> Res<String> {
         "minimize" | "maximize" => action,
         _ => "",
     };
-    if !place.is_empty() && p.can_move_windows() {
+    // KWin snaps beside the panel itself, but its maximize shortcut would restore a maximized window
+    let own = keys == Keys::Plasma && action.starts_with("snap_");
+    if !place.is_empty() && !own && p.can_move_windows() {
         return windows::place(ctx, place, "", 0, 0);
     }
 
-    if matches!(table_act(action, mac), Some(Act::Hot(_) | Act::Press(_))) {
+    if matches!(table_act(action, keys), Some(Act::Hot(_) | Act::Press(_) | Act::Kwin(_))) {
         no_question_open(ctx)?;
     }
-    let state = call(p, action, mac)?;
+    let state = call(ctx, action, keys)?;
     match action {
         "mute" | "unmute" => {
             let back = action == "unmute";
@@ -300,8 +340,12 @@ mod tests {
             if gated(action).is_some() || MIC.iter().any(|m| m.0 == action) {
                 continue;
             }
-            for mac in [true, false] {
+            for keys in [Keys::Mac, Keys::Other, Keys::Plasma] {
+                if keys == Keys::Plasma && action == "screenshot" {
+                    continue; // Vision takes it
+                }
                 let bed = bed();
+                bed.proc.on(&["dbus-send"], "");
                 bed.platform.windows.lock().push(WindowInfo {
                     id: "7:0".into(),
                     app: "Finder".into(),
@@ -314,23 +358,52 @@ mod tests {
                     "type_text" => "hello",
                     _ => "",
                 };
-                let out = run(&Args::from_value(json!({"action": action, "value": value})), &bed.ctx(), mac);
-                assert!(out.is_ok(), "{action} {mac}: {out:?}");
-                assert!(!bed.platform.called().is_empty(), "{action} {mac}");
+                let out = run(&Args::from_value(json!({"action": action, "value": value})), &bed.ctx(), keys);
+                assert!(out.is_ok(), "{action} {keys:?}: {out:?}");
+                let did = bed.platform.called().len() + bed.proc.argvs().len();
+                assert!(did > 0, "{action} {keys:?}");
             }
         }
     }
 
     #[test]
     fn columns_differ() {
-        for (mac, want) in [(true, "hotkey mod+["), (false, "hotkey alt+left")] {
+        for (keys, want) in [(Keys::Mac, "hotkey mod+["), (Keys::Other, "hotkey alt+left")] {
             let bed = bed();
-            run(&Args::from_value(json!({"action": "go_back"})), &bed.ctx(), mac).unwrap();
+            run(&Args::from_value(json!({"action": "go_back"})), &bed.ctx(), keys).unwrap();
             assert_eq!(bed.platform.called(), [want]);
         }
         let bed = bed();
         say(&bed, json!({"action": "reopen_closed_tab"}));
         assert_eq!(bed.platform.called(), ["hotkey mod+shift+t"]);
+    }
+
+    #[test]
+    fn plasma_moves_windows_by_name_without_a_key() {
+        let bed = bed();
+        let ask = |action: &str| run(&Args::from_value(json!({"action": action})), &bed.ctx(), Keys::Plasma);
+        bed.proc.on(&["dbus-send"], "");
+        assert_eq!(ask("snap_right").unwrap(), "Done: snap right.");
+        let argv = bed.proc.argvs().pop().unwrap();
+        assert_eq!(argv.last().unwrap(), "string:Window Quick Tile Right");
+        ask("open_settings").unwrap();
+        ask("redo").unwrap();
+        assert_eq!(bed.platform.called(), ["open_app systemsettings", "hotkey ctrl+shift+z"]);
+        bed.proc.on_result(&["dbus-send"], 1, "", "ServiceUnknown");
+        assert!(ask("snap_left").is_err());
+        bed.core.config.set("look_only", true.into()).unwrap();
+        assert!(ask("close_window").is_err());
+        assert_eq!(bed.proc.argvs().len(), 2);
+    }
+
+    #[test]
+    fn plasma_maximizes_without_the_shortcut_that_toggles() {
+        let bed = bed();
+        let (app, title) = bed.platform.front.lock().clone();
+        bed.platform.windows.lock().push(WindowInfo { id: "7:0".into(), app, title, x: 0, y: 0, w: 9, h: 9 });
+        run(&Args::from_value(json!({"action": "maximize"})), &bed.ctx(), Keys::Plasma).unwrap();
+        assert_eq!(bed.platform.called(), ["window_state 7:0 Maximize"]);
+        assert!(bed.proc.argvs().is_empty());
     }
 
     #[test]
@@ -476,7 +549,7 @@ mod tests {
         let out = say(&bed, json!({"action": "volume_set", "value": "20"}));
         assert_eq!(out, "That is not supported on this system.");
         assert_eq!(bed.core.store.undo(), "Nothing to undo.");
-        let out = run(&Args::from_value(json!({"action": "snap_left"})), &bed.ctx(), true);
+        let out = run(&Args::from_value(json!({"action": "snap_left"})), &bed.ctx(), Keys::Mac);
         assert!(out.is_err());
     }
 }

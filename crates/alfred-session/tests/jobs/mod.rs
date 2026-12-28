@@ -137,6 +137,7 @@ async fn a_picture_that_comes_late_brings_its_image() {
 async fn a_job_that_cannot_be_stopped_is_told_and_not_started_twice() {
     let r = setup().start().await;
     acknowledged(&r, "1", "A").await;
+    r.running(1).await;
     r.core.bus.publish(Event::Interrupt);
     wait(&r, 2.0).await;
     let toasts = r.seen(EventKind::Toast);

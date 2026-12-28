@@ -21,6 +21,7 @@ fn long(setup: Setup, stopped: &Arc<AtomicBool>) -> Setup {
 async fn call_long(r: &Rig) {
     r.link.push([Ok(calls(&[("1", "long")]))]);
     r.yields().await;
+    r.running(1).await;
 }
 /// Time passes while a tool still runs.
 async fn wait(r: &Rig, secs: f64) {

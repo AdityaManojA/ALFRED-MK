@@ -66,5 +66,7 @@ if [[ "$NAME" == windows-* ]]; then
   done
   (cd dist && powershell.exe -NoProfile -Command "Compress-Archive -Force -Path alfred -DestinationPath alfred-$NAME.zip")
 else
+  # install.sh puts it into the application menu, with config/alfred.png as its icon.
+  cp packaging/linux/alfred.desktop "$STAGE/"
   tar -czf "dist/alfred-$NAME.tar.gz" -C dist alfred
 fi

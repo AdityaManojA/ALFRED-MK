@@ -283,7 +283,10 @@ impl Platform for Windows {
         if r.ok() { Ok(()) } else { Err(AlfredError::user("I could not reach the clipboard.")) }
     }
     fn paste_text(&self, text: &str) -> Res<()> {
-        crate::paste(self, &self.core, text)
+        let me = self.clone();
+        let restore =
+            self.clipboard_get().ok().map(|old| Box::new(move || me.clipboard_set(&old)) as crate::Restore);
+        crate::paste(self, &self.core, text, restore)
     }
     fn hotkey(&self, keys: &[&str]) -> Res<()> {
         self.keys(keys)

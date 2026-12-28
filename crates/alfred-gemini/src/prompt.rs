@@ -48,18 +48,27 @@ fn render(mut text: String, values: &[(&str, &str)]) -> String {
     text.trim().to_owned() + "\n"
 }
 
+/// "Ubuntu 26.10, desktop KDE" from /etc/os-release and XDG_CURRENT_DESKTOP.
+fn linux(release: &str, desktop: &str) -> String {
+    let name = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux");
+    let name = name.trim().trim_matches(['"', '\'']);
+    if desktop.is_empty() { name.to_owned() } else { format!("{name}, desktop {desktop}") }
+}
+
 /// "macOS 26.1", or the bare name when the version cannot be read.
 fn platform() -> String {
     let (name, file) = match std::env::consts::OS {
         "macos" => ("macOS", "/System/Library/CoreServices/SystemVersion.plist"),
-        "linux" => ("Linux", "/proc/sys/kernel/osrelease"),
+        "linux" => {
+            let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+            return linux(&release, &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+        }
         "windows" => return "Windows".into(),
         other => return other.into(),
     };
     let raw = std::fs::read_to_string(file).unwrap_or_default();
     let version = match raw.split_once("<key>ProductVersion</key>") {
         Some((_, rest)) => rest.split(['<', '>']).nth(2).unwrap_or_default(),
-        None if name == "Linux" => &raw,
         None => "",
     };
     format!("{name} {}", version.trim()).trim_end().to_owned()
@@ -145,6 +154,13 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert!(Regex::new(r"this machine \(macOS \d+[\d.]*\)").unwrap().is_match(&text));
         }
+    }
+
+    #[test]
+    fn linux_names_its_release_and_desktop() {
+        let release = "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 26.10\"\nID=ubuntu\n";
+        assert_eq!(linux(release, "KDE"), "Ubuntu 26.10, desktop KDE");
+        assert_eq!((linux(release, ""), linux("", "")), ("Ubuntu 26.10".into(), "Linux".into()));
     }
 
     #[test]

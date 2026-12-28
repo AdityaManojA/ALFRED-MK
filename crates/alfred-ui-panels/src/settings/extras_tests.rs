@@ -61,6 +61,30 @@ fn connections_are_asked_for_on_their_page_only() {
 }
 
 #[test]
+fn a_gmail_password_is_saved_and_never_shown() {
+    let mut s = sheet(|_| {});
+    publish(&mut s, Event::OpenSettingsPage { page: "Connections".into() });
+    let config = s.bed.core.config.clone();
+    let password = |s: &mut Stage, typed: &str| {
+        s.press_focus("App password");
+        s.frame(vec![Input::Paste(typed.into())]);
+        s.press("Save password");
+        s.settle();
+        config.str("gmail_app_password")
+    };
+    assert_eq!(password(&mut s, "hunter2"), "");
+    assert!(s.sees("An app password has 16 letters. It is not your usual Google password."));
+    s.press_focus("App password");
+    s.erase();
+    assert_eq!(password(&mut s, "abcd efgh ijkl mnop"), "abcdefghijklmnop");
+    assert!(s.sees("A password is saved") && s.value("App password").is_empty());
+    s.press_focus("App password");
+    s.undo();
+    assert!(s.value("App password").is_empty(), "undo does not bring it back");
+    assert!(!s.ever_saw("abcd") && s.grey);
+}
+
+#[test]
 fn a_turned_page_comes_to_rest() {
     let mut s = sheet(|_| {});
     open(&mut s);

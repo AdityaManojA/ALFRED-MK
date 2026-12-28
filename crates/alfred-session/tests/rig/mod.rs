@@ -63,9 +63,10 @@ impl Workers for Threads {
 
 /// Holds tools back until the test opens it.
 #[derive(Default)]
-pub struct Hold(Mutex<bool>, Condvar);
+pub struct Hold(Mutex<bool>, Condvar, AtomicUsize);
 impl Hold {
     pub fn wait(&self) {
+        self.2.fetch_add(1, Ordering::SeqCst);
         let mut open = self.0.lock();
         while !*open {
             self.1.wait(&mut open);
@@ -393,6 +394,13 @@ impl Rig {
     pub async fn yields(&self) {
         for _ in 0..60 {
             tokio::task::yield_now().await;
+        }
+    }
+    /// Until n tools have reached the hold: one that is stopped before its thread starts never runs.
+    pub async fn running(&self, n: usize) {
+        while self.hold.2.load(Ordering::SeqCst) < n {
+            std::thread::sleep(Duration::from_millis(1));
+            self.yields().await;
         }
     }
     /// Until nothing moves any more: tool threads, the setup being built, scripted events.

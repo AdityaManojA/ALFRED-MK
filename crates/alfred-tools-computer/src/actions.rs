@@ -18,8 +18,10 @@ pub(crate) enum Act {
     Bright(i32),
     Power(Power),
     Toggle(Toggle),
+    /// One of KWin's own shortcuts by name, for the window in front; needs no key press.
+    Kwin(&'static str),
 }
-use Act::{Bright, Hot, Mute, Open, Press};
+use Act::{Bright, Hot, Kwin, Mute, Open, Press};
 
 /// (action, macOS call, call elsewhere). None means that system has no such shortcut.
 pub(crate) type Row = (&'static str, Option<Act>, Option<Act>);
@@ -88,6 +90,24 @@ pub(crate) const TABLE: &[Row] = &[
     pair("screenshot", Hot(&["mod", "shift", "3"]), Hot(&["win", "printscreen"])),
     pair("open_settings", Open("System Settings"), Hot(&["win", "i"])),
     pair("open_run", Hot(&["mod", "space"]), Hot(&["win", "r"])),
+];
+
+/// What differs on Plasma, where the Windows keys do something else.
+pub(crate) const PLASMA: &[(&str, Act)] = &[
+    ("close_app", Kwin("Window Close")),
+    ("close_window", Kwin("Window Close")),
+    ("full_screen", Kwin("Window Fullscreen")),
+    ("fullscreen", Kwin("Window Fullscreen")),
+    ("minimize", Kwin("Window Minimize")),
+    ("maximize", Kwin("Window Maximize")),
+    ("snap_left", Kwin("Window Quick Tile Left")),
+    ("snap_right", Kwin("Window Quick Tile Right")),
+    ("switch_window", Kwin("Walk Through Windows")),
+    ("show_desktop", Kwin("Show Desktop")),
+    ("task_manager", Open("plasma-systemmonitor")),
+    ("redo", Hot(&["ctrl", "shift", "z"])),
+    ("open_settings", Open("systemsettings")),
+    ("open_run", Open("krunner")),
 ];
 
 /// Mic actions: Some(muted), or None to toggle.

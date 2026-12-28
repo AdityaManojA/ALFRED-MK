@@ -445,6 +445,24 @@ fn the_window_shortcut_hides_it_only_in_front_of_the_user() {
 }
 
 #[test]
+fn a_wayland_window_is_minimised_and_known_to_be_back_once_it_has_the_keyboard() {
+    let mut rig = Rig::new();
+    rig.app.wayland = true;
+    rig.close = true;
+    rig.pass(vec![]);
+    let sent = rig.commands();
+    assert!(sent.contains(&ViewportCommand::Minimized(true)), "{sent:?}");
+    assert!(!sent.contains(&ViewportCommand::Visible(false)) && rig.app.hidden);
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, SIZE));
+    rig.run(RawInput { screen_rect, focused: false, ..Default::default() });
+    rig.bed.core.bus.publish(Event::ShowWindow);
+    rig.run(RawInput { screen_rect, focused: false, ..Default::default() });
+    assert!(rig.app.hidden, "only the task bar brings it back");
+    rig.pass(vec![]);
+    assert!(!rig.app.hidden);
+}
+
+#[test]
 fn odd_sizes_and_times_do_not_panic() {
     let mut rig = Rig::new();
     rig.player.borrow_mut().loaded = true;

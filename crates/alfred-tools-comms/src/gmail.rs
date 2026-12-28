@@ -14,9 +14,10 @@ use crate::{imap, smtp};
 const USER_KEYS: [&str; 4] = ["gmail_user", "gmail_email", "email", "user_email"];
 const PASSWORD_KEYS: [&str; 5] =
     ["gmail_app_password", "gmail_passkey", "gmail_password", "app_password", "passkey"];
-pub const NOT_SET_UP: &str = "Gmail is not set up. Add the address and an app password in Settings.";
-const BY_VOICE: &str = "I do not take passwords by voice. Open Settings, Gmail, and enter the \
-                        address and a Google app password there.";
+pub const NOT_SET_UP: &str =
+    "Gmail is not set up. Add the address and an app password in Settings, Connections.";
+const BY_VOICE: &str = "I do not take passwords by voice. Open Settings, Connections, and enter \
+                        the address and a Google app password there.";
 
 /// Deliberately carries no text: a server reply may quote the login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +71,7 @@ fn explain(fail: Fail, to: &str) -> alfred_core::AlfredError {
     }
     match fail {
         Fail::Auth => {
-            user!("Gmail refused the sign-in. Check the address and app password in Settings.")
+            user!("Gmail refused the sign-in. Check the address and app password in Settings, Connections.")
         }
         Fail::Offline => user!("I could not reach Gmail. Check the internet connection."),
         Fail::Request => user!("Gmail did not accept that request."),

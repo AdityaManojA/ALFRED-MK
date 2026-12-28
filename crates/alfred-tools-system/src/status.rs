@@ -35,6 +35,8 @@ pub struct Reading {
     pub parent: u32,
     pub processes: Vec<Process>,
     pub temperature: Option<f64>,
+    /// (percent, plugged in), where it is read without a program: on Linux.
+    pub battery: Option<(u8, bool)>,
     /// Bytes received and sent since the computer started.
     pub network: Option<(u64, u64)>,
 }
@@ -101,7 +103,26 @@ pub fn sample(ctx: &ToolCtx) -> Res<Reading> {
         parent,
         processes,
         temperature,
+        battery: if cfg!(target_os = "linux") {
+            linux_battery(Path::new("/sys/class/power_supply"))
+        } else {
+            None
+        },
         network,
+    })
+}
+
+/// (percent, plugged in) of the computer's own battery; a mouse or headset has the scope "Device".
+fn linux_battery(folder: &Path) -> Option<(u8, bool)> {
+    let mut supplies: Vec<_> = std::fs::read_dir(folder).ok()?.flatten().map(|e| e.path()).collect();
+    supplies.sort();
+    supplies.iter().find_map(|supply| {
+        let read = |name: &str| std::fs::read_to_string(supply.join(name)).unwrap_or_default();
+        if read("type").trim() != "Battery" || read("scope").trim() == "Device" {
+            return None;
+        }
+        let percent: u8 = read("capacity").trim().parse().ok()?;
+        Some((percent.min(100), read("status").trim() != "Discharging"))
     })
 }
 
@@ -162,7 +183,7 @@ fn health(ctx: &ToolCtx, probe: &Probe) -> Res<String> {
             gb(r.disk_free)
         ),
     ];
-    if let Some((level, plugged)) = battery(ctx) {
+    if let Some((level, plugged)) = r.battery.or_else(|| battery(ctx)) {
         let power = if plugged { "plugged in" } else { "on battery" };
         parts.push(format!("Battery: {level} percent, {power}."));
     }
@@ -318,6 +339,7 @@ pub mod tests {
                 proc(55, "launchd", 0.0, 10.0),
             ],
             temperature: Some(51.4),
+            battery: cfg!(target_os = "linux").then_some((81, false)),
             network: Some((2_000_000_000, 500_000_000)),
         }
     }
@@ -345,6 +367,8 @@ pub mod tests {
         let status = bed.call("system_status", json!({}));
         assert!(status.starts_with(&out), "{status}");
         assert!(status.contains("Alfred version") && status.contains("Services not running:"));
+        let without = Reading { battery: None, ..reading() };
+        let bed = TestBed::with(|r| crate::register_with(r, Arc::new(move |_| Ok(without.clone()))));
         bed.proc.on(&["pmset"], "Now drawing from 'AC Power'\n");
         bed.proc.on(&["powershell"], "");
         assert!(!bed.call("system_monitor", json!({"action": "status"})).contains("Battery:"));
@@ -353,6 +377,27 @@ pub mod tests {
         assert_eq!(parse_windows_battery("80 1\r\n"), Some((80, false)));
         assert_eq!(parse_windows_battery("100 2"), Some((100, true)));
         assert_eq!(parse_windows_battery(""), None);
+    }
+
+    #[test]
+    fn the_linux_battery_is_the_computers_own() {
+        let bed = TestBed::new();
+        let folder = bed.dir.join("power_supply");
+        let put = |supply: &str, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(folder.join(supply)).unwrap();
+            for (name, text) in files {
+                std::fs::write(folder.join(supply).join(name), format!("{text}\n")).unwrap();
+            }
+        };
+        assert_eq!(linux_battery(&folder), None);
+        put("AC", &[("type", "Mains"), ("online", "1")]);
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("capacity", "5"), ("status", "Discharging")];
+        put("A_mouse", &mouse);
+        assert_eq!(linux_battery(&folder), None);
+        put("BAT0", &[("type", "Battery"), ("capacity", "81"), ("status", "Discharging")]);
+        assert_eq!(linux_battery(&folder), Some((81, false)));
+        put("BAT0", &[("status", "Not charging")]);
+        assert_eq!(linux_battery(&folder), Some((81, true)));
     }
 
     #[test]

@@ -118,6 +118,8 @@ jobs:
           cp scripts/install.sh /tmp/install.sh
           (cd /tmp && ALFRED_RELEASE_URL="file://$GITHUB_WORKSPACE/dist" bash install.sh)
           "$HOME/.local/bin/alfred" --tools | grep -q web_search
+          grep -qx "Exec=\"$HOME/.local/share/alfred/alfred\"" "$HOME/.local/share/applications/alfred.desktop"
+          test -f "$HOME/.local/share/icons/hicolor/512x512/apps/alfred.png"
       - name: Self-check (rows that need a key or a microphone may fail here)
         if: always()
         run: '"$HOME/.local/bin/alfred" --check || true'
@@ -129,6 +131,8 @@ jobs:
           sleep 5
           WAYLAND_DISPLAY=wl-ci XDG_SESSION_TYPE=wayland dbus-run-session -- "$HOME/.local/bin/alfred" >/tmp/wayland.log 2>&1 &
           sleep 40
+          WAYLAND_DISPLAY=wl-ci timeout 30 "$HOME/.local/bin/alfred" || { echo "A second start did not end by itself."; failed=1; }
+          [ "$(pgrep -xc alfred)" = 1 ] || { echo "Not exactly one Alfred after a second start."; failed=1; }
           if pgrep -x alfred >/dev/null; then echo "Still running after 40 s."; pkill -x alfred; else echo "Stopped by itself."; failed=1; fi
           cat /tmp/wayland.log; tail -n 20 /tmp/weston.log
           find "$HOME/.alfred" -name '*.log' -exec tail -n 60 {} + || true

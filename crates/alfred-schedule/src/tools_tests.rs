@@ -66,6 +66,23 @@ fn a_macro_is_stored_not_run() {
 }
 
 #[test]
+fn a_macro_is_refused_where_no_app_can_be_seen() {
+    struct Blind;
+    impl alfred_core::platform::Platform for Blind {
+        fn name(&self) -> &'static str {
+            "linux"
+        }
+    }
+    let bed = bed();
+    let mut ctx = bed.ctx();
+    ctx.platform = Arc::new(Blind);
+    let args = json!({"schedule": "in 5 minutes", "target_app": "Kate", "paste_text": "x"});
+    let said = bed.registry.call("schedule_task", args, &ctx, 4_000).text;
+    assert!(said.starts_with("I cannot type into other apps"), "{said}");
+    assert!(tasks(&bed).is_empty());
+}
+
+#[test]
 fn reminder_sets_an_exact_time() {
     let bed = bed();
     let said = |date: &str, time: &str, message: &str| {

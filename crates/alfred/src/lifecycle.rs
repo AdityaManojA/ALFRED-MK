@@ -6,6 +6,7 @@ use std::time::Duration;
 use alfred_core::bus::{Level, Outcome};
 use alfred_core::confirm::Confirm;
 use alfred_core::platform::Platform;
+use alfred_core::proc::{Cmd, Proc};
 use alfred_core::tool::Cancel;
 use alfred_core::{Boot, Core, Event, EventKind, Lifecycle, Services};
 use alfred_session::Session;
@@ -94,6 +95,13 @@ impl App {
         }
         if self.session.is_none() {
             self.core.bus.toast("Alfred could not start. The log has the details.", Level::Error);
+        }
+        // An entry from an earlier version fixes the data folder. One that the user removed stays away.
+        if self.platform.name() == "linux"
+            && self.core.config.flag("start_at_login")
+            && self.platform.autostart_enabled()
+        {
+            self.apply_autostart();
         }
         self.rt.spawn(self.clone().supervise());
     }
@@ -221,6 +229,17 @@ pub async fn watch_signals(core: Arc<Core>) {
     }
 }
 
+/// Linux: started from the menu or at login there is no terminal, so a window of the desktop says why
+/// nothing appears. Does not wait: Alfred ends, the message stays.
+pub fn show_failure(proc: &dyn Proc, text: &str) {
+    let argv = if proc.which("kdialog").is_some() {
+        ["kdialog", "--title", "Alfred", "--error", text]
+    } else {
+        ["notify-send", "--app-name=Alfred", "--urgency=critical", "Alfred could not start", text]
+    };
+    proc.spawn(&Cmd::new(argv));
+}
+
 /// An overlay that draws nothing: its first pass is the sign that the window is up.
 pub struct OnFirstPass<F: FnOnce()>(pub Option<F>);
 impl<F: FnOnce()> Overlay for OnFirstPass<F> {
@@ -233,4 +252,21 @@ impl<F: FnOnce()> Overlay for OnFirstPass<F> {
         false
     }
     fn show(&mut self, _ui: &mut egui::Ui, _area: egui::Rect) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alfred_core::testkit::FakeProc;
+
+    #[test]
+    fn a_failed_start_is_said_without_kdialog_too() {
+        let proc = FakeProc::default();
+        show_failure(&proc, "No OpenGL.");
+        proc.missing.lock().push("kdialog".into());
+        show_failure(&proc, "No OpenGL.");
+        let said = proc.spawned.lock().iter().map(|c| c.argv.clone()).collect::<Vec<_>>();
+        assert_eq!(said[0], ["kdialog", "--title", "Alfred", "--error", "No OpenGL."]);
+        assert_eq!((said[1][0].as_str(), said[1][4].as_str()), ("notify-send", "No OpenGL."));
+    }
 }

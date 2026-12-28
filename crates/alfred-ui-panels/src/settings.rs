@@ -71,20 +71,39 @@ const MODELS: [(&str, &str, &[&str]); 6] = [
     ("Web search", "model_search", ONE_SHOT_MODELS),
     ("Plan of a divided task", "model_plan", ONE_SHOT_MODELS),
 ];
-const TEXTS: [&str; 4] = ["assistant_name", "user_name", "distracting_sites", "game_apps"];
+const TEXTS: [&str; 6] =
+    ["assistant_name", "user_name", "distracting_sites", "game_apps", "gmail_user", "spotify_client_id"];
 
 /// It shows only while the marks on the screen are on.
 const ORB: [(&str, &str); 4] = [("Off", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")];
 
 /// Shown while the mouse rests on the control of a setting.
-const HELP: [(&str, &str); 38] = [
+const HELP: [(&str, &str); 40] = [
     ("assistant_name", "What he calls himself. The wake word stays Alfred."),
     ("user_name", "What Alfred calls you."),
     ("voice_name", "How Alfred sounds. A new voice starts a fresh conversation."),
     ("thinking_enabled", "Better with hard questions, but each answer takes longer."),
     ("proactive_audio", "Alfred stays silent when you talk to somebody else."),
-    ("input_device", "What Alfred hears you with."),
-    ("output_device", "Where Alfred's voice comes from."),
+    (
+        "input_device",
+        if cfg!(target_os = "linux") {
+            "What Alfred hears you with. \
+             Choose the device in System Settings, Sound, or for \
+             each app in the volume icon of the panel."
+        } else {
+            "What Alfred hears you with."
+        },
+    ),
+    (
+        "output_device",
+        if cfg!(target_os = "linux") {
+            "Where Alfred's voice comes from. \
+             Choose the device in System Settings, Sound, or for \
+             each app in the volume icon of the panel."
+        } else {
+            "Where Alfred's voice comes from."
+        },
+    ),
     ("sound_effects", "A short soft note when he wakes, asks for a Yes, is done or has failed."),
     (
         "wake_word_enabled",
@@ -125,6 +144,11 @@ const HELP: [(&str, &str); 38] = [
     ),
     ("game_mode", "While a game fills the screen, the orb and cards stay at the sides and take no clicks."),
     ("game_apps", "Apps that count as a game although your system does not know them as one."),
+    ("gmail_user", "The address whose mail Alfred reads and sends when you ask. Empty: no Gmail."),
+    (
+        "spotify_client_id",
+        "From your app at developer.spotify.com. Its redirect address is http://127.0.0.1:8888/callback",
+    ),
 ];
 fn help(key: &str) -> &'static str {
     HELP.iter().find(|h| h.0 == key).map_or("", |h| h.1)
@@ -208,6 +232,8 @@ pub struct SettingsSheet {
     folders: Folders,
     setup: progress::Setup,
     links: connections::Links,
+    /// The Gmail app password while it is typed; a stored one is never shown.
+    mail_password: String,
     /// None until the worker has read them.
     skills: Option<Vec<Skill>>,
 }
@@ -262,6 +288,7 @@ impl SettingsSheet {
             page: 0,
             shown: None,
             links: Default::default(),
+            mail_password: String::new(),
             skills: None,
         }
     }
@@ -354,6 +381,7 @@ impl SettingsSheet {
             self.commit(key);
         }
         self.key.wipe();
+        self.wipe_mail_password();
         self.shortcuts.stop();
         self.key_in_use = pages::key_in_use(&self.core.config);
         self.page = page;
@@ -604,6 +632,18 @@ impl SettingsSheet {
             Self::row(ui, which.label(), |ui, width| self.shortcuts.show(ui, which, width));
         }
         Self::info(ui, &self.shortcuts.note());
+        if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let alfred = std::env::current_exe().unwrap_or_else(|_| "alfred".into());
+            Self::info(
+                ui,
+                &format!(
+                    "If one does nothing in other apps, open System Settings, Legacy X11 App Support, and allow \
+                     keys pressed with Ctrl, Alt or Meta. Or add a shortcut there for the command {}: it shows \
+                     this window.",
+                    alfred.display()
+                ),
+            );
+        }
     }
     fn page_proactive(&mut self, ui: &mut Ui) {
         Self::section(ui, "Proactive");
@@ -614,7 +654,9 @@ impl SettingsSheet {
     }
     fn page_window(&mut self, ui: &mut Ui) {
         Self::section(ui, "Window");
-        self.toggle(ui, "Frosted background", "ui_frosted");
+        if cfg!(any(target_os = "macos", windows)) {
+            self.toggle(ui, "Frosted background", "ui_frosted"); // Linux has no blur for this window
+        }
         // The marks, the orb and the capsule are drawn on macOS only, and only it asks for permissions.
         let mac = cfg!(target_os = "macos");
         if mac {

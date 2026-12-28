@@ -397,6 +397,30 @@ fn message_stops_when_the_app_loses_focus() {
     }
 }
 
+/// A Linux desktop that does not say which app is in front.
+struct Blind(FakePlatform);
+impl Platform for Blind {
+    fn name(&self) -> &'static str {
+        "linux"
+    }
+    fn open_app(&self, name: &str) -> Res<String> {
+        self.0.open_app(name)
+    }
+}
+
+#[test]
+fn message_is_never_typed_blind_on_linux() {
+    let bed = bed();
+    let blind = Arc::new(Blind(FakePlatform::default()));
+    let said = message::type_and_send(&*blind, &*bed.core.clock, "Telegram", "Mum", "Hi").unwrap();
+    assert_eq!(said, "Telegram did not come to the front, so nothing was sent.");
+    let mut ctx = bed.ctx();
+    ctx.platform = blind;
+    let said = bed.registry.call("send_message", message("Mum", "Telegram"), &ctx, 4_000).text;
+    assert!(said.contains("cannot see which app is in front"), "{said}");
+    assert!(bed.gate.pending_title().is_none());
+}
+
 #[test]
 fn the_confirmation_shows_the_whole_text() {
     let long = format!("{}the end", "word ".repeat(200));

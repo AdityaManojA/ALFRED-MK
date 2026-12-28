@@ -77,6 +77,10 @@ pub(crate) struct App {
     focus_field: bool,
     picking: bool,
     hidden: bool,
+    /// A native Wayland window, for want of an X server: it can be minimised, but not hidden or raised.
+    wayland: bool,
+    #[cfg(target_os = "linux")]
+    x11: Option<u32>,
     /// The window has the keyboard.
     focused: bool,
     /// ShuttingDown came: the window may really close.
@@ -127,6 +131,9 @@ impl App {
             focus_field: true,
             picking: false,
             hidden: false,
+            wayland: false,
+            #[cfg(target_os = "linux")]
+            x11: None,
             closing: false,
             ending,
             place: None,
@@ -171,7 +178,13 @@ impl App {
         let platform = deps.platform.clone();
         let mut app = Self::new(deps, events, ending);
         app.prepare(&cc.egui_ctx);
-        app.media.attach(match cc.window_handle().map(|h| h.as_raw()) {
+        let handle = cc.window_handle().map(|h| h.as_raw());
+        app.wayland = matches!(handle, Ok(RawWindowHandle::Wayland(_)));
+        #[cfg(target_os = "linux")]
+        if let Ok(RawWindowHandle::Xlib(h)) = handle {
+            app.x11 = Some(h.window as u32);
+        }
+        app.media.attach(match handle {
             Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr(),
             _ => std::ptr::null_mut(),
         });
@@ -203,7 +216,22 @@ impl App {
 
     // ---- the window ----
     fn show(&mut self, ctx: &Context) {
-        self.hidden = false;
+        self.hidden &= self.wayland; // there it comes back only when the user clicks it in the task bar
+        if self.wayland {
+            let mark = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(mark));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(window) = self.x11 {
+            let raise = move || {
+                // By then this pass is over and the window manager knows the window again.
+                std::thread::sleep(Duration::from_millis(150));
+                if let Err(e) = crate::x11::raise(window) {
+                    log::warn!("the window was not raised: {e}");
+                }
+            };
+            self.core.workers.spawn("raise-window", Box::new(raise));
+        }
         for command in
             [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus]
         {
@@ -219,7 +247,10 @@ impl App {
         if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        ctx.send_viewport_cmd(match self.wayland {
+            true => ViewportCommand::Minimized(true),
+            false => ViewportCommand::Visible(false),
+        });
     }
     /// Out of sight: in the tray, or minimised to the taskbar.
     fn away(&self, ctx: &Context) -> bool {
@@ -658,6 +689,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         self.hotkeys.filter(&mut raw.events, raw.focused);
         if !std::mem::replace(&mut self.focused, raw.focused) && raw.focused {
+            self.hidden &= !self.wayland; // the user brought it back
             self.hotkeys.retry(&self.core.config);
         }
     }
@@ -686,7 +718,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        if self.frost.apply(self.frosted, |on| frost::native(frame, on)) {
+        let frosted = self.frosted && cfg!(any(target_os = "macos", windows));
+        if self.frost.apply(frosted, |on| frost::native(frame, on)) {
             ui.ctx().request_repaint();
         }
         self.draw(ui);

@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download/install.sh | bash
 #       fetches the newest release for this computer, checks its SHA-256 and installs it:
-#       ~/Applications/Alfred.app on macOS; ~/.local/share/alfred and ~/.local/bin/alfred on Linux.
+#       ~/Applications/Alfred.app on macOS; ~/.local/share/alfred, ~/.local/bin/alfred and a menu
+#       entry on Linux.
 #   scripts/install.sh [folder]            in a checkout: builds from it (folder: macOS only)
 #   scripts/install.sh --release [folder]  in a checkout: the newest release all the same
 #
@@ -30,6 +31,7 @@ build_from() {
   cargo build --release -p alfred
   echo "Built the alfred binary in the cargo target folder (target/release/alfred unless CARGO_TARGET_DIR is set)."
   echo "Run it from the checkout with: cargo run --release -p alfred"
+  echo "This adds no entry to the application menu; scripts/install.sh --release does."
 }
 
 platform() {
@@ -83,6 +85,22 @@ keep_data_folder() {
   echo "Your settings and memory stay in $root."
 }
 
+# The menu entry on Linux. Its name is the app id of the window (crates/alfred-ui/src/lib.rs): on Wayland
+# the task bar takes name and icon from it.
+add_menu_entry() {
+  local dest="$1" share="${XDG_DATA_HOME:-$HOME/.local/share}" start
+  [[ -f "$dest/alfred.desktop" ]] || return 0 # a release from before 12.0.2
+  mkdir -p "$share/applications" "$share/icons/hicolor/512x512/apps"
+  cp "$dest/config/alfred.png" "$share/icons/hicolor/512x512/apps/alfred.png"
+  # Escaped twice, as the format wants: for the quotes, then for the line.
+  start="$(printf '%s' "$dest/alfred" | sed -e 's/["`$\]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
+  {
+    grep -v '^Exec=' "$dest/alfred.desktop"
+    printf 'Exec="%s"\n' "$start"
+  } > "$share/applications/alfred.desktop"
+  echo "Added Alfred to the application menu."
+}
+
 install_release() {
   local base name file work want got dest protocols="=https"
   base="${ALFRED_RELEASE_URL:-https://github.com/AdityaManojA/ALFRED-MK/releases/latest/download}"
@@ -133,12 +151,16 @@ install_release() {
     echo "Open it from Finder. A release is not signed with a certificate, so macOS asks for the permissions"
     echo "again after each update."
   else
+    add_menu_entry "$dest"
     mkdir -p "$HOME/.local/bin"
     if [[ -e "$HOME/.local/bin/alfred" && ! -L "$HOME/.local/bin/alfred" ]]; then
       echo "$HOME/.local/bin/alfred is something else and was left alone. Start $dest/alfred"
     else
       ln -sfn "$dest/alfred" "$HOME/.local/bin/alfred"
       echo "Start it with: ~/.local/bin/alfred"
+    fi
+    if pgrep -u "$(id -u)" -x alfred >/dev/null 2>&1; then
+      echo "The old Alfred is still running. Choose Quit in his tray menu, then start him again."
     fi
   fi
 }
