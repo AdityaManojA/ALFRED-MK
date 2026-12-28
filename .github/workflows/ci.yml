@@ -114,7 +114,9 @@ jobs:
       - name: Install with install.sh
         if: always()
         run: |
-          ALFRED_RELEASE_URL="file://$PWD/dist" bash scripts/install.sh
+          # From outside the checkout: inside one the script builds from the source instead.
+          cp scripts/install.sh /tmp/install.sh
+          (cd /tmp && ALFRED_RELEASE_URL="file://$GITHUB_WORKSPACE/dist" bash install.sh)
           "$HOME/.local/bin/alfred" --tools | grep -q web_search
       - name: Self-check (rows that need a key or a microphone may fail here)
         if: always()
