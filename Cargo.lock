@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "alfred"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-audio",
  "alfred-core",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-audio"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-core"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-gemini"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "base64 0.22.1",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-mac-drivers"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "objc2 0.6.5",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-media"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "block2 0.6.2",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-music"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "base64 0.22.1",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-phone"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "axum",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-platform-mac"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "block2 0.6.2",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-platform-other"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "regex",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-schedule"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-session"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-audio",
  "alfred-core",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-agents"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "log",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-comms"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "base64 0.22.1",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-computer"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "regex",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-everyday"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-files"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "calamine",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-money"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-notes"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-system"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-tools-web"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "chrono",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-ui"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "alfred-ui-kit",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-ui-kit"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "egui",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-ui-panels"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "alfred-ui-kit",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-vision"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "block2 0.6.2",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-wake"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "log",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "alfred-watch"
-version = "12.0.0"
+version = "12.0.1"
 dependencies = [
  "alfred-core",
  "log",

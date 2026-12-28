@@ -1,3 +1,9 @@
+## 12.0.1, December 2026
+- Windows: Alfred starts on a PC without the Visual C++ runtime, and draws with Direct3D where OpenGL is missing.
+- Windows: the real Desktop and Documents folders are used when OneDrive holds them, and files on other drives can be written.
+- Windows: installed apps open by name, Alfred no longer lowers his own voice, and the guide and settings use Windows words.
+- Windows: starting Alfred again shows the window of the one that runs.
+
 ## 12.0.0, December 2026
 - Settings are split into pages, and the main window has buttons for common requests.
 - A guide for the first start: your name, your folders, your Gemini key, every permission, a first try and four questions. Run it again in Settings, Setup.
