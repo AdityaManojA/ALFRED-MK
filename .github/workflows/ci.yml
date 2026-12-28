@@ -83,3 +83,61 @@ jobs:
           if tasklist //FI "IMAGENAME eq alfred.exe" | grep -qi alfred.exe; then echo "Still running after 40 s."; taskkill //F //IM alfred.exe; else echo "Stopped by itself."; failed=1; fi
           find "$USERPROFILE/.alfred" -name '*.log' -exec tail -n 80 {} + || true
           exit "${failed:-0}"
+
+  # Kubuntu 26.10 is Ubuntu 26.10 with Plasma on Wayland: tests, the package, the install script and a
+  # real start, on Wayland and on X11.
+  kubuntu:
+    name: run (Ubuntu 26.10)
+    runs-on: ubuntu-latest
+    container: ubuntu:26.10
+    timeout-minutes: 120
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      HOME: /root
+    steps:
+      - name: System libraries
+        run: |
+          apt-get update
+          apt-get install -y build-essential pkg-config libasound2-dev libssl-dev curl git ca-certificates python3 \
+            xvfb weston libgl1-mesa-dri libegl1 libgl1 libxkbcommon-x11-0 libwayland-egl1 libxcursor1 libxi6 \
+            libxrandr2 dbus procps
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Package
+        if: always()
+        run: |
+          scripts/package_release.sh linux-x86_64
+          cd dist && sha256sum alfred-linux-x86_64.tar.gz > SHA256SUMS
+          ldd alfred/alfred | grep -i 'not found' && exit 1 || true
+      - name: Install with install.sh
+        if: always()
+        run: |
+          ALFRED_RELEASE_URL="file://$PWD/dist" bash scripts/install.sh
+          "$HOME/.local/bin/alfred" --tools | grep -q web_search
+      - name: Self-check (rows that need a key or a microphone may fail here)
+        if: always()
+        run: '"$HOME/.local/bin/alfred" --check || true'
+      - name: The window opens and stays open on Wayland
+        if: always()
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/run-root && mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket=wl-ci >/tmp/weston.log 2>&1 &
+          sleep 5
+          WAYLAND_DISPLAY=wl-ci XDG_SESSION_TYPE=wayland dbus-run-session -- "$HOME/.local/bin/alfred" >/tmp/wayland.log 2>&1 &
+          sleep 40
+          if pgrep -x alfred >/dev/null; then echo "Still running after 40 s."; pkill -x alfred; else echo "Stopped by itself."; failed=1; fi
+          cat /tmp/wayland.log; tail -n 20 /tmp/weston.log
+          find "$HOME/.alfred" -name '*.log' -exec tail -n 60 {} + || true
+          exit "${failed:-0}"
+      - name: The window opens and stays open on X11
+        if: always()
+        run: |
+          sleep 3
+          xvfb-run -a dbus-run-session -- "$HOME/.local/bin/alfred" >/tmp/x11.log 2>&1 &
+          sleep 40
+          if pgrep -x alfred >/dev/null; then echo "Still running after 40 s."; pkill -x alfred; else echo "Stopped by itself."; failed=1; fi
+          cat /tmp/x11.log
+          find "$HOME/.alfred" -name '*.log' -exec tail -n 40 {} + || true
+          exit "${failed:-0}"
