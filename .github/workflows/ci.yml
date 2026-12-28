@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -43,3 +43,41 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libssl-dev pkg-config
       - run: cargo check --workspace --locked
+
+  # The only Windows machine this project has: tests, the package, the install script and a real start.
+  windows:
+    name: run (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Package
+        if: always()
+        run: |
+          scripts/package_release.sh windows-x86_64
+          cd dist && sha256sum alfred-windows-x86_64.zip > SHA256SUMS
+      - name: Install with install.ps1
+        if: always()
+        run: |
+          python -m http.server 8765 --bind 127.0.0.1 --directory dist &
+          sleep 2
+          ALFRED_RELEASE_URL=http://127.0.0.1:8765 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+          "$LOCALAPPDATA/Programs/Alfred/alfred.exe" --tools | grep -q web_search
+      - name: Self-check (rows that need a key or a microphone may fail here)
+        if: always()
+        run: '"$LOCALAPPDATA/Programs/Alfred/alfred.exe" --check || true'
+      - name: The window opens and stays open
+        if: always()
+        run: |
+          "$LOCALAPPDATA/Programs/Alfred/alfred.exe" &
+          pid=$!
+          sleep 30
+          if kill -0 "$pid" 2>/dev/null; then echo "Still running after 30 s."; kill "$pid"; else wait "$pid" || code=$?; echo "Stopped by itself, exit ${code:-0}."; failed=1; fi
+          find "$USERPROFILE/.alfred" -name '*.log' -exec tail -n 80 {} + || true
+          exit "${failed:-0}"
