@@ -225,6 +225,7 @@ pub async fn watch_signals(core: Arc<Core>) {
         if !came {
             return;
         }
+        log::info!("quit: a signal from outside (Ctrl+C or terminate)");
         core.bus.publish(Event::QuitRequested);
     }
 }

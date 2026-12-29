@@ -270,6 +270,7 @@ impl App {
         if !self.hidden {
             self.hide(ctx);
             if self.tray.is_none() {
+                log::info!("quit: the window was closed and there is no tray icon");
                 self.publish(Event::QuitRequested);
             }
         }
@@ -346,7 +347,10 @@ impl App {
                 tray::AWAKE => self.publish(Event::ToggleAwake),
                 tray::SCREEN => self.publish(Event::ShortcutPressed { which: Shortcut::Screen }),
                 tray::SETTINGS => self.publish(Event::OpenSettings),
-                tray::QUIT => self.publish(Event::QuitRequested),
+                tray::QUIT => {
+                    log::info!("quit: chosen in the tray menu");
+                    self.publish(Event::QuitRequested)
+                }
                 _ => {}
             },
             Action::Picked(path) => {
@@ -736,6 +740,7 @@ impl eframe::App for App {
         self.save_place();
         // The loop can end without us (logging out); on macOS run() then never returns.
         if !self.ending.swap(true, Ordering::Relaxed) {
+            log::info!("quit: the window loop ended");
             self.publish(Event::QuitRequested);
         }
     }

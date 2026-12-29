@@ -792,6 +792,7 @@ impl Task {
             let _ = tokio::task::spawn_blocking(move || ducker.restore()).await;
         }
         if !self.from_bus {
+            log::info!("quit: the session ended itself (shutdown tool)");
             self.core.bus.publish(Event::QuitRequested); // nobody else drives the exit
         }
     }

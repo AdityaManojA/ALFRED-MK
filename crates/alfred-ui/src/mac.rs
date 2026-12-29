@@ -68,11 +68,26 @@ define_class!(
             self.ivars().publish(Event::ShowWindow);
         }
         #[unsafe(method(quit:reply:))]
-        fn quit(&self, _event: &AnyObject, _reply: &AnyObject) {
+        fn quit(&self, event: &AnyObject, _reply: &AnyObject) {
+            log::info!("quit: macOS asked, sent by {}", sender(event));
             self.ivars().publish(Event::QuitRequested);
         }
     }
 );
+
+/// The program that sent an Apple event: its process id and path (no path when it has gone).
+fn sender(event: &AnyObject) -> String {
+    // SAFETY: the event manager hands its handlers an NSAppleEventDescriptor.
+    let pid: i32 = unsafe {
+        let from: Option<Retained<AnyObject>> =
+            msg_send![event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")];
+        from.map_or(0, |from| msg_send![&*from, int32Value])
+    };
+    let mut path = [0u8; 4096];
+    // SAFETY: the buffer is as long as the length passed.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    format!("pid {pid} {}", String::from_utf8_lossy(&path[..len.max(0) as usize]))
+}
 
 impl DockEvents {
     /// Keep the result: the event manager does not.
